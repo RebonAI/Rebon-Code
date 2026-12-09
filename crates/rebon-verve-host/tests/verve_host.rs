@@ -3,7 +3,7 @@
 //! case can make the host behave as it needs.
 //!
 //! The real host on Verve is driven end to end by the supervisor's own suites
-//! (`REBON_TEST_ENGINE=verve`).
+//! (`cargo test -p rebon-plugin-supervisor`, which starts the runner built beside it).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

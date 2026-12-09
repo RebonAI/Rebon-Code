@@ -1,8 +1,8 @@
 //! The `process` seat: programs a composition starts, started by rebon.
 //!
-//! A plugin on Verve cannot start a program — Verve has no `child_process`,
-//! and DeepSeek Harness's own subprocess backend (`dsh-subprocess-local`) is
-//! native addons besides. So the realm answers dsh's `subprocess` seam itself
+//! A plugin on Verve is not allowed to start a program — a host runs without
+//! Verve's `child_process` grant, and DeepSeek Harness's own subprocess
+//! backend (`dsh-subprocess-local`) is native addons besides. So the realm answers dsh's `subprocess` seam itself
 //! (`compose-runtime/src/subprocess-runtime.mjs`), and this is the half that
 //! runs the program: `spawn` starts it and answers with an id, `wait` hands
 //! back what it wrote since the last `wait` (holding until there is
