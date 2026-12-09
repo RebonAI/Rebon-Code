@@ -270,7 +270,6 @@ ratatui = { path = "vendor/ratatui-0.29.0-rebon" }
 # build that uses it. Only 0.22 is replaced; the 0.19 above is untouched.
 boa_ast = { git = "https://github.com/Quorafind/verve.git", branch = "main" }
 boa_engine = { git = "https://github.com/Quorafind/verve.git", branch = "main" }
-boa_gc = { git = "https://github.com/Quorafind/verve.git", branch = "main" }
 boa_interner = { git = "https://github.com/Quorafind/verve.git", branch = "main" }
 boa_macros = { git = "https://github.com/Quorafind/verve.git", branch = "main" }
 boa_parser = { git = "https://github.com/Quorafind/verve.git", branch = "main" }
@@ -284,7 +283,15 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package."boa_ast@0.22.0"]
 opt-level = 3
-[profile.dev.package."boa_gc@0.22.0"]
+[profile.dev.package."boa_heap@0.22.0"]
+opt-level = 3
+[profile.dev.package."boa_jit_abi@0.22.0"]
+opt-level = 3
+[profile.dev.package."boa_masm@0.22.0"]
+opt-level = 3
+[profile.dev.package."boa_mir@0.22.0"]
+opt-level = 3
+[profile.dev.package."boa_regex@0.22.0"]
 opt-level = 3
 [profile.dev.package."boa_interner@0.22.0"]
 opt-level = 3
