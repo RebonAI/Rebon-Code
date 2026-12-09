@@ -4,12 +4,14 @@
 //!
 //! * [`ShellKind::Bash`] → `bash -c <command>`
 //! * [`ShellKind::Powershell`] → `powershell -NoProfile -Command <command>`
-//! * [`ShellKind::Node`] → `node -e <command>`
+//! * [`ShellKind::Node`] → `node -e <command>`, run on Verve (`rebon-verve -A -e
+//!   <command>`): no Node.js is needed, and none that is installed is used
+//!   (see [`rebon_types::node_command`]).
 //!
 //! Every shell gets the serialized [`HookInvocationInput`] written to
-//! stdin so the hook can parse it with `JSON.parse(readFileSync(0))`
-//! (Node) / `cat` + `jq` (bash) / `$input | ConvertFrom-Json`
-//! (PowerShell).
+//! stdin so the hook can parse it from `process.stdin` (Node, on Verve:
+//! `readFileSync(0)` is not there yet) / `cat` + `jq` (bash) /
+//! `$input | ConvertFrom-Json` (PowerShell).
 //!
 //! ## Timeout
 //!
@@ -72,7 +74,7 @@ impl HookExecutor for CommandExecutor {
         };
 
         let shell = cmd.shell.unwrap_or(DEFAULT_HOOK_SHELL);
-        let mut child = build_command(shell, &cmd.command)
+        let mut child = build_command(shell, &cmd.command)?
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -113,24 +115,38 @@ impl HookExecutor for CommandExecutor {
     }
 }
 
-fn build_command(shell: ShellKind, command: &str) -> Command {
-    let mut cmd = Command::new(shell.interpreter());
-    match shell {
+fn build_command(shell: ShellKind, command: &str) -> Result<Command, HookExecutionError> {
+    let mut cmd = match shell {
         ShellKind::Bash => {
+            let mut cmd = Command::new(shell.interpreter());
             cmd.arg("-c").arg(command);
+            cmd
         }
         ShellKind::Powershell => {
+            let mut cmd = Command::new(shell.interpreter());
             cmd.arg("-NoProfile").arg("-Command").arg(command);
+            cmd
         }
         ShellKind::Node => {
-            cmd.arg("-e").arg(command);
+            // The one Node-on-Verve rewrite, which is also what starts the
+            // runner: `node -e <command>` becomes `rebon-verve -A -e <command>`.
+            let resolved = rebon_types::node_command::resolve(
+                shell.interpreter(),
+                &["-e".to_string(), command.to_string()],
+            )
+            .map_err(|error| {
+                HookExecutionError::Transport(format!("spawn `{}`: {error}", shell.interpreter()))
+            })?;
+            let mut cmd = Command::new(resolved.program);
+            cmd.args(resolved.args);
+            cmd
         }
-    }
+    };
     // `CREATE_NO_WINDOW` — prevents a visible console on Windows when the
     // host is a GUI process.
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
-    cmd
+    Ok(cmd)
 }
 
 fn map_spawn_error(err: io::Error, shell: ShellKind) -> HookExecutionError {
@@ -257,23 +273,61 @@ mod tests {
         assert!(result.json.is_some());
     }
 
+    use rebon_npx::test_registry::use_the_built_runner as use_the_runner;
+
     #[tokio::test]
-    async fn node_hook_runs_inline_javascript() {
-        if !which("node") {
-            eprintln!("node not present; skipping");
-            return;
-        }
+    async fn node_hook_runs_inline_javascript_on_verve_with_the_invocation_on_stdin() {
+        use_the_runner();
         let exec = CommandExecutor::new();
+        // `process.versions.verve` is there on Verve and on no Node, so a hook
+        // that answers with it ran on the runner; the invocation it read from
+        // stdin names the tool it was fired for.
         let h = hook(
-            r#"process.stdout.write(JSON.stringify({continue:false,stopReason:"js"}))"#,
+            r#"let input = '';
+               process.stdin.on('data', chunk => { input += chunk; }).on('end', () => {
+                 process.stdout.write(JSON.stringify({
+                   continue: false,
+                   stopReason: `verve ${process.versions.verve} ${input.includes('Bash')}`,
+                 }));
+               });"#,
             Some(ShellKind::Node),
-            Some(15),
+            Some(30),
         );
         let result = exec
             .execute(&h, &invocation(), &HookRuntimeContext::default())
             .await
             .unwrap();
-        assert!(result.json.is_some());
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        let json = result.json.expect("the hook answered in JSON");
+        let crate::output_protocol::HookJsonOutput::Sync(json) = json else {
+            panic!("a synchronous answer, got {json:?}");
+        };
+        let reason = json.stop_reason.as_deref().expect("a stop reason");
+        assert!(
+            reason.starts_with("verve ") && reason.ends_with(" true"),
+            "{reason}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_node_hook_that_fails_reports_its_exit_code_and_stderr() {
+        use_the_runner();
+        let exec = CommandExecutor::new();
+        let h = hook(
+            "console.error('refused by the hook'); process.exit(2)",
+            Some(ShellKind::Node),
+            Some(30),
+        );
+        let result = exec
+            .execute(&h, &invocation(), &HookRuntimeContext::default())
+            .await
+            .unwrap();
+        assert_eq!(result.exit_code, 2);
+        assert!(
+            result.stderr.contains("refused by the hook"),
+            "{}",
+            result.stderr
+        );
     }
 
     #[tokio::test]
