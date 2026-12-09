@@ -10,6 +10,10 @@ description = "The public ACP agent registry: the agent CLIs it lists, how each 
 [dependencies]
 # The `acpAgents` entry an install writes, and the config home it goes in.
 rebon-config.workspace = true
+# An npm agent is installed by Rebon's own `npx`, and its entry is the
+# `rebon-verve x` command line.
+rebon-npx.workspace = true
+rebon-types.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 reqwest.workspace = true
@@ -25,5 +29,9 @@ tar = "0.4"
 bzip2 = "0.6"
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
 
+tokio.workspace = true
+
 [dev-dependencies]
 tempfile = "3"
+# A registry to install from, served by the test.
+rebon-npx = { workspace = true, features = ["test-support"] }
