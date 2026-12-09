@@ -115,7 +115,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -126,7 +126,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -446,7 +446,7 @@ dependencies = [
  "arrayvec",
  "bitflags 2.13.2",
  "boa_ast 0.19.1",
- "boa_gc 0.19.1",
+ "boa_gc",
  "boa_interner 0.19.1",
  "boa_macros 0.19.1",
  "boa_parser 0.19.1",
@@ -550,16 +550,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "boa_gc"
-version = "0.22.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af82119558ab1002d1978c8459b53a3ebb506177d29a3aca37c07c1777b1d966"
-dependencies = [
- "boa_macros 0.22.0",
- "hashbrown 0.17.1",
-]
-
-[[package]]
 name = "boa_heap"
 version = "0.22.0"
 source = "git+https://github.com/Quorafind/verve.git?branch=main#ee6309acdb71a9040713811bd62d080d05632db1"
@@ -577,7 +567,7 @@ version = "0.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e18df2272616e1ba0322a69333d37dbb78797f1aa0595aad9dc41e8ecd06ad9"
 dependencies = [
- "boa_gc 0.19.1",
+ "boa_gc",
  "boa_macros 0.19.1",
  "hashbrown 0.14.5",
  "indexmap",
@@ -1079,7 +1069,7 @@ checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 [[package]]
 name = "cordis"
 version = "0.1.0"
-source = "git+https://github.com/Quorafind/cordis-rs.git?branch=main#13f510cb51a5b2e9e6e3d2032617c50f966c9173"
+source = "git+https://github.com/Quorafind/cordis-rs.git?branch=main#6dc8a70c943fed3c668213e134a81a2b7b0a0685"
 dependencies = [
  "indexmap",
 ]
@@ -1087,10 +1077,10 @@ dependencies = [
 [[package]]
 name = "cordis-verve"
 version = "0.1.0"
-source = "git+https://github.com/Quorafind/cordis-rs.git?branch=main#13f510cb51a5b2e9e6e3d2032617c50f966c9173"
+source = "git+https://github.com/Quorafind/cordis-rs.git?branch=main#6dc8a70c943fed3c668213e134a81a2b7b0a0685"
 dependencies = [
  "boa_engine 0.22.0",
- "boa_gc 0.22.0",
+ "boa_heap",
  "cordis",
  "verve",
 ]
@@ -1794,7 +1784,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3487,7 +3477,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4859,7 +4849,7 @@ name = "rebon-boa-runner"
 version = "1.33.0"
 dependencies = [
  "boa_engine 0.19.1",
- "boa_gc 0.19.1",
+ "boa_gc",
  "libc",
  "rebon-types",
  "serde",
@@ -5901,7 +5891,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "boa_engine 0.19.1",
- "boa_gc 0.19.1",
+ "boa_gc",
  "rebon-agent-core",
  "rebon-core",
  "rebon-kernel",
@@ -6662,7 +6652,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7195,7 +7185,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a766e1110788c36f4fa1c2b71b387a7815aa65f88ce0229841826633d93723e"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7466,7 +7456,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.4",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
