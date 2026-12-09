@@ -20,9 +20,11 @@ pub enum AgentCommand {
     /// Install an agent from the ACP registry as an `acpAgents` entry.
     ///
     /// A binary agent is downloaded, checked and unpacked under
-    /// `<config home>/acp-agents/`; an npm or Python one is started through
-    /// npx or uvx, which must be on PATH. Adding an installed agent again
-    /// updates it. An entry written by hand is never replaced. Google
+    /// `<config home>/acp-agents/`; an npm one is installed under
+    /// `<config home>/runtime/npx/` and started by Rebon's own `rebon-verve x`,
+    /// with no Node.js or npx on the machine; a Python one is started through
+    /// uvx, which must be on PATH. Adding an installed agent again updates
+    /// it. An entry written by hand is never replaced. Google
     /// Antigravity and ZCode are not installed this way: their providers
     /// allow only their own CLI, so they run in a terminal.
     Add(AddArgs),
@@ -124,8 +126,14 @@ pub async fn run(command: AgentCommand) -> anyhow::Result<()> {
             let fetched = load(&config_dir, false).await?;
             let agent = find(&fetched.registry, &args.agent)?;
             let client = fetch::client()?;
-            let installed =
-                install::install(&client, &config_dir, agent, args.id.as_deref()).await?;
+            let installed = install::install(
+                &client,
+                &config_dir,
+                agent,
+                args.id.as_deref(),
+                rebon_npx::Options::from_env(None, false),
+            )
+            .await?;
             if args.json {
                 print_json(&json!({
                     "id": installed.agent.id,
@@ -313,8 +321,8 @@ mod tests {
         let mut pi = rebon_config::AcpAgentConfig {
             id: "pi".into(),
             display_name: None,
-            command: "npx".into(),
-            args: Vec::new(),
+            command: "rebon-verve".into(),
+            args: vec!["x".into(), "pi-acp@0.0.34".into()],
             env: Default::default(),
             cwd: None,
             inject_fs_tools: None,
@@ -337,6 +345,10 @@ mod tests {
             "terminalOnly"
         );
         assert!(row("antigravity-acp")["method"].is_null());
+        // The desktop reads `method`: an npm agent is `npm` here, on a machine
+        // with or without Node.js.
+        assert_eq!(row("pi-acp")["method"], "npm");
+        assert_eq!(row("pi-acp")["unavailable"], Value::Null);
         assert_eq!(row("goose")["installed"], Value::Null);
 
         pi.registry.as_mut().unwrap().version = "0.0.35".into();

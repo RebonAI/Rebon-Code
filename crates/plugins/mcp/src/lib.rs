@@ -109,6 +109,9 @@ pub static PLUGIN: PluginDef = PluginDef {
 mod execution_tests;
 
 #[cfg(test)]
+mod verve_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use rebon_core::tool_seat::ToolSeat;

@@ -8,8 +8,9 @@
 //!   describes it.
 //! - [`fetch`] — reading it, with a copy kept under the config home for when
 //!   the network is not there.
-//! - [`choose`] — how an agent would start here: a binary to download, or an
-//!   npx or uvx package; or why it cannot.
+//! - [`choose`] — how an agent would start here: a binary to download, an npm
+//!   package (run on Verve, so with no Node.js) or a uvx one; or why it
+//!   cannot.
 //! - [`install`] — doing it, and taking it out again.
 //! - [`cli`] — `rebon agent`.
 //!
@@ -101,7 +102,9 @@ pub struct Distribution {
     pub uvx: Option<Package>,
 }
 
-/// An npm or PyPI package, run through npx or uvx.
+/// An npm or PyPI package, run through npx or uvx. The registry's name for the
+/// first is `npx`; here it runs on Verve (`rebon-verve x`), whatever Node.js
+/// the machine has.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Package {
     /// With its version pinned (`pi-acp@0.0.35`, `fast-agent-acp==0.10.66`).
@@ -201,15 +204,17 @@ fn host_uses_musl() -> bool {
 pub enum Method {
     /// Download this and run what it unpacks.
     Binary(BinaryTarget),
-    Npx(Package),
+    /// Install this npm package and run it on Verve.
+    Npm(Package),
     Uvx(Package),
 }
 
 impl Method {
+    /// What the desktop's agent list reads as `method`.
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Binary(_) => "binary",
-            Self::Npx(_) => "npx",
+            Self::Npm(_) => "npm",
             Self::Uvx(_) => "uvx",
         }
     }
@@ -223,7 +228,7 @@ pub enum Unavailable {
     TerminalOnly { name: &'static str },
     /// Nothing for this platform.
     NotForThisPlatform,
-    /// Only as a package, and the program that runs it is missing.
+    /// Only as a Python package, and the program that runs it is missing.
     NeedsProgram { program: &'static str },
 }
 
@@ -235,9 +240,6 @@ impl std::fmt::Display for Unavailable {
                 "{name} runs only in its own CLI, in a terminal: its provider does not allow other clients"
             ),
             Self::NotForThisPlatform => write!(f, "the registry has no build of it for this machine"),
-            Self::NeedsProgram { program: "npx" } => {
-                write!(f, "it is an npm package, and npx is not on PATH (install Node.js)")
-            }
             Self::NeedsProgram { program } => {
                 write!(f, "it is a Python package, and {program} is not on PATH (install uv)")
             }
@@ -246,8 +248,8 @@ impl std::fmt::Display for Unavailable {
 }
 
 /// How `agent` would start on `platform`: a binary when there is one for
-/// it, since that needs nothing else installed, else an npx package, else a
-/// uvx one, each only when `has_program` finds the program that runs it.
+/// it, since that needs nothing else installed, else an npm package, which
+/// Rebon runs itself, else a uvx one, when `has_program` finds `uvx`.
 pub fn choose(
     agent: &RegistryAgent,
     platform: Option<&str>,
@@ -263,19 +265,16 @@ pub fn choose(
         return Ok(Method::Binary(target.clone()));
     }
     if let Some(package) = &distribution.npx {
-        if has_program("npx") {
-            return Ok(Method::Npx(package.clone()));
-        }
+        return Ok(Method::Npm(package.clone()));
     }
     if let Some(package) = &distribution.uvx {
         if has_program("uvx") {
             return Ok(Method::Uvx(package.clone()));
         }
     }
-    Err(match (&distribution.npx, &distribution.uvx) {
-        (Some(_), _) => Unavailable::NeedsProgram { program: "npx" },
-        (None, Some(_)) => Unavailable::NeedsProgram { program: "uvx" },
-        (None, None) => Unavailable::NotForThisPlatform,
+    Err(match &distribution.uvx {
+        Some(_) => Unavailable::NeedsProgram { program: "uvx" },
+        None => Unavailable::NotForThisPlatform,
     })
 }
 
@@ -383,7 +382,7 @@ mod tests {
     }
 
     #[test]
-    fn a_binary_wins_then_npx_then_uvx_and_a_missing_runtime_is_named() {
+    fn a_binary_wins_then_npm_then_uvx_and_only_a_missing_uvx_is_named() {
         let registry = Registry::parse(&sample()).unwrap();
         let all = |_: &str| true;
         let none = |_: &str| false;
@@ -398,15 +397,16 @@ mod tests {
             Err(Unavailable::NotForThisPlatform)
         );
 
+        // An npm package runs on Verve, which ships with Rebon: it is
+        // installable with no Node.js, no npx and nothing else on PATH.
         let pi = registry.agent("pi-acp").unwrap();
-        assert_eq!(
-            choose(pi, Some("windows-x86_64"), all).unwrap().kind(),
-            "npx"
-        );
-        assert_eq!(
-            choose(pi, Some("windows-x86_64"), none),
-            Err(Unavailable::NeedsProgram { program: "npx" })
-        );
+        for has in [&all as &dyn Fn(&str) -> bool, &none] {
+            assert_eq!(
+                choose(pi, Some("windows-x86_64"), has).unwrap().kind(),
+                "npm"
+            );
+            assert_eq!(choose(pi, None, has).unwrap().kind(), "npm");
+        }
 
         let fast = registry.agent("fast-agent").unwrap();
         assert_eq!(choose(fast, None, all).unwrap().kind(), "uvx");

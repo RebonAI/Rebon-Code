@@ -34,5 +34,8 @@ libc = "0.2"
 
 [dev-dependencies]
 rebon-tool = { workspace = true, features = ["test-support"] }
+# A package registry on localhost, and the `rebon-verve` the test's target
+# directory built: a `node` or `npx` server runs on it.
+rebon-npx = { workspace = true, features = ["test-support"] }
 tempfile = "3"
 rebon-api.workspace = true

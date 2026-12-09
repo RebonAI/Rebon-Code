@@ -14,6 +14,13 @@ path = "src/bin/rebon-verve.rs"
 [dependencies]
 cordis-verve.workspace = true
 verve.workspace = true
+# The command line `rebon-verve` reads as Node's and as `npx`'s, and where the
+# config home it puts `node` and `npx` in is.
+rebon-types.workspace = true
+rebon-session.workspace = true
+# `rebon-verve x`: installing a package and finding its command.
+rebon-npx.workspace = true
+fs2.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true }
 tracing.workspace = true
@@ -21,3 +28,5 @@ url.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+# A registry for `x` to install from, served by the test.
+rebon-npx = { workspace = true, features = ["test-support"] }

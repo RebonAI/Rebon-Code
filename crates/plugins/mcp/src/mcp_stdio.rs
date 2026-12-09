@@ -494,8 +494,12 @@ impl StdioMcpClient {
 
 /// Start the server as a child of this process.
 fn spawn_child(config: &StdioServerConfig) -> Result<Connection, McpClientError> {
-    let mut cmd = Command::new(&config.command);
-    cmd.args(&config.args)
+    // `npx` and `node` run on Verve, whatever Node the machine has; the
+    // configuration stays as the user wrote it.
+    let resolved = rebon_types::node_command::resolve(&config.command, &config.args)
+        .map_err(|err| McpClientError::Transport(format!("spawn failed: {err}")))?;
+    let mut cmd = Command::new(&resolved.program);
+    cmd.args(&resolved.args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

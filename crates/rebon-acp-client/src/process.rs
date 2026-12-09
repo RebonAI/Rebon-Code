@@ -22,7 +22,8 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 /// How to start an agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentCommand {
-    /// Executable to run.
+    /// Executable to run. A Node command (`node`, `npx`, `npx.cmd`) is run on
+    /// Verve, whatever Node the machine has: see [`rebon_types::node_command`].
     pub command: String,
     pub args: Vec<String>,
     /// Extra environment. Inherited variables stay inherited; these
@@ -32,7 +33,7 @@ pub struct AgentCommand {
     pub cwd: Option<PathBuf>,
     /// Appended to a spawn failure. Declaring surfaces (plugins in
     /// particular) do not install the CLI they point at; this is where
-    /// "npm install -g …" reaches the user at the moment it matters.
+    /// "install it with …" reaches the user at the moment it matters.
     pub spawn_hint: Option<String>,
 }
 
@@ -139,9 +140,20 @@ impl AgentProcess {
     /// them, so the connection can own the halves it needs while the
     /// process handle stays responsible for the lifecycle.
     pub fn spawn(spec: &AgentCommand) -> Result<(Self, ChildStdout, ChildStdin), SpawnError> {
-        let mut command = Command::new(&spec.command);
+        // A Node command line starts as the `rebon-verve` one that does the
+        // same, here and nowhere else: what the agent was configured with
+        // stays as written.
+        let resolved =
+            rebon_types::node_command::resolve(&spec.command, &spec.args).map_err(|error| {
+                SpawnError::Spawn {
+                    command: spec.display(),
+                    source: std::io::Error::other(error),
+                    hint: spec.spawn_hint.clone(),
+                }
+            })?;
+        let mut command = Command::new(&resolved.program);
         command
-            .args(&spec.args)
+            .args(&resolved.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -396,6 +408,76 @@ mod tests {
         drop(process);
         drop((stdout, stdin));
         wait_for_process_exit(descendant).await;
+    }
+
+    use rebon_npx::test_registry::use_the_built_runner as use_the_runner;
+
+    /// Everything the agent writes to stdout, once it has exited.
+    async fn output_of(spec: &AgentCommand) -> String {
+        use tokio::io::AsyncReadExt;
+        let (mut process, mut stdout, stdin) = AgentProcess::spawn(spec).expect("spawn the agent");
+        let mut text = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            stdout.read_to_string(&mut text),
+        )
+        .await
+        .expect("the agent finishes")
+        .expect("stdout is text");
+        drop(stdin);
+        process.shutdown().await;
+        text
+    }
+
+    #[tokio::test]
+    async fn a_node_agent_runs_on_verve_whatever_node_there_is() {
+        use_the_runner();
+        // `process.versions.verve` is there on Verve and on no Node.
+        let spec = AgentCommand::new("node").with_args([
+            "-e",
+            "process.stdout.write('on verve ' + process.versions.verve + ' ' + JSON.stringify(process.argv.slice(1)))",
+            "--",
+            "--acp",
+        ]);
+        let text = output_of(&spec).await;
+        assert!(text.starts_with("on verve "), "{text}");
+        assert!(text.ends_with(r#" ["--acp"]"#), "{text}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_configured_as_npx_runs_through_the_installing_runner() {
+        use_the_runner();
+        let registry = rebon_npx::test_registry::TestRegistry::start();
+        registry.publish(
+            "an-agent",
+            "1.2.0",
+            serde_json::json!({ "bin": { "an-agent": "cli.js" } }),
+            &[(
+                "cli.js",
+                "process.stdout.write('agent ' + JSON.stringify(process.argv.slice(2)))",
+            )],
+        );
+        let config = tempfile::tempdir().unwrap();
+        let with_env = |mut spec: AgentCommand| {
+            for (name, value) in registry.env_for(config.path()) {
+                spec = spec.with_env(name, value);
+            }
+            spec
+        };
+        // The entry as `rebon agent add` wrote it before there was Verve:
+        // `npx -y <package>`, which is all that needs to keep working.
+        let spec = with_env(AgentCommand::new("npx").with_args(["-y", "an-agent@1.2.0", "--acp"]));
+        assert_eq!(output_of(&spec).await, r#"agent ["--acp"]"#);
+        assert_eq!(registry.tarball_requests(), 1);
+        // The launcher form the registry writes goes the same way.
+        let spec =
+            with_env(AgentCommand::new("rebon-verve").with_args(["x", "an-agent@1.2.0", "--acp"]));
+        assert_eq!(output_of(&spec).await, r#"agent ["--acp"]"#);
+        assert_eq!(
+            registry.tarball_requests(),
+            1,
+            "the second start is the cache's"
+        );
     }
 
     #[tokio::test]

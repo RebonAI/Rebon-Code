@@ -44,6 +44,7 @@ members = [
     "crates/rebon-instructions",
     "crates/rebon-kernel",
     "crates/rebon-math",
+    "crates/rebon-npx",
     "crates/rebon-message-tui",
     "crates/rebon-permissions",
     "crates/rebon-picker",
@@ -247,6 +248,7 @@ rebon-plugin-host = { path = "crates/rebon-plugin-host" }
 rebon-rc-runner = { path = "crates/rebon-rc-runner" }
 rebon-plugin-package = { path = "crates/rebon-plugin-package" }
 rebon-plugin-supervisor = { path = "crates/rebon-plugin-supervisor" }
+rebon-npx = { path = "crates/rebon-npx" }
 rebon-verve-host = { path = "crates/rebon-verve-host" }
 rebon-boa-runner = { path = "crates/rebon-boa-runner" }
 rebon-code-runner = { path = "crates/rebon-code-runner" }

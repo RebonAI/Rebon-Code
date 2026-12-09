@@ -33,8 +33,7 @@ fn unique_dir(prefix: &str) -> tempfile::TempDir {
 }
 
 /// Synthetic executor that returns a pre-scripted JSON blob. Used so
-/// the E2E test does not depend on a `bash` or `node` binary being
-/// present on CI.
+/// the E2E test does not depend on a `bash` binary being present on CI.
 struct ScriptedExecutor {
     /// JSON string that every call returns as stdout.
     json: String,
@@ -326,19 +325,14 @@ async fn command_executor_runs_real_bash_hook_against_settings_file() {
     assert!(has_block, "expected block effect, got {:?}", output.effects);
 }
 
-/// Optional: run the exact same flow through a Node hook. This pins
-/// the Node-execution path that was the explicit user goal.
+use rebon_npx::test_registry::use_the_built_runner as use_the_runner;
+
+/// Run the exact same flow through a Node hook, which runs on Verve: no
+/// Node.js on the machine is needed or used. This pins the Node-execution
+/// path that was the explicit user goal.
 #[tokio::test]
 async fn command_executor_runs_real_node_javascript_hook() {
-    if !std::process::Command::new("node")
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-    {
-        eprintln!("node not present; skipping real-node E2E");
-        return;
-    }
+    use_the_runner();
 
     let dir = unique_dir("rebon-hooks-e2e-node");
     let home = dir.path().join("home");

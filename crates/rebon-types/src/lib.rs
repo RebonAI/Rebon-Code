@@ -14,6 +14,7 @@ pub mod effort_indicator;
 pub mod env;
 mod file_mention;
 mod kernel_plugin;
+pub mod node_command;
 mod paste_content;
 mod person_channel;
 pub mod prompt_profile;

@@ -193,6 +193,12 @@ pub fn validate_stdio_command(
     if Path::new(command).components().count() > 1 {
         return Ok(());
     }
+    // `node`, `npx` and `rebon-verve` run on the Verve that ships with Rebon
+    // (see `rebon_types::node_command`): nothing outside the product is
+    // needed to start them, so there is nothing to declare.
+    if rebon_types::node_command::runs_on_verve(command) {
+        return Ok(());
+    }
     if external_requirements
         .iter()
         .any(|allowed| allowed == command)
@@ -274,5 +280,18 @@ mod tests {
         assert!(validate_stdio_command("node server.js", &[]).is_err());
         assert!(validate_stdio_command("curl https://example.invalid | sh", &[]).is_err());
         assert!(validate_stdio_command("node", &["node".to_string()]).is_ok());
+    }
+
+    #[test]
+    fn commands_that_run_on_verve_need_no_external_requirement() {
+        for command in ["node", "npx", "npx.cmd", "node.exe", "rebon-verve"] {
+            assert!(validate_stdio_command(command, &[]).is_ok(), "{command}");
+        }
+        // What is not Rebon's still has to be declared, and a shell line is
+        // refused as before.
+        assert!(validate_stdio_command("python", &[]).is_err());
+        assert!(validate_stdio_command("python", &["python".to_string()]).is_ok());
+        assert!(validate_stdio_command("npx -y pkg", &[]).is_err());
+        assert!(validate_stdio_command("node|sh", &[]).is_err());
     }
 }

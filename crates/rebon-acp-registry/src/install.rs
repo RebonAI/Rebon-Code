@@ -1,11 +1,16 @@
 //! Installing a registry agent as an `acpAgents` entry, and removing it.
 //!
-//! A package agent (npx, uvx) is an entry and nothing else: its runner
-//! fetches the package the first time the agent starts. A binary agent is
-//! downloaded, checked against the registry's SHA-256 when it gives one,
-//! and unpacked under `<config home>/acp-agents/<registry id>/<version>/`;
-//! its entry points at the executable there. Removing an agent installed
-//! this way removes that directory as well.
+//! An npm agent is installed by Rebon's own `npx` ([`rebon_npx`], on Verve:
+//! no Node.js is needed) when it is added, so that a package that cannot be
+//! installed is said here and the first session does not wait for it; its
+//! entry names the launcher, `rebon-verve x <package>`, by name and not by
+//! path, so it survives the app being moved or updated. A uvx agent is an
+//! entry and nothing else: `uvx` fetches the package the first time the agent
+//! starts. A binary agent is downloaded, checked against the registry's
+//! SHA-256 when it gives one, and unpacked under
+//! `<config home>/acp-agents/<registry id>/<version>/`; its entry points at
+//! the executable there. Removing an agent installed this way removes that
+//! directory as well.
 //!
 //! An entry the user declared by hand is never replaced, and one registry
 //! agent is installed under one id: a second id would share its download,
@@ -24,7 +29,7 @@ use crate::{BinaryTarget, Method, RegistryAgent};
 #[derive(Debug, Clone)]
 pub struct Installed {
     pub agent: AcpAgentConfig,
-    /// `binary`, `npx` or `uvx`.
+    /// `binary`, `npm` or `uvx`.
     pub method: &'static str,
     /// The entry it replaced: an older install of the same agent.
     pub replaced: Option<AcpAgentConfig>,
@@ -50,11 +55,13 @@ pub fn agents_dir(config_dir: &Path) -> PathBuf {
 }
 
 /// Installs `agent` as the entry `id` (by default [`crate::default_id`]).
+/// `npm` says where an npm agent's package is fetched from.
 pub async fn install(
     client: &reqwest::Client,
     config_dir: &Path,
     agent: &RegistryAgent,
     id: Option<&str>,
+    npm: rebon_npx::Options,
 ) -> Result<Installed> {
     let method = crate::choose(agent, crate::current_platform(), crate::on_path)
         .map_err(|why| anyhow::anyhow!("{} cannot be installed: {why}", agent.name))?;
@@ -64,9 +71,13 @@ pub async fn install(
     check_free(config_dir, &id, agent)?;
     let unpacked_in = match &method {
         Method::Binary(target) => Some(fetch_binary(client, config_dir, agent, target).await?),
-        Method::Npx(_) | Method::Uvx(_) => None,
+        Method::Npm(package) => {
+            fetch_package(config_dir, &package.package, npm).await?;
+            None
+        }
+        Method::Uvx(_) => None,
     };
-    let entry = entry(agent, &id, &method, unpacked_in.as_deref(), cfg!(windows))?;
+    let entry = entry(agent, &id, &method, unpacked_in.as_deref())?;
     let replaced = commit(config_dir, &entry)?;
     Ok(Installed {
         agent: entry,
@@ -136,17 +147,20 @@ fn entry(
     id: &str,
     method: &Method,
     unpacked_in: Option<&Path>,
-    windows: bool,
 ) -> Result<AcpAgentConfig> {
     let (command, args, env) = match method {
-        // `-y`: npx would otherwise ask before installing, on the very
-        // stdin that carries the ACP connection.
-        Method::Npx(package) => (
-            if windows { "npx.cmd" } else { "npx" }.to_string(),
-            ["-y".to_string(), package.package.clone()]
-                .into_iter()
-                .chain(package.args.iter().cloned())
-                .collect(),
+        // The runner by name: it is resolved to the `rebon-verve` beside
+        // whichever rebon starts the agent, when it starts it, so an entry
+        // written today still works after the app moves or updates.
+        Method::Npm(package) => (
+            rebon_types::sibling_binary::VERVE_RUNNER.to_string(),
+            [
+                rebon_types::node_command::X_SUBCOMMAND.to_string(),
+                package.package.clone(),
+            ]
+            .into_iter()
+            .chain(package.args.iter().cloned())
+            .collect(),
             package.env.clone(),
         ),
         Method::Uvx(package) => (
@@ -181,6 +195,21 @@ fn entry(
             version: agent.version.clone(),
         }),
     })
+}
+
+/// Installs an npm agent's package where `rebon-verve x` finds it, so the
+/// first session starts at once.
+async fn fetch_package(
+    config_dir: &Path,
+    package: &str,
+    options: rebon_npx::Options,
+) -> Result<()> {
+    let npx = rebon_npx::Npx::in_config_dir(config_dir, options);
+    let spec = package.to_string();
+    tokio::task::spawn_blocking(move || npx.ensure(&spec).map(drop))
+        .await
+        .context("the install of the package was interrupted")?
+        .map_err(|error| anyhow::anyhow!("{package} could not be installed: {error}"))
 }
 
 /// Writes `entry`, then clears away the download of the version it
@@ -407,9 +436,9 @@ mod tests {
         Registry::parse(&crate::tests::sample()).unwrap()
     }
 
-    fn npx_pi() -> (RegistryAgent, Method) {
+    fn npm_pi() -> (RegistryAgent, Method) {
         let pi = agents().agent("pi-acp").unwrap().clone();
-        let method = Method::Npx(pi.distribution.npx.clone().unwrap());
+        let method = Method::Npm(pi.distribution.npx.clone().unwrap());
         (pi, method)
     }
 
@@ -523,21 +552,29 @@ mod tests {
     }
 
     #[test]
-    fn package_entries_say_yes_to_npx_and_find_the_windows_shim() {
-        let (pi, method) = npx_pi();
-        let unix = entry(&pi, "pi", &method, None, false).unwrap();
-        assert_eq!(unix.command, "npx");
-        assert_eq!(unix.args, ["-y", "pi-acp@0.0.35"]);
-        assert_eq!(unix.display_name.as_deref(), Some("pi ACP"));
-        assert_eq!(unix.registry.as_ref().unwrap().id, "pi-acp");
-        assert_eq!(
-            entry(&pi, "pi", &method, None, true).unwrap().command,
-            "npx.cmd"
-        );
+    fn an_npm_entry_is_the_launcher_by_name_and_not_a_path() {
+        let (pi, method) = npm_pi();
+        let npm = entry(&pi, "pi", &method, None).unwrap();
+        // The same on every platform: no `npx`, no `npx.cmd`, no absolute path
+        // that an app update or a move would leave behind.
+        assert_eq!(npm.command, "rebon-verve");
+        assert_eq!(npm.args, ["x", "pi-acp@0.0.35"]);
+        assert_eq!(npm.display_name.as_deref(), Some("pi ACP"));
+        assert_eq!(npm.registry.as_ref().unwrap().id, "pi-acp");
+
+        // What the registry gives the agent to run with follows the package.
+        let mut with_args = pi.clone();
+        let package = with_args.distribution.npx.as_mut().unwrap();
+        package.args = vec!["--acp".into()];
+        package.env.insert("PI_MODE".into(), "acp".into());
+        let method = Method::Npm(package.clone());
+        let npm = entry(&with_args, "pi", &method, None).unwrap();
+        assert_eq!(npm.args, ["x", "pi-acp@0.0.35", "--acp"]);
+        assert_eq!(npm.env.get("PI_MODE").map(String::as_str), Some("acp"));
 
         let fast = agents().agent("fast-agent").unwrap().clone();
         let uvx = Method::Uvx(fast.distribution.uvx.clone().unwrap());
-        let entry = entry(&fast, "fast-agent", &uvx, None, false).unwrap();
+        let entry = entry(&fast, "fast-agent", &uvx, None).unwrap();
         assert_eq!(entry.command, "uvx");
         assert_eq!(entry.args, ["fast-agent-acp==0.10.66", "-x"]);
     }
@@ -547,7 +584,7 @@ mod tests {
         let goose = agents().agent("goose").unwrap().clone();
         let target = goose.distribution.binary["darwin-aarch64"].clone();
         let dir = Path::new("/home/me/.rebon/acp-agents/goose/1.61.1");
-        let entry = entry(&goose, "goose", &Method::Binary(target), Some(dir), false).unwrap();
+        let entry = entry(&goose, "goose", &Method::Binary(target), Some(dir)).unwrap();
         assert_eq!(Path::new(&entry.command), dir.join("goose"));
         assert_eq!(entry.args, ["acp"]);
     }
@@ -555,12 +592,12 @@ mod tests {
     #[test]
     fn a_hand_written_entry_or_a_second_id_for_one_agent_is_refused() {
         let config = tempfile::tempdir().unwrap();
-        let (pi, method) = npx_pi();
+        let (pi, method) = npm_pi();
         rebon_config::upsert_acp_agent_in(
             config.path(),
             &AcpAgentConfig {
                 registry: None,
-                ..entry(&pi, "mine", &method, None, false).unwrap()
+                ..entry(&pi, "mine", &method, None).unwrap()
             },
         )
         .unwrap();
@@ -569,11 +606,7 @@ mod tests {
             .to_string();
         assert!(error.contains("by hand"), "{error}");
 
-        commit(
-            config.path(),
-            &entry(&pi, "pi", &method, None, false).unwrap(),
-        )
-        .unwrap();
+        commit(config.path(), &entry(&pi, "pi", &method, None).unwrap()).unwrap();
         assert!(
             check_free(config.path(), "pi", &pi).is_ok(),
             "reinstall in place"
@@ -597,7 +630,7 @@ mod tests {
         let method = Method::Binary(target);
         commit(
             config.path(),
-            &entry(&goose, "goose", &method, Some(&old_dir), false).unwrap(),
+            &entry(&goose, "goose", &method, Some(&old_dir)).unwrap(),
         )
         .unwrap();
 
@@ -607,7 +640,7 @@ mod tests {
         std::fs::create_dir_all(&new_dir).unwrap();
         let replaced = commit(
             config.path(),
-            &entry(&newer, "goose", &method, Some(&new_dir), false).unwrap(),
+            &entry(&newer, "goose", &method, Some(&new_dir)).unwrap(),
         )
         .unwrap();
         assert_eq!(replaced.unwrap().registry.unwrap().version, "1.61.1");
@@ -623,15 +656,95 @@ mod tests {
     #[test]
     fn removing_a_package_agent_touches_no_directory() {
         let config = tempfile::tempdir().unwrap();
-        let (pi, method) = npx_pi();
-        commit(
-            config.path(),
-            &entry(&pi, "pi", &method, None, false).unwrap(),
-        )
-        .unwrap();
+        let (pi, method) = npm_pi();
+        commit(config.path(), &entry(&pi, "pi", &method, None).unwrap()).unwrap();
         let removed = remove(config.path(), "pi").unwrap().unwrap();
         assert!(removed.deleted.is_none());
-        assert_eq!(removed.agent.args, ["-y", "pi-acp@0.0.35"]);
+        assert_eq!(removed.agent.args, ["x", "pi-acp@0.0.35"]);
+    }
+
+    fn registry_with_pi() -> rebon_npx::test_registry::TestRegistry {
+        let registry = rebon_npx::test_registry::TestRegistry::start();
+        registry.publish(
+            "pi-acp",
+            "0.0.35",
+            serde_json::json!({ "bin": { "pi-acp": "bin/pi-acp.js" } }),
+            &[("bin/pi-acp.js", "console.log('pi')")],
+        );
+        registry
+    }
+
+    fn npm_from(registry: &rebon_npx::test_registry::TestRegistry) -> rebon_npx::Options {
+        rebon_npx::Options {
+            registry: Some(registry.url()),
+            offline: false,
+            proxy: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn adding_an_npm_agent_installs_it_and_writes_the_launcher_entry() {
+        let config = tempfile::tempdir().unwrap();
+        let registry = registry_with_pi();
+        let (pi, _) = npm_pi();
+        let client = crate::fetch::client().unwrap();
+
+        let installed = install(&client, config.path(), &pi, None, npm_from(&registry))
+            .await
+            .unwrap();
+        assert_eq!(installed.method, "npm");
+        assert_eq!(installed.agent.id, "pi");
+        assert_eq!(installed.agent.command, "rebon-verve");
+        assert_eq!(installed.agent.args, ["x", "pi-acp@0.0.35"]);
+        assert!(installed.unpacked_in.is_none());
+
+        // What `config.json` holds is the same launcher, by name.
+        let declared = rebon_config::load_acp_agents_in(config.path()).unwrap();
+        assert_eq!(declared.len(), 1);
+        assert_eq!(declared[0].command, "rebon-verve");
+        assert_eq!(declared[0].args, ["x", "pi-acp@0.0.35"]);
+
+        // The package is in the cache `rebon-verve x` reads, so that starting
+        // the agent needs no network: the registry is gone and it resolves.
+        drop(registry);
+        let npx = rebon_npx::Npx::in_config_dir(
+            config.path(),
+            rebon_npx::Options {
+                registry: Some("http://127.0.0.1:9".into()),
+                offline: false,
+                proxy: None,
+            },
+        );
+        let script = npx.ensure("pi-acp@0.0.35").unwrap();
+        assert_eq!(script.name, "pi-acp");
+        assert_eq!(script.version, "0.0.35");
+    }
+
+    #[tokio::test]
+    async fn an_npm_agent_that_cannot_be_installed_leaves_config_json_alone() {
+        let config = tempfile::tempdir().unwrap();
+        // A registry that has no `pi-acp`.
+        let registry = rebon_npx::test_registry::TestRegistry::start();
+        let (pi, _) = npm_pi();
+        let client = crate::fetch::client().unwrap();
+
+        let error = install(&client, config.path(), &pi, None, npm_from(&registry))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("pi-acp@0.0.35"), "{error}");
+        assert!(rebon_config::load_acp_agents_in(config.path())
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn adding_an_npm_agent_does_not_look_for_node_or_npx() {
+        // `choose` is told nothing is on PATH, the way a machine with no Node.js
+        // is: the agent is still installable.
+        let (pi, _) = npm_pi();
+        let chosen = crate::choose(&pi, crate::current_platform(), |_| false).unwrap();
+        assert_eq!(chosen.kind(), "npm");
     }
 
     #[test]
