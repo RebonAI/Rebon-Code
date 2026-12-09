@@ -24,11 +24,19 @@
 //! isolate go: its thread ends once that is done. Nothing a plugin started
 //! outlives it.
 //!
-//! What this is not, yet: a sandbox. A contained host (its own files, no
-//! processes, the network it was granted) still runs on Node, which has the
-//! permission model; Verve's is the next step.
+//! A contained host (its own files, no processes, the network it was granted)
+//! runs on the permissions [`VerveHostSpec::permissions`] names, which Verve
+//! enforces in the isolate itself; there is no Node, and no Node permission
+//! model, anywhere in this.
+//!
+//! The runner is also Rebon's `node` and `npx`: [`runner`] is what the
+//! `rebon-verve` binary does, including `rebon-verve x <package>`, which
+//! installs an npm package and runs its command with no Node.js on the
+//! machine.
 
 mod guest;
+pub mod runner;
+mod shim;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
