@@ -194,7 +194,9 @@ pub const SHIMS_ENV: &str = "REBON_VERVE_SHIMS";
 /// Whether `value`, [`SHIMS_ENV`]'s, leaves the shims on.
 fn shims_wanted(value: Option<&str>) -> bool {
     !matches!(
-        value.map(|value| value.trim().to_ascii_lowercase()).as_deref(),
+        value
+            .map(|value| value.trim().to_ascii_lowercase())
+            .as_deref(),
         Some("0" | "off" | "no" | "false")
     )
 }
@@ -276,7 +278,14 @@ mod tests {
 
     #[test]
     fn the_shims_are_on_unless_the_environment_says_off() {
-        for on in [None, Some(""), Some("1"), Some("on"), Some("yes"), Some("anything")] {
+        for on in [
+            None,
+            Some(""),
+            Some("1"),
+            Some("on"),
+            Some("yes"),
+            Some("anything"),
+        ] {
             assert!(shims_wanted(on), "{on:?}");
         }
         for off in ["0", "off", "OFF", " no ", "false", "False"] {
