@@ -8,6 +8,13 @@ Each section is a `## <version>` heading followed by one to four `- ` items.
 Keep every item within 36 columns: that is the narrowest the banner's notes
 column gets, and a longer line is cut off.
 
+## 1.34.0
+
+- npx/node MCP, hooks run on Verve
+- ACP agents need no Node.js
+- Verve 0.2, with Node-compat fixes
+- REBON_VERVE_SHIMS=off opts out
+
 ## 1.33.0
 
 - @gemini: group members on ACP
