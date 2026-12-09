@@ -308,18 +308,27 @@ enum Takes {
     Value,
 }
 
-/// The Node flags `rebon-verve` has, spelled as Node spells them. Verve ends
-/// with an error on any flag it does not know, so what is not here is not
-/// passed on (see [`node_to_verve`]). A test starts the runner with each.
+/// The Node flags `rebon-verve` has, spelled as Node spells them. Verve's `run`
+/// ends with an error on any flag it does not know, and Node mode takes an
+/// unknown valued flag's value for the script, so what is not here is not
+/// passed on (see [`node_flags`]). A test starts the runner with each.
 pub const VERVE_NODE_FLAGS: &[(&str, bool)] = &[
     ("--no-warnings", false),
     ("--jitless", false),
+    ("--expose-gc", false),
+    ("--expose_gc", false),
+    ("--napi-modules", false),
     ("--experimental-vm-modules", false),
     ("--no-addons", false),
+    ("--allow-addons", false),
     ("--permission", false),
     ("--experimental-permission", false),
     ("--use-env-proxy", false),
     ("--allow-worker", false),
+    ("--allow-child-process", false),
+    ("--allow-run", false),
+    ("--no-code-cache", false),
+    ("--code-cache", true),
     ("--max-old-space-size", true),
     ("--stack-size", true),
     ("--stack_size", true),
@@ -328,6 +337,8 @@ pub const VERVE_NODE_FLAGS: &[(&str, bool)] = &[
     ("--allow-fs-write", true),
     ("-e", true),
     ("--eval", true),
+    ("-p", true),
+    ("--print", true),
 ];
 
 /// Node flags that Verve has no equivalent of but that take a value written as
@@ -345,8 +356,6 @@ const NODE_VALUED_UNSUPPORTED: &[&str] = &[
     "--title",
     "--inspect-port",
     "--stack-trace-limit",
-    "-p",
-    "--print",
 ];
 
 fn node_flag_takes(flag: &str) -> Option<Takes> {
@@ -366,12 +375,37 @@ fn node_flag_takes(flag: &str) -> Option<Takes> {
 ///
 /// Node starts with everything its user may do, so `-A` leads — unless the
 /// line asks for Node's permission model (`--permission`), which is then the
-/// caller's own and passed on with its `--allow-fs-*` grants. Flags Verve has
-/// are kept; any other flag is dropped with a warning, because Verve ends with
-/// an error on a flag it does not know and a hook or a server that used to
-/// start would stop for want of `--trace-warnings`. Everything from the script
-/// on belongs to the script and is never read.
+/// caller's own and passed on with its `--allow-fs-*` grants. The rest is
+/// [`node_flags`].
 fn node_to_verve(args: &[String]) -> Vec<String> {
+    let (kept, permissioned) = keep_node_flags(args);
+    if permissioned {
+        kept
+    } else {
+        std::iter::once("-A".to_string()).chain(kept).collect()
+    }
+}
+
+/// Whether `command` is `node` (or `nodejs`), however it is spelled: what
+/// `rebon-verve` started under that name answers to, as Node.
+pub fn is_node_program(command: &str) -> bool {
+    kind_of(command) == Some(Kind::Node)
+}
+
+/// A Node command line as Verve's Node mode (`verve::cli::main_node`) takes it:
+/// the flags Verve has, then the script and what follows, which belong to the
+/// script and are never read.
+///
+/// Any other flag is dropped with a warning. Node mode would ignore an unknown
+/// flag too, but it would take the value of `--env-file .env` for the script;
+/// here the value goes with its flag. `--version` and `--help`, which Node mode
+/// answers itself, are for the caller to pass on as they are.
+pub fn node_flags(args: &[String]) -> Vec<String> {
+    keep_node_flags(args).0
+}
+
+/// [`node_flags`], and whether the line asks for Node's permission model.
+fn keep_node_flags(args: &[String]) -> (Vec<String>, bool) {
     let mut kept = Vec::new();
     let mut permissioned = false;
     let mut evaluated = false;
@@ -399,7 +433,7 @@ fn node_to_verve(args: &[String]) -> Vec<String> {
         match node_flag_takes(flag) {
             Some(takes) => {
                 permissioned |= matches!(flag, "--permission" | "--experimental-permission");
-                evaluated |= matches!(flag, "-e" | "--eval");
+                evaluated |= matches!(flag, "-e" | "--eval" | "-p" | "--print");
                 kept.push(arg.clone());
                 if takes == Takes::Value && inline.is_none() {
                     kept.extend(rest.next().cloned());
@@ -419,11 +453,7 @@ fn node_to_verve(args: &[String]) -> Vec<String> {
             }
         }
     }
-    if permissioned {
-        kept
-    } else {
-        std::iter::once("-A".to_string()).chain(kept).collect()
-    }
+    (kept, permissioned)
 }
 
 #[cfg(test)]
@@ -613,6 +643,53 @@ mod tests {
             rewritten("node", &["--", "s.js", "--jitless"]),
             Some(words(&["-A", "s.js", "--jitless"]))
         );
+    }
+
+    #[test]
+    fn what_node_mode_is_given_is_the_flags_verve_has_without_the_grant() {
+        // `main_node` grants everything itself, so no `-A`; and a flag it would
+        // ignore takes its value with it, where Node mode would read the value as
+        // the script.
+        assert_eq!(
+            node_flags(&words(&[
+                "--env-file",
+                ".env",
+                "--expose-gc",
+                "app.js",
+                "x"
+            ])),
+            words(&["--expose-gc", "app.js", "x"])
+        );
+        assert_eq!(
+            node_flags(&words(&["-p", "1+1", "--", "a"])),
+            words(&["-p", "1+1", "--", "a"])
+        );
+        assert_eq!(
+            node_flags(&words(&["--", "app.js", "--jitless"])),
+            words(&["app.js", "--jitless"])
+        );
+        assert_eq!(
+            node_flags(&words(&["--permission", "--allow-fs-read=/d", "x.js"])),
+            words(&["--permission", "--allow-fs-read=/d", "x.js"])
+        );
+    }
+
+    #[test]
+    fn only_node_itself_is_the_node_program() {
+        for node in [
+            "node",
+            "node.exe",
+            "NODE.EXE",
+            "nodejs",
+            "/usr/bin/node",
+            "C:/tools/node.exe",
+        ] {
+            assert!(is_node_program(node), "{node}");
+        }
+        assert!(is_node_program(r"C:\tools\node.exe"));
+        for other in ["npx", "nodemon", "rebon-verve", "cmd", "python"] {
+            assert!(!is_node_program(other), "{other}");
+        }
     }
 
     #[test]

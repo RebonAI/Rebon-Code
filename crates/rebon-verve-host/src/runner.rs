@@ -4,10 +4,11 @@
 //! - **`x`**: `rebon-verve x [npx flags] <package> [args…]` is `npx` — it
 //!   installs the package (see [`rebon_npx`]) and runs its command, unrestricted
 //!   and with the arguments given, as `node` would run a script.
-//! - **a name**: started as `node` (or `nodejs`) it takes Node's command line,
-//!   started as `npx` it takes `npx`'s. [`crate::shim`] puts those two names on
-//!   the PATH of what an unrestricted run starts, so a package that starts
-//!   `node` or `npx` is still on Verve.
+//! - **a name**: started as `node` (or `nodejs`) it is Node — Verve's Node mode,
+//!   which answers `--version` as Node does and starts everything with all of
+//!   Node's grants; started as `npx` it takes `npx`'s. [`crate::shim`] puts
+//!   those two names on the PATH of what an unrestricted run starts, so a
+//!   package that starts `node` or `npx` is still on Verve.
 //!
 //! Both read the command line through [`rebon_types::node_command`], the one
 //! place that knows what a Node command line means here — the same function
@@ -32,6 +33,9 @@ const BAD_COMMAND_LINE: u8 = 9;
 enum Invocation {
     /// Verve's own command line, after the program name.
     Verve(Vec<String>),
+    /// Node's command line, after the program name, cut down to the flags Verve
+    /// has: what Verve's Node mode is started with.
+    Node(Vec<String>),
     /// `x`: run a package's command.
     X(NpxArgs),
 }
@@ -39,6 +43,9 @@ enum Invocation {
 /// What `program args…` asks for. `program` is how the process was started: a
 /// shim is `node` or `npx` here, and `rebon-verve` is itself.
 fn invocation(program: &str, args: &[String]) -> Result<Invocation, NodeCommandError> {
+    if node_command::is_node_program(program) {
+        return Ok(Invocation::Node(node_line(args)));
+    }
     let line = match node_command::rewrite(program, args)? {
         Some(line) => line,
         None => args.to_vec(),
@@ -46,6 +53,15 @@ fn invocation(program: &str, args: &[String]) -> Result<Invocation, NodeCommandE
     match line.split_first() {
         Some((first, rest)) if first == X_SUBCOMMAND => Ok(Invocation::X(NpxArgs::parse(rest)?)),
         _ => Ok(Invocation::Verve(line)),
+    }
+}
+
+/// What `node args…` is given to Verve's Node mode as. Node mode answers
+/// `--version` and `--help` itself, and only when they are the whole line.
+fn node_line(args: &[String]) -> Vec<String> {
+    match args.first().map(String::as_str) {
+        Some("-v" | "--version" | "-h" | "--help") => args[..1].to_vec(),
+        _ => node_command::node_flags(args),
     }
 }
 
@@ -69,6 +85,7 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     };
     match invocation(&program, rest) {
         Ok(Invocation::Verve(line)) => run(&program, line),
+        Ok(Invocation::Node(line)) => node(&program, line),
         Ok(Invocation::X(npx)) => x(&program, &npx),
         Err(error) => {
             eprintln!("rebon-verve: {error}");
@@ -92,6 +109,29 @@ fn x(program: &str, npx: &NpxArgs) -> ExitCode {
     run(program, line)
 }
 
+/// `node`: Verve's Node mode, with the PATH an unrestricted run is given.
+fn node(program: &str, line: Vec<String>) -> ExitCode {
+    // Node grants everything unless it is asked for its permission model.
+    if !line
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == "--permission" || arg == "--experimental-permission")
+    {
+        crate::shim::provide();
+    }
+    verve::cli::main_node(
+        std::iter::once(program.to_string())
+            .chain(line)
+            .map(OsString::from),
+        setup,
+    )
+}
+
+/// What the runtime is given before the script runs.
+fn setup(runtime: &mut verve::Runtime) -> Result<(), String> {
+    cordis_verve::install(runtime).map(drop)
+}
+
 /// Verve's `run`, with the PATH a run that grants everything is given.
 fn run(program: &str, line: Vec<String>) -> ExitCode {
     if grants_everything(&line) {
@@ -101,7 +141,7 @@ fn run(program: &str, line: Vec<String>) -> ExitCode {
         std::iter::once(program.to_string())
             .chain(line)
             .map(OsString::from),
-        |runtime| cordis_verve::install(runtime).map(drop),
+        setup,
     )
 }
 
@@ -196,10 +236,10 @@ mod tests {
             "nodejs",
             r"C:\rebon\runtime\bin\node.exe",
         ] {
+            // Node mode grants everything itself, so there is no `-A` to add.
             assert_eq!(
                 read(program, &["--no-warnings", "server.js", "--port", "1"]),
-                Ok(Invocation::Verve(words(&[
-                    "-A",
+                Ok(Invocation::Node(words(&[
                     "--no-warnings",
                     "server.js",
                     "--port",
@@ -208,11 +248,22 @@ mod tests {
                 "{program}"
             );
         }
-        // Flags Verve lacks are dropped, not passed on to be refused.
+        // Flags Verve lacks are dropped, with their value, not left for Node
+        // mode to read the value as the script.
         assert_eq!(
-            read("node", &["--enable-source-maps", "-e", "0"]),
-            Ok(Invocation::Verve(words(&["-A", "-e", "0"])))
+            read(
+                "node",
+                &["--env-file", ".env", "--enable-source-maps", "-e", "0"]
+            ),
+            Ok(Invocation::Node(words(&["-e", "0"])))
         );
+        // The questions Node mode answers itself are passed on as they are.
+        for question in ["-v", "--version", "-h", "--help"] {
+            assert_eq!(
+                read("node", &[question]),
+                Ok(Invocation::Node(words(&[question])))
+            );
+        }
     }
 
     #[test]

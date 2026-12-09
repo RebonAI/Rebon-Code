@@ -304,6 +304,28 @@ fn what_a_node_command_starts_through_path_is_on_verve_too() {
     assert_eq!(stdout(&output), r#"["node","npx"]"#);
 }
 
+/// `flag` written as the rewrite writes it, ahead of a script that does nothing.
+fn flag_line(setup: &Setup, flag: &str, valued: bool) -> Vec<String> {
+    match (flag, valued) {
+        ("-e" | "--eval" | "-p" | "--print", _) => vec![flag.to_string(), "0".to_string()],
+        (_, true) => {
+            let value = match flag {
+                "--disable-proto" => "throw".to_string(),
+                // Verve keeps compiled code there; a folder of the test's own.
+                "--code-cache" => setup
+                    .config
+                    .path()
+                    .join("code")
+                    .to_string_lossy()
+                    .into_owned(),
+                _ => "0".to_string(),
+            };
+            vec![format!("{flag}={value}"), "-e".to_string(), "0".to_string()]
+        }
+        _ => vec![flag.to_string(), "-e".to_string(), "0".to_string()],
+    }
+}
+
 #[test]
 fn every_flag_the_rewrite_keeps_is_a_flag_the_runner_takes() {
     // `rebon_types::node_command` writes these onto `rebon-verve`'s command
@@ -311,22 +333,7 @@ fn every_flag_the_rewrite_keeps_is_a_flag_the_runner_takes() {
     let setup = Setup::new();
     for (flag, valued) in VERVE_NODE_FLAGS {
         let mut args: Vec<String> = vec!["-A".into()];
-        match (*flag, *valued) {
-            ("-e" | "--eval", _) => args.extend([flag.to_string(), "0".to_string()]),
-            (_, true) => {
-                let value = if *flag == "--disable-proto" {
-                    "throw"
-                } else {
-                    "0"
-                };
-                args.push(format!("{flag}={value}"));
-                args.extend(["-e".to_string(), "0".to_string()]);
-            }
-            _ => {
-                args.push(flag.to_string());
-                args.extend(["-e".to_string(), "0".to_string()]);
-            }
-        }
+        args.extend(flag_line(&setup, flag, *valued));
         let output = setup
             .command(Path::new(runner()))
             .args(&args)
@@ -338,4 +345,91 @@ fn every_flag_the_rewrite_keeps_is_a_flag_the_runner_takes() {
             stderr(&output)
         );
     }
+}
+
+#[test]
+fn the_node_shim_takes_every_flag_the_rewrite_keeps_in_node_mode_too() {
+    let setup = Setup::new();
+    assert!(setup
+        .run(Path::new(runner()), &["-A", "-e", "0"])
+        .status
+        .success());
+    let node = setup.shim("node");
+    for (flag, valued) in VERVE_NODE_FLAGS {
+        let args = flag_line(&setup, flag, *valued);
+        let output = setup.command(&node).args(&args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{flag}: {args:?}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn the_node_shim_answers_as_node_does() {
+    let setup = Setup::new();
+    assert!(setup
+        .run(Path::new(runner()), &["-A", "-e", "0"])
+        .status
+        .success());
+    let node = setup.shim("node");
+
+    // The version is Node's, spelled as Node spells it, and the same one
+    // the program sees.
+    let version = setup.run(&node, &["--version"]);
+    assert!(version.status.success(), "{}", stderr(&version));
+    let printed = stdout(&version);
+    assert!(printed.starts_with('v'), "{printed}");
+    assert_eq!(stdout(&setup.run(&node, &["-v"])), printed);
+    assert_eq!(
+        stdout(&setup.run(&node, &["-p", "process.version"])),
+        printed
+    );
+
+    // Everything is granted, as it is to Node.
+    let output = setup.run(
+        &node,
+        &[
+            "-p",
+            "process.permission.has('child') && process.permission.has('fs.write')",
+        ],
+    );
+    assert_eq!(stdout(&output), "true", "{}", stderr(&output));
+
+    // A flag Verve lacks takes its value with it, rather than the value being
+    // read as the script to run.
+    let output = setup.run(
+        &node,
+        &[
+            "--env-file",
+            ".env",
+            "-e",
+            "console.log(JSON.stringify(process.argv.slice(1)))",
+            "a",
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), r#"["a"]"#);
+}
+
+#[test]
+fn a_program_a_guest_starts_by_name_runs_on_verve() {
+    // `child_process` in a guest, started the ways a package starts `node`
+    // and `npx`: directly, and through the shell.
+    let setup = Setup::new();
+    let output = setup.run(
+        Path::new(runner()),
+        &[
+            "-A",
+            "-e",
+            "const cp = require('child_process');\n\
+             const direct = cp.spawnSync('node', ['-p', 'process.versions.verve']);\n\
+             const shell = cp.execSync('node -p 40+2').toString().trim();\n\
+             const npx = cp.spawnSync('npx', ['-y', 'echo-args@1.0.0', 'z']);\n\
+             console.log(JSON.stringify([String(direct.stdout).trim() !== '', direct.status, shell, String(npx.stdout).trim(), npx.status]))",
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), r#"[true,0,"42","[\"z\"]",0]"#);
 }
