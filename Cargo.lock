@@ -4490,6 +4490,7 @@ dependencies = [
  "async-trait",
  "libc",
  "rebon-agent-core",
+ "rebon-npx",
  "rebon-proto",
  "rebon-session",
  "rebon-tools-core",
@@ -4512,12 +4513,15 @@ dependencies = [
  "clap",
  "flate2",
  "rebon-config",
+ "rebon-npx",
+ "rebon-types",
  "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tar",
  "tempfile",
+ "tokio",
  "zip",
 ]
 
@@ -4869,7 +4873,9 @@ name = "rebon-hooks"
 version = "1.33.0"
 dependencies = [
  "async-trait",
+ "rebon-npx",
  "rebon-tools-core",
+ "rebon-types",
  "regex",
  "reqwest",
  "serde",
@@ -4983,6 +4989,24 @@ dependencies = [
  "rebon-shell",
  "rebon-width",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "rebon-npx"
+version = "1.33.0"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "fs2",
+ "rebon-session",
+ "rebon-types",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "verve",
 ]
 
 [[package]]
@@ -5230,6 +5254,7 @@ dependencies = [
  "rebon-config",
  "rebon-core",
  "rebon-kernel",
+ "rebon-npx",
  "rebon-proto",
  "rebon-session",
  "rebon-tool",
@@ -5966,6 +5991,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -5983,6 +6009,10 @@ name = "rebon-verve-host"
 version = "1.33.0"
 dependencies = [
  "cordis-verve",
+ "fs2",
+ "rebon-npx",
+ "rebon-session",
+ "rebon-types",
  "serde_json",
  "tempfile",
  "tokio",
