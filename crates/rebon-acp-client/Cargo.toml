@@ -35,3 +35,6 @@ windows-sys = { version = "0.52", features = [
 
 [dev-dependencies]
 tempfile = "3"
+# A package registry on localhost: an agent configured as `npx -y <package>`
+# runs on Verve, and the test installs it from there.
+rebon-npx = { workspace = true, features = ["test-support"] }
