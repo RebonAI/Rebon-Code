@@ -432,9 +432,12 @@ async fn start_server(
     spec: ServerSpec,
     key: String,
 ) -> Result<Arc<Server>, String> {
-    let mut command = Command::new(&spec.command);
+    // The same rewrite as for a server this process starts itself.
+    let resolved = rebon_types::node_command::resolve(&spec.command, &spec.args)
+        .map_err(|error| format!("spawn failed: {error}"))?;
+    let mut command = Command::new(&resolved.program);
     command
-        .args(&spec.args)
+        .args(&resolved.args)
         .env_clear()
         .envs(spec.env.iter().map(|(k, v)| (k, v)))
         .current_dir(&spec.cwd)
