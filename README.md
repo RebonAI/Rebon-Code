@@ -76,6 +76,13 @@ an optional dependency. Supported platforms: `win32-x64`, `darwin-x64`,
 > If install fails with "missing optional platform package", you likely passed
 > `--omit=optional` or `--no-optional`. Reinstall without that flag.
 
+npm is only the way `rebon` is delivered: once installed, nothing Rebon starts
+needs Node.js, npm or npx. The `npx` and `node` commands in a configuration
+(ACP agents, MCP servers, `node` hooks, plugin commands) run on `rebon-verve`,
+the JavaScript runtime that ships beside `rebon`. `rebon-verve x <package>` is
+its `npx`: it installs the package under `~/.rebon/runtime/npx/` and runs its
+command.
+
 ## Quick start
 
 ```bash
