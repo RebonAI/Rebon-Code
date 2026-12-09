@@ -737,7 +737,7 @@ pub fn compact(context: &ServeContext, body: &Value) -> ActionResult {
     )
 }
 
-/// The plugin plane as this process sees it: the Node runtime it would
+/// The plugin plane as this process sees it: the Verve runner it would
 /// run on, the composition `kernelPlugins` asked for and what of it is
 /// loaded, why the rest is not, and the kernel loop vendors a session can
 /// be switched to.

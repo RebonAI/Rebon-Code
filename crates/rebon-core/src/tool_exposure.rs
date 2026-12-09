@@ -204,9 +204,9 @@ impl BuiltinToolExposurePolicy {
 ///   are built with `sub_agents_enabled: false`. 1 call, 0 successes.
 ///
 /// `run_code` belongs to the same list by symptom, but not by mechanism:
-/// it fails wherever no Node runtime is reachable, attended or not, so it
-/// is gated in `RunCodeTool::is_enabled` instead — the check that already
-/// runs first here.
+/// it fails wherever the `rebon-verve` runner it runs on is not reachable,
+/// attended or not, so it is gated in `RunCodeTool::is_enabled` instead —
+/// the check that already runs first here.
 fn unattended_dead_end(name: &str) -> bool {
     matches!(
         name,

@@ -26,7 +26,9 @@ use crate::security::{
 pub struct AcpAgentManifest {
     /// Executable to run. `{plugin_dir}`/`{rebon}` placeholders work,
     /// so a plugin can ship its own agent binary; a bare command name
-    /// must be listed in `requirements.externalCommands`.
+    /// must be listed in `requirements.externalCommands` — except `node`,
+    /// `npx` and `rebon-verve`, which run on the Verve that ships with Rebon
+    /// and need nothing installed (`npx -y some-agent` is a whole install).
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -51,8 +53,8 @@ pub struct AcpAgentManifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_meta: Option<BTreeMap<String, Value>>,
     /// Shown when the command cannot be spawned. Plugins declare
-    /// agents, they do not install them — this is where "npm install
-    /// -g @agentclientprotocol/claude-agent-acp" lives.
+    /// agents, they do not install them — this is where "install it with
+    /// …" lives, for an agent that is a program on the machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_hint: Option<String>,
 }
