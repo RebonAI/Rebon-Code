@@ -110,7 +110,7 @@ impl TestRegistry {
         self.shared
             .packages
             .lock()
-            .expect("registry packages")
+            .expect("registry packages poisoned")
             .entry(name.to_string())
             .or_default()
             .insert(
@@ -128,7 +128,7 @@ impl TestRegistry {
         self.shared
             .tags
             .lock()
-            .expect("registry tags")
+            .expect("registry tags poisoned")
             .entry(name.to_string())
             .or_default()
             .insert(tag.to_string(), version.to_string());
@@ -139,7 +139,7 @@ impl TestRegistry {
         self.shared
             .requests
             .lock()
-            .expect("registry requests")
+            .expect("registry requests poisoned")
             .clone()
     }
 
@@ -163,7 +163,7 @@ impl TestRegistry {
         self.shared
             .requests
             .lock()
-            .expect("registry requests")
+            .expect("registry requests poisoned")
             .clear();
     }
 
@@ -248,7 +248,7 @@ fn answer(mut stream: TcpStream, shared: &Shared, url: &str) {
     shared
         .requests
         .lock()
-        .expect("registry requests")
+        .expect("registry requests poisoned")
         .push(path.clone());
     let (status, content_type, body) = route(shared, url, &path);
     let head = format!(
@@ -269,7 +269,7 @@ fn route(shared: &Shared, url: &str, path: &str) -> (&'static str, &'static str,
             br#"{"error":"not found"}"#.to_vec(),
         )
     };
-    let packages = shared.packages.lock().expect("registry packages");
+    let packages = shared.packages.lock().expect("registry packages poisoned");
     if let Some(file) = path.strip_prefix("/-/") {
         let found = packages.iter().find_map(|(name, versions)| {
             let unscoped = name.rsplit('/').next().unwrap_or(name);
@@ -289,7 +289,7 @@ fn route(shared: &Shared, url: &str, path: &str) -> (&'static str, &'static str,
     let Some(versions) = packages.get(&name) else {
         return not_found();
     };
-    let tags = shared.tags.lock().expect("registry tags");
+    let tags = shared.tags.lock().expect("registry tags poisoned");
     let mut dist_tags: BTreeMap<String, String> = tags.get(&name).cloned().unwrap_or_default();
     if !dist_tags.contains_key("latest") {
         let highest = versions

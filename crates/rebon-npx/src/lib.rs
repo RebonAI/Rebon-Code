@@ -431,7 +431,8 @@ fn install_locked(package: &Package, spec: &str, options: &InstallOptions) -> Re
         "dependencies": { &package.name: &package.version },
     });
     let manifest_path = dir.join("package.json");
-    std::fs::write(&manifest_path, manifest.to_string()).map_err(io(&manifest_path))?;
+    rebon_session::write_file_atomically(&manifest_path, manifest.to_string().as_bytes())
+        .map_err(io(&manifest_path))?;
     match verve::npm::install(dir, options) {
         Ok(report) => {
             for skipped in &report.skipped {
@@ -442,7 +443,8 @@ fn install_locked(package: &Package, spec: &str, options: &InstallOptions) -> Re
                 );
             }
             let marker = dir.join(READY);
-            std::fs::write(&marker, package.version.as_bytes()).map_err(io(&marker))
+            rebon_session::write_file_atomically(&marker, package.version.as_bytes())
+                .map_err(io(&marker))
         }
         Err(source) => {
             // A folder that never finished is no use to anyone, and the next

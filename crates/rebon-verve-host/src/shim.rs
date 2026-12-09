@@ -95,7 +95,7 @@ pub fn refresh_with(
     // The second is made from the first: the two are in one folder, where a
     // link works even when `executable` is on another volume.
     replace(&dir.join(npx), |to| link_or_copy(&node, to, link))?;
-    std::fs::write(&marker, stamp)?;
+    rebon_session::write_file_atomically(&marker, stamp.as_bytes())?;
     drop(lock);
     Ok(())
 }
@@ -186,27 +186,18 @@ fn put_first_on_path(dir: &Path) {
     }
 }
 
-/// The environment variable that turns the shims off: `0`, `off`, `no` or
-/// `false`. For a machine that does not want a folder of links in its config
-/// home, and for tests that start the runner and want the home left alone.
+/// The environment variable that turns the shims off (`0`, `off`, `no` or
+/// `false`, as [`rebon_types::env`] spells them). For a machine that does not
+/// want a folder of links in its config home, and for tests that start the
+/// runner and want the home left alone.
 pub const SHIMS_ENV: &str = "REBON_VERVE_SHIMS";
-
-/// Whether `value`, [`SHIMS_ENV`]'s, leaves the shims on.
-fn shims_wanted(value: Option<&str>) -> bool {
-    !matches!(
-        value
-            .map(|value| value.trim().to_ascii_lowercase())
-            .as_deref(),
-        Some("0" | "off" | "no" | "false")
-    )
-}
 
 /// Makes the shims current and puts them first on PATH, for a run that
 /// starts what it likes. A shim that cannot be made is said once on stderr
 /// and the run goes on without: it is what a package that starts `node` is
 /// missing, not what this run needs.
 pub fn provide() {
-    if !shims_wanted(std::env::var(SHIMS_ENV).ok().as_deref()) {
+    if rebon_types::env::env_defined_falsy(SHIMS_ENV) {
         return;
     }
     let dir = dir();
@@ -274,23 +265,6 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().contains(".old-"))
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
-    }
-
-    #[test]
-    fn the_shims_are_on_unless_the_environment_says_off() {
-        for on in [
-            None,
-            Some(""),
-            Some("1"),
-            Some("on"),
-            Some("yes"),
-            Some("anything"),
-        ] {
-            assert!(shims_wanted(on), "{on:?}");
-        }
-        for off in ["0", "off", "OFF", " no ", "false", "False"] {
-            assert!(!shims_wanted(Some(off)), "{off:?}");
-        }
     }
 
     #[test]
