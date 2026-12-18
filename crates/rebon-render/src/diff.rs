@@ -345,8 +345,8 @@ pub fn build_context_diff(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_context_diff, diff_line_counts, diff_summary, diff_summary_from_counts,
-        generate_diff_lines, interleaved_diff_lines, lcs_diff_ops, DiffOp,
+        DiffOp, build_context_diff, diff_line_counts, diff_summary, diff_summary_from_counts,
+        generate_diff_lines, interleaved_diff_lines, lcs_diff_ops,
     };
 
     #[test]

@@ -1,10 +1,10 @@
 //! `ratatui` render helpers for message projections.
 
 use crate::projection_render::{
-    parse_theme_color, render_assistant_text_projection, render_assistant_thinking_projection,
-    render_assistant_tool_use_projection, render_attachment_projection,
-    render_compact_summary_display, render_system_text_projection, render_user_text_projection,
-    render_user_tool_result_projection, MessagesRenderTheme,
+    MessagesRenderTheme, parse_theme_color, render_assistant_text_projection,
+    render_assistant_thinking_projection, render_assistant_tool_use_projection,
+    render_attachment_projection, render_compact_summary_display, render_system_text_projection,
+    render_user_text_projection, render_user_tool_result_projection,
 };
 use ratatui::{
     style::{Color, Modifier, Style},
@@ -12,20 +12,21 @@ use ratatui::{
 };
 use rebon_design_system::theme;
 use rebon_render::{
-    project_assistant_text_message, project_assistant_thinking_message, project_assistant_tool_use,
-    project_attachment_message, project_compact_summary_card, project_system_text_message,
-    project_user_text, project_user_tool_result, AssistantTextMessageInput,
-    AssistantThinkingMessageInput, AssistantToolDefinition, AssistantToolRenderOutputs,
-    AssistantToolUseInput, AssistantToolUseInvocation, AttachmentMessageInput, CompactSummaryInput,
-    SystemTextMessageInput, SystemTextProjectionInput, UserTextInput, UserToolResultInput,
+    AssistantTextMessageInput, AssistantThinkingMessageInput, AssistantToolDefinition,
+    AssistantToolRenderOutputs, AssistantToolUseInput, AssistantToolUseInvocation,
+    AttachmentMessageInput, CompactSummaryInput, SystemTextMessageInput, SystemTextProjectionInput,
+    UserTextInput, UserToolResultInput, project_assistant_text_message,
+    project_assistant_thinking_message, project_assistant_tool_use, project_attachment_message,
+    project_compact_summary_card, project_system_text_message, project_user_text,
+    project_user_tool_result,
 };
 use rebon_width::WidthStr;
 
 use rebon_render::{
-    project_message, AssistantBlockProjection, AssistantContentBlock,
-    FallbackToolUseErrorProjection, FileEditRejectedProjection, FileEditUpdatedProjection,
-    ImageKey, MessageProjection, MetadataLabelProjection, NotebookEditRejectedProjection,
-    RenderMessageInput, SystemProjection, UserBlockProjection, UserContentBlock,
+    AssistantBlockProjection, AssistantContentBlock, FallbackToolUseErrorProjection,
+    FileEditRejectedProjection, FileEditUpdatedProjection, ImageKey, MessageProjection,
+    MetadataLabelProjection, NotebookEditRejectedProjection, RenderMessageInput, SystemProjection,
+    UserBlockProjection, UserContentBlock, project_message,
 };
 
 /// Strip any leading `<system-reminder>…</system-reminder>` blocks from `text`.
@@ -480,7 +481,7 @@ fn render_assistant_block(
             if let Some((path, old_text, new_text)) = diff {
                 // Edit/Write tool with diff data — render as file-edit diff.
                 use rebon_render::file_edit::{
-                    project_file_edit_updated, FileEditUpdatedInput, StructuredPatchHunk,
+                    FileEditUpdatedInput, StructuredPatchHunk, project_file_edit_updated,
                 };
                 let mut hunk_lines = Vec::new();
                 if let Some(old) = old_text {
@@ -767,11 +768,9 @@ fn assistant_block_add_margin(projection: &AssistantBlockProjection) -> bool {
 mod tests {
     use super::*;
     use rebon_render::{
-        project_message_row, AssistantContentBlock, AssistantMessage, FileEditOperation,
-        FileEditRejectedInput, FileEditUpdatedInput, MessageRow, MessageRowProjectionInput,
-        NotebookCellType, NotebookEditMode, NotebookEditRejectedInput, SystemMessage,
-        SystemSubtype, TimelineLookups, TimelineMessage, TimelineScreen, UserContentBlock,
-        UserMessage,
+        AssistantContentBlock, AssistantMessage, FileEditOperation, FileEditRejectedInput,
+        FileEditUpdatedInput, MessageRow, NotebookCellType, NotebookEditMode,
+        NotebookEditRejectedInput, SystemMessage, SystemSubtype, UserContentBlock, UserMessage,
     };
 
     fn plain_lines(text: Text<'static>) -> Vec<String> {
@@ -871,9 +870,11 @@ mod tests {
         };
         let lines = plain_lines(render_message(&input, &MessageRenderTheme::plain()));
         assert!(lines.iter().any(|line| line.contains("❯ hello")));
-        assert!(lines
-            .iter()
-            .any(|line| line.contains("[tool result toolu-1]")));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("[tool result toolu-1]"))
+        );
         assert!(lines.iter().any(|line| line.contains("line2")));
     }
 
@@ -956,9 +957,11 @@ mod tests {
             show_tool_expand_hint: false,
         };
         let lines = plain_lines(render_message(&input, &MessageRenderTheme::plain()));
-        assert!(lines
-            .iter()
-            .any(|line| line.contains("[redacted thinking]")));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("[redacted thinking]"))
+        );
         assert!(lines.iter().any(|line| line.contains("secret")));
     }
 
@@ -1087,42 +1090,24 @@ mod tests {
             &notebook,
             &MessageRenderTheme::plain(),
         ));
-        assert!(lines
-            .iter()
-            .any(|line| line.contains("User rejected replace cell in")));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("User rejected replace cell in"))
+        );
         assert!(lines.iter().any(|line| line.contains("print(1)")));
     }
 
     #[test]
-    fn row_projection_and_render_can_form_transcript_metadata_layout() {
-        let timeline_message = TimelineMessage::Assistant(rebon_render::AssistantTimelineMessage {
-            uuid: "a-row".into(),
-            is_api_error_message: false,
-            timestamp: Some("2026-04-08T12:00:00Z".into()),
-            model: Some("sonnet".into()),
-            content: vec![rebon_render::TimelineContentBlock::Text(
-                rebon_render::TextBlock {
-                    text: "hello".into(),
-                },
-            )],
+    fn metadata_line_formats_timestamp_and_model() {
+        let timestamp = Some(MetadataLabelProjection {
+            text: "01:23 PM".into(),
+            min_width: 8,
         });
-        let row = project_message_row(&MessageRowProjectionInput {
-            message: timeline_message.clone(),
-            display_message: timeline_message.clone(),
-            has_content_after: false,
-            in_progress_tool_use_ids: Default::default(),
-            streaming_tool_use_ids: Default::default(),
-            sibling_tool_use_ids: Default::default(),
-            screen: TimelineScreen::Transcript,
-            can_animate: false,
-            columns: 40,
-            is_loading: false,
-            lookups: TimelineLookups::default(),
+        let model = Some(MetadataLabelProjection {
+            text: "sonnet".into(),
+            min_width: 14,
         });
-        assert!(row.has_metadata);
-        let timestamp =
-            rebon_render::project_message_timestamp(&timeline_message, true, "01:23 PM");
-        let model = rebon_render::project_message_model(&timeline_message, true);
         let line = render_metadata_line(
             20,
             timestamp.as_ref(),

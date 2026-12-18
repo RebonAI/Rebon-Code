@@ -4,7 +4,7 @@
 //! the nested rate-limit state stay injected as plain inputs.
 
 use crate::rate_limit::{
-    project_rate_limit_message, RateLimitMessageInput, RateLimitMessageProjection,
+    RateLimitMessageInput, RateLimitMessageProjection, project_rate_limit_message,
 };
 use crate::user_text::NO_CONTENT_MESSAGE;
 
@@ -15,10 +15,8 @@ const PROMPT_TOO_LONG_ERROR_MESSAGE: &str = "Prompt is too long";
 const CREDIT_BALANCE_TOO_LOW_ERROR_MESSAGE: &str = "Credit balance is too low";
 const INVALID_API_KEY_ERROR_MESSAGE: &str = "Not logged in · Please run /login";
 const INVALID_API_KEY_ERROR_MESSAGE_EXTERNAL: &str = "Invalid API key · Fix external API key";
-const ORG_DISABLED_ERROR_MESSAGE_ENV_KEY: &str =
-    "Your ANTHROPIC_API_KEY belongs to a disabled organization · Update or unset the environment variable";
-const ORG_DISABLED_ERROR_MESSAGE_ENV_KEY_WITH_OAUTH: &str =
-    "Your ANTHROPIC_API_KEY belongs to a disabled organization · Unset the environment variable to use your subscription instead";
+const ORG_DISABLED_ERROR_MESSAGE_ENV_KEY: &str = "Your ANTHROPIC_API_KEY belongs to a disabled organization · Update or unset the environment variable";
+const ORG_DISABLED_ERROR_MESSAGE_ENV_KEY_WITH_OAUTH: &str = "Your ANTHROPIC_API_KEY belongs to a disabled organization · Unset the environment variable to use your subscription instead";
 const TOKEN_REVOKED_ERROR_MESSAGE: &str = "OAuth token revoked · Please run /login";
 const API_TIMEOUT_ERROR_MESSAGE: &str = "Request timed out";
 const CUSTOM_OFF_SWITCH_MESSAGE: &str =

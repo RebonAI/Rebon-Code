@@ -283,12 +283,14 @@ mod tests {
             "mode": "session",
             "target": "session:abcde-fghij-klmno-pqrst",
         }));
-        assert!(session_message_detail_lines(
-            &result,
-            Some(&input(json!({ "summary": "   ", "message": "\n\n  \n" }))),
-            WIDE,
-        )
-        .is_empty());
+        assert!(
+            session_message_detail_lines(
+                &result,
+                Some(&input(json!({ "summary": "   ", "message": "\n\n  \n" }))),
+                WIDE,
+            )
+            .is_empty()
+        );
     }
 
     /// A title is whatever the peer's owner wrote, and its owner is another

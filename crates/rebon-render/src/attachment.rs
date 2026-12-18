@@ -5,18 +5,18 @@
 use serde_json::Value;
 
 use crate::diagnostics::{
-    project_diagnostics_display, DiagnosticFileDisplay, DiagnosticsProjection,
+    DiagnosticFileDisplay, DiagnosticsProjection, project_diagnostics_display,
 };
 use crate::mailbox::{
-    get_shutdown_message_summary, get_task_assignment_summary, ShutdownRejectedMessage,
-    ShutdownRequestMessage, TaskAssignmentMessage,
+    ShutdownRejectedMessage, ShutdownRequestMessage, TaskAssignmentMessage,
+    get_shutdown_message_summary, get_task_assignment_summary,
 };
 use crate::plan_approval::{
-    format_teammate_message_content, get_idle_notification_summary, project_plan_approval_request,
-    project_plan_approval_response, IdleNotificationMessage, PlanApprovalRenderable,
-    PlanApprovalRequestMessage, PlanApprovalResponseMessage,
+    IdleNotificationMessage, PlanApprovalRenderable, PlanApprovalRequestMessage,
+    PlanApprovalResponseMessage, format_teammate_message_content, get_idle_notification_summary,
+    project_plan_approval_request, project_plan_approval_response,
 };
-use crate::teammate_messages::{project_teammate_message_content, TeammateMessageContentDisplay};
+use crate::teammate_messages::{TeammateMessageContentDisplay, project_teammate_message_content};
 
 /// Top-level attachment projector input.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -934,11 +934,7 @@ fn line(
 }
 
 fn plural<'a>(count: usize, singular: &'a str, plural: &'a str) -> &'a str {
-    if count == 1 {
-        singular
-    } else {
-        plural
-    }
+    if count == 1 { singular } else { plural }
 }
 
 fn file_name_from_path(path: &str) -> String {

@@ -95,15 +95,6 @@ pub fn simple_file_url(path: &str) -> String {
     }
 }
 
-/// Small plural helper for `count noun`.
-pub fn humanize_bool_count(count: usize, singular: &str, plural: &str) -> String {
-    if count == 1 {
-        format!("{count} {singular}")
-    } else {
-        format!("{count} {plural}")
-    }
-}
-
 /// `plugin:slack-channel:slack` -> `slack`
 pub fn display_server_name(name: &str) -> String {
     match name.rfind(':') {

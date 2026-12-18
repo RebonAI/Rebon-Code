@@ -300,11 +300,14 @@ mod tests {
             Probe::tool("mcp__linear__list"),
             Probe::tool("mcp__linear__get"),
         ]);
-        let [Compressed::Run {
-            kind: first,
-            count: two,
-            ..
-        }, Compressed::Run { kind: second, .. }] = out.as_slice()
+        let [
+            Compressed::Run {
+                kind: first,
+                count: two,
+                ..
+            },
+            Compressed::Run { kind: second, .. },
+        ] = out.as_slice()
         else {
             panic!("expected two runs, got {out:?}");
         };

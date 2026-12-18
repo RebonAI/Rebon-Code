@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 
 use crate::json_compact::{compact_json_value, is_default_json_value};
-use crate::plan_ledger::{plan_ledger_summary, PLAN_LEDGER_TOOL_NAME};
+use crate::plan_ledger::{PLAN_LEDGER_TOOL_NAME, plan_ledger_summary};
 
 /// Max char-length of a single param value before truncation.
 const VALUE_MAX_CHARS: usize = 40;

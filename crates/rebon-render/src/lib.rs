@@ -122,8 +122,6 @@
 
 #[deny(missing_docs)]
 pub mod activity_runs;
-#[deny(missing_docs)]
-pub mod advisor;
 pub mod agent;
 #[deny(missing_docs)]
 pub mod ask_user_answers;
@@ -134,8 +132,6 @@ pub mod assistant_tool_use;
 #[deny(missing_docs)]
 pub mod attachment;
 pub mod auto_mode_note;
-#[deny(missing_docs)]
-pub mod brief;
 pub mod code_mode;
 #[deny(missing_docs)]
 pub mod collapse_grouping;
@@ -146,7 +142,6 @@ pub mod common;
 #[deny(missing_docs)]
 pub mod compact_summary;
 pub mod content;
-pub mod detect;
 #[deny(missing_docs)]
 pub mod diagnostics;
 pub mod diff;
@@ -158,27 +153,16 @@ pub mod fence;
 #[deny(missing_docs)]
 pub mod file_edit;
 pub mod fold_rows;
-pub mod gutter;
 pub mod hidden;
-#[deny(missing_docs)]
-pub mod interaction;
 pub mod json_compact;
 pub mod kind;
-#[deny(missing_docs)]
-pub mod list_logic;
-#[deny(missing_docs)]
-pub mod mailbox;
+mod mailbox;
 pub mod math;
-#[deny(missing_docs)]
-pub mod memo;
 #[deny(missing_docs)]
 pub mod message_actions;
 #[deny(missing_docs)]
-pub mod messages_memo;
-#[deny(missing_docs)]
 pub mod metadata;
 pub mod pad_aligned;
-pub mod patch;
 #[deny(missing_docs)]
 pub mod peer_message;
 #[deny(missing_docs)]
@@ -187,22 +171,10 @@ pub mod plan_ledger;
 pub use peer_message::{session_message_detail_lines, session_message_display};
 #[deny(missing_docs)]
 pub mod project;
-#[deny(missing_docs)]
-pub mod rate_limit;
-pub mod render_cache;
-#[deny(missing_docs)]
-pub mod render_plan;
-#[deny(missing_docs)]
-pub mod row_logic;
-#[deny(missing_docs)]
-pub mod row_projection;
-#[deny(missing_docs)]
-pub mod session_preview;
+mod rate_limit;
 pub mod shell_output;
 #[deny(missing_docs)]
 pub mod simple_messages;
-#[deny(missing_docs)]
-pub mod slice;
 pub mod streaming;
 pub mod streaming_boundary;
 pub mod strip_prompt_tags;
@@ -220,13 +192,7 @@ pub mod teammate_messages;
 pub mod text;
 #[deny(missing_docs)]
 pub mod thinking;
-#[deny(missing_docs)]
-pub mod timeline;
-pub mod token_cache;
-#[deny(missing_docs)]
-pub mod tool_grouping;
-#[deny(missing_docs)]
-pub mod tool_lookup;
+mod tool_grouping;
 pub mod tool_output;
 #[deny(missing_docs)]
 pub mod tool_results;
@@ -240,275 +206,189 @@ pub mod transcript_row;
 #[deny(missing_docs)]
 pub mod types;
 #[deny(missing_docs)]
-pub mod user_prompt;
-#[deny(missing_docs)]
 pub mod user_text;
 #[deny(missing_docs)]
 pub mod user_text_kind;
 pub mod workflow_body;
-#[deny(missing_docs)]
-pub mod wrappers;
 
-pub use advisor::{project_advisor_message, AdvisorBlock, AdvisorProjection, ToolUseLoaderDisplay};
 pub use agent::{
     agent_background_result_line, agent_description, agent_full_detail_lines,
     format_agent_token_count, is_background_agent_result,
 };
 pub use assistant_text::{
-    is_empty_assistant_message_text, is_rate_limit_error_message, project_assistant_text_message,
     AssistantDotDisplay, AssistantMarkdownDisplay, AssistantResponseBlock,
     AssistantResponseDisplay, AssistantTextMessageInput, AssistantTextMessageProjection,
+    is_empty_assistant_message_text, is_rate_limit_error_message, project_assistant_text_message,
 };
 pub use assistant_tool_use::{
-    project_assistant_tool_use, AssistantToolDefinition, AssistantToolHeaderDisplay,
-    AssistantToolLeadingDisplay, AssistantToolProgressDisplay, AssistantToolRenderOutputs,
-    AssistantToolSecondaryDisplay, AssistantToolUseHiddenReason, AssistantToolUseInput,
-    AssistantToolUseInvocation, AssistantToolUseProjection, AssistantToolUseRowDisplay,
+    AssistantToolDefinition, AssistantToolHeaderDisplay, AssistantToolLeadingDisplay,
+    AssistantToolProgressDisplay, AssistantToolRenderOutputs, AssistantToolSecondaryDisplay,
+    AssistantToolUseHiddenReason, AssistantToolUseInput, AssistantToolUseInvocation,
+    AssistantToolUseProjection, AssistantToolUseRowDisplay, project_assistant_tool_use,
 };
 pub use attachment::{
-    project_attachment_message, AttachmentFileDisplay, AttachmentFileKind, AttachmentInput,
-    AttachmentLineDisplay, AttachmentMailboxMessage, AttachmentMessageInput, AttachmentProjection,
+    AttachmentFileDisplay, AttachmentFileKind, AttachmentInput, AttachmentLineDisplay,
+    AttachmentMailboxMessage, AttachmentMessageInput, AttachmentProjection,
     AttachmentRelevantMemoriesDisplay, AttachmentRelevantMemoryEntry, AttachmentRelevantMemoryRow,
     AttachmentSkillDiscoveryEntry, AttachmentTaskStatusDisplay, AttachmentTeammateMailboxDisplay,
     AttachmentTeammateMailboxItemDisplay, AttachmentTone, QueuedCommandDisplay,
+    project_attachment_message,
 };
 pub use auto_mode_note::{
-    auto_mode_allowed_note, parse_auto_mode_allowed_sidecar, AUTO_MODE_ALLOWED_BY_CACHE_NOTE,
-    AUTO_MODE_ALLOWED_BY_CLASSIFIER_NOTE, AUTO_MODE_ALLOWED_BY_USER_NOTE, AUTO_MODE_ALLOWED_NOTE,
+    AUTO_MODE_ALLOWED_BY_CACHE_NOTE, AUTO_MODE_ALLOWED_BY_CLASSIFIER_NOTE,
+    AUTO_MODE_ALLOWED_BY_USER_NOTE, AUTO_MODE_ALLOWED_NOTE, auto_mode_allowed_note,
+    parse_auto_mode_allowed_sidecar,
 };
-pub use brief::{drop_text_in_brief_turns, filter_for_brief_tool};
 pub use collapse_grouping::{
-    classify_tool_use, command_as_hint, is_collapsible_tool_result, run_folds, Aggregator,
-    FinalizeParams,
-    MemoryPathPolicy, ResultStatus, RowDecision, ToolClass, MAX_HINT_CHARS,
+    Aggregator, FinalizeParams, MAX_HINT_CHARS, MemoryPathPolicy, ResultStatus, ToolClass,
+    classify_tool_use, command_as_hint, run_folds,
 };
 pub use collapsed_read_search::{
+    CollapsedBranchSummary, CollapsedCommit, CollapsedCountsState, CollapsedHookInfo,
+    CollapsedMemoryEntry, CollapsedPr, CollapsedPrAction, CollapsedProgressUpdate,
+    CollapsedProgressUpdateKind, CollapsedReadSearchDisplay, CollapsedReadSearchInput,
+    CollapsedReadSearchOutput, CollapsedReadSearchProjection, CollapsedToolUseVerboseDisplay,
+    CollapsedToolUseVerboseInput, CollapsedVerboseDisplay, MIN_HINT_DISPLAY_MS,
     file_name_from_path, format_duration_compact, format_seconds_one_decimal,
-    project_collapsed_read_search, CollapsedBranchSummary, CollapsedCommit, CollapsedCountsState,
-    CollapsedHookInfo, CollapsedMemoryEntry, CollapsedPr, CollapsedPrAction,
-    CollapsedProgressUpdate, CollapsedProgressUpdateKind, CollapsedReadSearchDisplay,
-    CollapsedReadSearchInput, CollapsedReadSearchOutput, CollapsedReadSearchProjection,
-    CollapsedToolUseVerboseDisplay, CollapsedToolUseVerboseInput, CollapsedVerboseDisplay,
-    MIN_HINT_DISPLAY_MS,
+    project_collapsed_read_search,
 };
 pub use common::{
-    extract_attr, extract_tag, humanize_bool_count, parse_channel_message, parse_resource_updates,
-    simple_file_url, truncate_to_width, ExtractedAttribute, ResourceUpdate, ResourceUpdateKind,
-    UserChannelSummary,
+    ExtractedAttribute, ResourceUpdate, ResourceUpdateKind, UserChannelSummary, extract_attr,
+    extract_tag, parse_channel_message, parse_resource_updates, simple_file_url, truncate_to_width,
 };
 pub use compact_summary::{
-    project_compact_summary as project_compact_summary_card, CompactFileEntry,
-    CompactSummaryDisplay, CompactSummaryInput, CompactSummaryMetadata,
+    CompactFileEntry, CompactSummaryDisplay, CompactSummaryInput, CompactSummaryMetadata,
+    project_compact_summary as project_compact_summary_card,
 };
 pub use content::render_tool_call_content;
-pub use detect::has_markdown_syntax;
 pub use diagnostics::{
-    project_diagnostics_display, severity_symbol, DiagnosticEntry, DiagnosticFileDisplay,
-    DiagnosticSeverity, DiagnosticsProjection, VerboseDiagnosticFile,
+    DiagnosticEntry, DiagnosticFileDisplay, DiagnosticSeverity, DiagnosticsProjection,
+    VerboseDiagnosticFile, project_diagnostics_display, severity_symbol,
 };
 pub use diff::{
-    build_context_diff, diff_line_counts, diff_summary, diff_summary_from_counts,
-    generate_diff_lines, interleaved_diff_lines, lcs_diff_ops, DiffOp, EDIT_CONTEXT_LINES,
-    LCS_DIFF_BUDGET,
+    DiffOp, EDIT_CONTEXT_LINES, LCS_DIFF_BUDGET, build_context_diff, diff_line_counts,
+    diff_summary, diff_summary_from_counts, generate_diff_lines, interleaved_diff_lines,
+    lcs_diff_ops,
 };
 pub use diff_fallback::{
-    calculate_word_diff, decide_word_diff_path, format_diff_lines, number_diff_lines,
-    process_adjacent_lines, transform_lines_to_objects, DiffPart, FormatOptions, LineColor,
-    LineObject, LineSegment, LineType, RenderedLine, WordColor, WordDiffDecision, CHANGE_THRESHOLD,
+    CHANGE_THRESHOLD, DiffPart, FormatOptions, LineColor, LineObject, LineSegment, LineType,
+    RenderedLine, WordColor, WordDiffDecision, calculate_word_diff, decide_word_diff_path,
+    format_diff_lines, number_diff_lines, process_adjacent_lines, transform_lines_to_objects,
 };
-pub use fallback::{
-    project_fallback_tool_use_error, FallbackToolResultContent, FallbackToolUseErrorProjection,
-    FALLBACK_TOOL_USE_REJECTED_HEIGHT, MAX_RENDERED_LINES,
-};
-pub use fence::{open_fence_at_end, OpenFence};
+pub use fallback::FallbackToolUseErrorProjection;
+pub use fence::{OpenFence, open_fence_at_end};
 pub use file_edit::{
+    FileEditOperation, FileEditRejectedInput, FileEditRejectedProjection, FileEditUpdatedInput,
+    FileEditUpdatedProjection, MAX_LINES_TO_RENDER, NotebookCellType, NotebookEditMode,
+    NotebookEditRejectedInput, NotebookEditRejectedProjection, StructuredPatchHunk,
     fold_long_diff_runs, project_file_edit_rejected, project_file_edit_updated,
-    project_notebook_edit_rejected, FileEditOperation, FileEditRejectedInput,
-    FileEditRejectedProjection, FileEditUpdatedInput, FileEditUpdatedProjection, NotebookCellType,
-    NotebookEditMode, NotebookEditRejectedInput, NotebookEditRejectedProjection,
-    StructuredPatchHunk, MAX_LINES_TO_RENDER,
+    project_notebook_edit_rejected,
 };
-pub use gutter::compute_gutter_width;
-pub use hidden::{is_transcript_hidden_tool, TRANSCRIPT_HIDDEN_TOOLS};
-pub use interaction::{
-    extract_search_text, is_item_clickable, ItemClickabilityInput, SearchTextExtractionInput,
-};
+pub use hidden::{TRANSCRIPT_HIDDEN_TOOLS, is_transcript_hidden_tool};
 pub use json_compact::{compact_json_value, is_default_json_value};
-pub use kind::{tool_kind_from_name, ToolOutputVerbosity};
-pub use list_logic::{
-    expand_key, find_divider_before_index, find_last_thinking_block_id,
-    find_latest_bash_output_uuid, find_selected_index, is_streaming_thinking_visible,
-    StreamingThinkingState,
-};
-pub use mailbox::{
-    check_has_team_mem_ops, get_shutdown_message_summary, get_task_assignment_summary,
-    project_shutdown_rejected, project_shutdown_request, project_task_assignment,
-    render_team_mem_count_parts, team_mem_saved_part, ShutdownRejectedDisplay,
-    ShutdownRejectedMessage, ShutdownRequestDisplay, ShutdownRequestMessage, TaskAssignmentDisplay,
-    TaskAssignmentMessage, TeamMemPart,
-};
-pub use math::{scan_math_fragments, MathDelimiter, MathDisplayMode, MathFragment};
-pub use memo::{are_message_memo_inputs_equal, has_thinking_content, MessageMemoInput};
+pub use kind::{ToolOutputVerbosity, tool_kind_from_name};
+pub use math::{MathDelimiter, MathDisplayMode, MathFragment, scan_math_fragments};
 pub use message_actions::{
-    available_message_actions, copy_text_of as copy_message_text, dispatch_message_action_key,
-    is_navigable_message, project_message_actions_bar, strip_injected_wrappers,
     MessageActionAssistantBlock, MessageActionAssistantMessage, MessageActionAttachment,
     MessageActionBarDisplay, MessageActionButtonDisplay, MessageActionCollapsedReadSearch,
     MessageActionDispatch, MessageActionGroupedToolUse, MessageActionMessage, MessageActionState,
     MessageActionSystemMessage, MessageActionToolInput, MessageActionUserMessage,
+    available_message_actions, copy_text_of as copy_message_text, dispatch_message_action_key,
+    is_navigable_message, project_message_actions_bar, strip_injected_wrappers,
 };
-pub use messages_memo::{
-    are_messages_memo_inputs_equal, MessagesMemoInput, MessagesMemoUnseenDivider,
-};
-pub use metadata::{
-    has_transcript_metadata, project_message_model, project_message_timestamp,
-    should_show_message_timestamp, MetadataLabelProjection,
-};
-pub use pad_aligned::{pad_aligned, Alignment};
-pub use patch::PatchHunk;
+pub use metadata::MetadataLabelProjection;
+pub use pad_aligned::{Alignment, pad_aligned};
 pub use plan_approval::{
+    IdleNotificationMessage, PlanApprovalRenderable, PlanApprovalRequestDisplay,
+    PlanApprovalRequestMessage, PlanApprovalResponseDisplay, PlanApprovalResponseMessage,
     format_teammate_message_content, get_idle_notification_summary, get_plan_approval_summary,
-    project_plan_approval_request, project_plan_approval_response, IdleNotificationMessage,
-    PlanApprovalRenderable, PlanApprovalRequestDisplay, PlanApprovalRequestMessage,
-    PlanApprovalResponseDisplay, PlanApprovalResponseMessage,
+    project_plan_approval_request, project_plan_approval_response,
 };
 pub use plan_ledger::{
-    plan_ledger_error_lines, plan_ledger_requirement_lines, plan_ledger_result_from_text,
-    plan_ledger_status_line, plan_ledger_summary, PLAN_LEDGER_TOOL_NAME,
+    PLAN_LEDGER_TOOL_NAME, plan_ledger_error_lines, plan_ledger_requirement_lines,
+    plan_ledger_result_from_text, plan_ledger_status_line, plan_ledger_summary,
 };
 pub use project::{
-    derive_user_image_indices, project_assistant_block, project_message, project_user_block,
     AssistantBlockProjection, ImageKey, MessageProjection, SystemProjection, UserBlockProjection,
-};
-pub use rate_limit::{
-    get_upsell_message, project_rate_limit_message, RateLimitMessageInput,
-    RateLimitMessageProjection, UpsellParams, DEFAULT_CLAUDE_MAX_20X_TIER,
-};
-pub use render_cache::{
-    build_cache_key, CachedRender, HunkRenderCache, HunkRenderEntry, RENDER_CACHE_PER_HUNK_CAP,
-};
-pub use render_plan::{project_render_message_row, RenderMessageRowInput, RenderMessageRowPlan};
-pub use row_logic::{
-    all_tools_resolved, are_message_row_memo_inputs_equal, has_content_after_index,
-    has_timeline_thinking_content, is_message_streaming, should_render_statically,
-    MessageRowMemoInput,
-};
-pub use row_projection::{project_message_row, MessageRowProjection, MessageRowProjectionInput};
-pub use session_preview::{
-    project_session_preview, SessionPreviewDisplay, SessionPreviewInput,
-    SessionPreviewLoadingDisplay, SessionPreviewLog, SessionPreviewMessagesDisplay,
-    SessionPreviewProjection,
+    derive_user_image_indices, project_assistant_block, project_message, project_user_block,
 };
 pub use shell_output::{
     shell_management_body_lines, shell_management_body_lines_from_value,
     shell_management_header_summary, shell_management_header_summary_from_value,
 };
 pub use simple_messages::{
+    AgentNotificationDisplay, BashInputDisplay, BashOutputDisplay, CloudLaunchDisplay,
+    LocalCommandOutputBlock, LocalCommandOutputDisplay, ResourceUpdateDisplay, StatusColor,
+    UserChannelDisplay, UserCommandDisplay, UserMemoryInputDisplay,
     build_grouped_tool_use_data as build_grouped_tool_use_render_data, get_status_color,
-    parse_bash_output_tags, project_assistant_redacted_thinking, project_hook_progress,
-    project_user_agent_notification, project_user_bash_input, project_user_channel_message,
-    project_user_command_message, project_user_image_message, project_user_local_command_output,
-    project_user_memory_input, project_user_plan_message, project_user_resource_update,
-    user_memory_saving_texts, AgentNotificationDisplay, BashInputDisplay, BashOutputDisplay,
-    CloudLaunchDisplay, HookProgressDisplay, LocalCommandOutputBlock, LocalCommandOutputDisplay,
-    ResourceUpdateDisplay, StatusColor, UserChannelDisplay, UserCommandDisplay, UserImageDisplay,
-    UserMemoryInputDisplay, UserPlanDisplay,
-};
-pub use slice::{
-    compute_slice_start, HasUuid, SliceAnchor, MAX_MESSAGES_WITHOUT_VIRTUALIZATION,
-    MESSAGE_CAP_STEP,
+    parse_bash_output_tags, project_user_agent_notification, project_user_bash_input,
+    project_user_channel_message, project_user_command_message, project_user_local_command_output,
+    project_user_memory_input, project_user_resource_update, user_memory_saving_texts,
 };
 pub use streaming::{
-    is_workflow_tool_use, StreamingContentBlock, StreamingOverlay, StreamingThinking,
-    StreamingToolUse, WORKFLOW_INTERRUPTED_MESSAGE,
+    StreamingContentBlock, StreamingOverlay, StreamingThinking, StreamingToolUse,
+    WORKFLOW_INTERRUPTED_MESSAGE, is_workflow_tool_use,
 };
 pub use streaming_boundary::{LexedToken, StreamingBoundary, TokenKind};
 pub use strip_prompt_tags::strip_prompt_xml_tags;
 pub use summary::{
-    compact_json_map, deferred_tool_verbose_summary, format_sleep_duration_ms,
-    streaming_tool_display_name, streaming_tool_summary, truncate_param_value, SUMMARY_MAX_CHARS,
+    SUMMARY_MAX_CHARS, compact_json_map, deferred_tool_verbose_summary, format_sleep_duration_ms,
+    streaming_tool_display_name, streaming_tool_summary, truncate_param_value,
 };
 pub use system_api_error::{
-    advance_system_api_error_countdown, normalize_system_api_error_text, project_system_api_error,
-    SystemApiErrorInput, SystemApiErrorProjection, MAX_API_ERROR_CHARS,
+    MAX_API_ERROR_CHARS, SystemApiErrorInput, SystemApiErrorProjection,
+    normalize_system_api_error_text, project_system_api_error,
 };
 pub use system_text::{
-    project_system_text_message, MemoryFileRowStyleHint, StopHookInfoDisplay,
-    StopHookSummaryDisplay, SystemBridgeStatusDisplay, SystemGenericTextDisplay,
-    SystemMemorySavedDisplay, SystemMemorySavedEntry, SystemMemorySavedInput,
-    SystemStopHookSummaryInput, SystemTextMessageInput, SystemTextProjection,
-    SystemTextProjectionInput, SystemTurnBudgetDisplay, SystemTurnDurationDisplay,
-    SystemTurnDurationInput, SystemVisualMarker,
+    MemoryFileRowStyleHint, StopHookInfoDisplay, StopHookSummaryDisplay, SystemBridgeStatusDisplay,
+    SystemGenericTextDisplay, SystemMemorySavedDisplay, SystemMemorySavedEntry,
+    SystemMemorySavedInput, SystemStopHookSummaryInput, SystemTextMessageInput,
+    SystemTextProjection, SystemTextProjectionInput, SystemTurnBudgetDisplay,
+    SystemTurnDurationDisplay, SystemTurnDurationInput, SystemVisualMarker,
+    project_system_text_message,
 };
-pub use table_layout::{compute_column_widths, ColumnLayout};
+pub use table_layout::{ColumnLayout, compute_column_widths};
 pub use table_render::{
-    render_border_line, render_horizontal_table, render_row_lines, render_vertical_format,
-    try_render_horizontal_table, BorderKind, RenderedTable, TableInput,
+    BorderKind, RenderedTable, TableInput, render_border_line, render_horizontal_table,
+    render_row_lines, render_vertical_format, try_render_horizontal_table,
 };
 pub use teammate_messages::{
+    ParsedTeammateMessage, TeammateMessageContentDisplay, TeammateRenderable,
     parse_teammate_messages, project_teammate_message_content, project_user_teammate_messages,
-    teammate_display_name, ParsedTeammateMessage, TeammateMessageContentDisplay,
-    TeammateRenderable,
+    teammate_display_name,
 };
 pub use text::expand_tabs_for_tui;
 pub use thinking::{
+    AssistantThinkingCollapsedDisplay, AssistantThinkingExpandedDisplay,
+    AssistantThinkingMessageInput, AssistantThinkingMessageProjection, BRIEF_LABEL,
+    BriefThinkingDisplay, HighlightedThinkingTextInput, HighlightedThinkingTextProjection,
+    InlinePointerDisplay, InlineThinkingDisplay, POINTER_GLYPH, THINKING_LABEL,
+    ThinkingTextSegment, ThinkingThemeColor, ThinkingTriggerPosition,
     find_thinking_trigger_positions, get_rainbow_color, project_assistant_thinking_message,
-    project_highlighted_thinking_text, AssistantThinkingCollapsedDisplay,
-    AssistantThinkingExpandedDisplay, AssistantThinkingMessageInput,
-    AssistantThinkingMessageProjection, BriefThinkingDisplay, HighlightedThinkingTextInput,
-    HighlightedThinkingTextProjection, InlinePointerDisplay, InlineThinkingDisplay,
-    ThinkingTextSegment, ThinkingThemeColor, ThinkingTriggerPosition, BRIEF_LABEL, POINTER_GLYPH,
-    THINKING_LABEL, THINKING_LABEL_WITH_ELLIPSIS,
-};
-pub use timeline::{
-    AssistantTimelineMessage, AttachmentTimelineMessage, CollapsedReadSearchTimelineMessage,
-    GroupedToolUseTimelineMessage, ServerToolUseBlock, SystemTimelineMessage, TextBlock,
-    TimelineContentBlock, TimelineLookups, TimelineMessage, TimelineScreen, TimelineSystemSubtype,
-    ToolResultBlock, ToolUseBlock, UserTimelineMessage,
-};
-pub use token_cache::{djb2_key, TokenCache, TOKEN_CACHE_MAX};
-pub use tool_grouping::{
-    build_grouped_tool_use_data, is_null_rendering_attachment, AttachmentLike, GroupedToolUseData,
-    GroupedToolUseInput, GroupedToolUseRenderRequest, NullRenderingAttachmentType,
-    NULL_RENDERING_TYPES,
-};
-pub use tool_lookup::{
-    get_tool_from_messages, LookupTool, LookupToolUse, ToolFromMessages, ToolMessageLookups,
+    project_highlighted_thinking_text,
 };
 pub use tool_output::{
     extract_locations, tool_result_update_content, trim_raw_output_for_transcript,
 };
 pub use tool_results::{
-    project_user_tool_error, project_user_tool_reject, project_user_tool_result,
-    UserToolErrorProjection, UserToolRejectProjection, UserToolResultInput,
-    UserToolResultProjection, UserToolSuccessProjection, CANCEL_MESSAGE,
-    INTERRUPT_MESSAGE_FOR_TOOL_USE, PLAN_REJECTION_PREFIX, REJECT_MESSAGE,
-    REJECT_MESSAGE_WITH_REASON_PREFIX,
+    CANCEL_MESSAGE, INTERRUPT_MESSAGE_FOR_TOOL_USE, PLAN_REJECTION_PREFIX, REJECT_MESSAGE,
+    REJECT_MESSAGE_WITH_REASON_PREFIX, UserToolErrorProjection, UserToolResultInput,
+    UserToolResultProjection, UserToolSuccessProjection, project_user_tool_error,
+    project_user_tool_result,
 };
 pub use types::{
     AssistantContentBlock, AssistantMessage, AttachmentMessage, MessageRow, RenderMessageInput,
     SystemMessage, SystemSubtype, UserContentBlock, UserMessage,
 };
-pub use user_prompt::{
-    project_user_prompt_message, should_use_brief_layout, truncate_user_prompt_text,
-    UserPromptBackground, UserPromptMessageDisplay, UserPromptMessageInput, MAX_DISPLAY_CHARS,
-    TRUNCATE_HEAD_CHARS, TRUNCATE_TAIL_CHARS,
-};
 pub use user_text::{
-    format_user_prompt_hidden_separator, project_teammate_body_lines,
-    project_user_prompt_display_lines, project_user_prompt_display_lines_for_width,
-    project_user_text, UserPromptDisplayLine, UserTextInput, UserTextProjection,
     NO_CONTENT_MESSAGE, TEAMMATE_BODY_FOLD_HEAD_ROWS, TEAMMATE_BODY_FOLD_TAIL_ROWS,
     TEAMMATE_BODY_FOLD_THRESHOLD_ROWS, USER_PROMPT_FOLD_DEFAULT_WIDTH, USER_PROMPT_FOLD_HEAD_LINES,
-    USER_PROMPT_FOLD_TAIL_LINES, USER_PROMPT_FOLD_THRESHOLD_LINES,
+    USER_PROMPT_FOLD_TAIL_LINES, USER_PROMPT_FOLD_THRESHOLD_LINES, UserPromptDisplayLine,
+    UserTextInput, UserTextProjection, format_user_prompt_hidden_separator,
+    project_teammate_body_lines, project_user_prompt_display_lines,
+    project_user_prompt_display_lines_for_width, project_user_text,
 };
 pub use workflow_body::{workflow_body_lines, workflow_tool_summary};
-pub use wrappers::{
-    ctrl_o_to_expand_text, interrupted_by_user_texts, project_compact_boundary_message,
-    project_ctrl_o_to_expand, project_message_response, CompactBoundaryDisplay,
-    CtrlOToExpandDisplay, InterruptedByUserDisplay, MessageResponseContextValue,
-    MessageResponseDisplay,
-};
 
 #[cfg(test)]
 mod compatibility {

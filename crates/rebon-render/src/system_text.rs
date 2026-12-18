@@ -3,7 +3,7 @@
 
 use crate::mailbox::team_mem_saved_part;
 use crate::system_api_error::{
-    project_system_api_error, SystemApiErrorInput, SystemApiErrorProjection,
+    SystemApiErrorInput, SystemApiErrorProjection, project_system_api_error,
 };
 
 /// Marker glyph kind used by system rows.

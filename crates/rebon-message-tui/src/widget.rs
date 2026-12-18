@@ -13,9 +13,9 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph, Widget},
 };
 use rebon_render::{
-    ask_user_answers::{parse_answered_questions, AnsweredQuestion},
-    project_system_text_message, SystemTextMessageInput, SystemTextProjectionInput,
-    UserToolResultInput,
+    SystemTextMessageInput, SystemTextProjectionInput, UserToolResultInput,
+    ask_user_answers::{AnsweredQuestion, parse_answered_questions},
+    project_system_text_message,
 };
 
 /// The answers a user row carries, when it is an answered `AskUserQuestion`.
@@ -33,19 +33,18 @@ fn ask_user_answers_of(user: &rebon_render::UserMessage) -> Option<Vec<AnsweredQ
 }
 
 use crate::{
-    render_message, render_metadata_line,
+    MessageRenderTheme, render_message, render_metadata_line,
     widget_subtree::{
-        assistant_text_child_theme_for, child_theme_for, thinking_child_theme_for,
         AssistantTextBodyWidget, AssistantThinkingBodyWidget, AssistantToolUseBodyWidget,
         AttachmentBodyWidget, MessageBodyKind, SystemTextBodyWidget, UserAskAnswersBodyWidget,
         UserTextBodyWidget, UserTextPlanBodyWidget, UserToolResultBodyWidget,
+        assistant_text_child_theme_for, child_theme_for, thinking_child_theme_for,
     },
-    MessageRenderTheme,
 };
 use rebon_render::{
-    project::UserBlockProjectInput, project_assistant_block, project_user_block,
     AssistantBlockProjection, AssistantContentBlock, MessageRow, MetadataLabelProjection,
-    RenderMessageInput, UserBlockProjection,
+    RenderMessageInput, UserBlockProjection, project::UserBlockProjectInput,
+    project_assistant_block, project_user_block,
 };
 
 /// Optional border decoration wrapped around a `RenderedMessageWidget`.
@@ -488,7 +487,7 @@ fn build_single_assistant_block(
         ) => {
             if let Some((path, old_text, new_text)) = diff {
                 use rebon_render::file_edit::{
-                    project_file_edit_updated, FileEditUpdatedInput, StructuredPatchHunk,
+                    FileEditUpdatedInput, StructuredPatchHunk, project_file_edit_updated,
                 };
                 let mut hunk_lines = Vec::new();
                 if let Some(old) = old_text {
@@ -612,9 +611,7 @@ mod tests {
 
     use super::*;
     use rebon_render::{
-        project_message_model, project_message_timestamp, AssistantContentBlock, AssistantMessage,
-        MessageRow, TextBlock, TimelineContentBlock, TimelineMessage, UserContentBlock,
-        UserMessage,
+        AssistantContentBlock, AssistantMessage, MessageRow, UserContentBlock, UserMessage,
     };
 
     fn buffer(width: u16, height: u16) -> Buffer {
@@ -631,17 +628,14 @@ mod tests {
 
     #[test]
     fn widget_renders_metadata_and_body_into_buffer() {
-        let timeline = TimelineMessage::Assistant(rebon_render::AssistantTimelineMessage {
-            uuid: "a-1".into(),
-            is_api_error_message: false,
-            timestamp: Some("2026-04-08T12:00:00Z".into()),
-            model: Some("sonnet".into()),
-            content: vec![TimelineContentBlock::Text(TextBlock {
-                text: "hello".into(),
-            })],
+        let timestamp = Some(MetadataLabelProjection {
+            text: "01:23 PM".into(),
+            min_width: 8,
         });
-        let timestamp = project_message_timestamp(&timeline, true, "01:23 PM");
-        let model = project_message_model(&timeline, true);
+        let model = Some(MetadataLabelProjection {
+            text: "sonnet".into(),
+            min_width: 14,
+        });
 
         let input = RenderMessageInput {
             message: MessageRow::Assistant(AssistantMessage {
@@ -1601,9 +1595,11 @@ mod tests {
         widget.render(Rect::new(0, 0, 50, 4), &mut buf);
         let rendered: Vec<String> = (0..4).map(|y| line(&buf, y)).collect();
         assert!(rendered[0].starts_with("●"));
-        assert!(rendered
-            .iter()
-            .any(|line| line.contains("Read (src/lib.rs)")));
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("Read (src/lib.rs)"))
+        );
     }
 
     #[test]
@@ -1690,9 +1686,11 @@ mod tests {
         widget.render(Rect::new(0, 0, 50, 8), &mut buf);
         let rendered: Vec<String> = (0..8).map(|y| line(&buf, y)).collect();
         assert!(rendered[0].starts_with("↳ "));
-        assert!(rendered
-            .iter()
-            .any(|line| line.contains("[tool result toolu-1]")));
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("[tool result toolu-1]"))
+        );
         assert!(rendered.iter().any(|line| line.contains("Result")));
         assert!(rendered.iter().any(|line| line.contains("line 2")));
     }
@@ -1879,7 +1877,7 @@ fn build_single_content_assistant_body(
                 // Edit tool with diff data — render using
                 // FileEditBodyWidget for colored inline diff.
                 use rebon_render::file_edit::{
-                    project_file_edit_updated, FileEditUpdatedInput, StructuredPatchHunk,
+                    FileEditUpdatedInput, StructuredPatchHunk, project_file_edit_updated,
                 };
                 let mut hunk_lines = Vec::new();
                 if let Some(old) = old_text {

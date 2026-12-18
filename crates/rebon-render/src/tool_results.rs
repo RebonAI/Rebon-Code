@@ -72,22 +72,6 @@ pub enum UserToolErrorProjection {
     },
 }
 
-/// Reject-branch projection.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UserToolRejectProjection {
-    /// Fallback reject renderer.
-    Fallback,
-    /// Custom tool reject renderer.
-    Custom {
-        /// Optional summarized input.
-        input_summary: Option<String>,
-        /// Verbose flag.
-        verbose: bool,
-        /// Transcript mode flag.
-        is_transcript_mode: bool,
-    },
-}
-
 /// Success-branch projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserToolSuccessProjection {
@@ -198,20 +182,6 @@ pub fn project_user_tool_error(input: &UserToolResultInput) -> UserToolErrorProj
     }
 }
 
-/// Pick the branch a rejected tool use renders: the tool's own reject
-/// renderer when it has one, otherwise the fallback.
-pub fn project_user_tool_reject(input: &UserToolResultInput) -> UserToolRejectProjection {
-    if input.tool_has_custom_reject_renderer {
-        UserToolRejectProjection::Custom {
-            input_summary: input.input_summary.clone(),
-            verbose: input.verbose,
-            is_transcript_mode: input.is_transcript_mode,
-        }
-    } else {
-        UserToolRejectProjection::Fallback
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,22 +288,6 @@ mod tests {
             project_user_tool_error(&i),
             UserToolErrorProjection::Fallback { .. }
         ));
-    }
-
-    #[test]
-    fn reject_projection_uses_custom_or_fallback_renderer() {
-        let mut i = input();
-        i.tool_has_custom_reject_renderer = true;
-        assert!(matches!(
-            project_user_tool_reject(&i),
-            UserToolRejectProjection::Custom { .. }
-        ));
-
-        let i = input();
-        assert_eq!(
-            project_user_tool_reject(&i),
-            UserToolRejectProjection::Fallback
-        );
     }
 
     #[test]

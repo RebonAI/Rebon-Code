@@ -568,8 +568,10 @@ mod tests {
         let markdown = "$x$\\(y\\)$$z$$";
         let scanned = scan_math_fragments(markdown);
         assert_eq!(scanned.len(), 3);
-        assert!(scanned
-            .windows(2)
-            .all(|pair| pair[0].source_range.end <= pair[1].source_range.start));
+        assert!(
+            scanned
+                .windows(2)
+                .all(|pair| pair[0].source_range.end <= pair[1].source_range.start)
+        );
     }
 }

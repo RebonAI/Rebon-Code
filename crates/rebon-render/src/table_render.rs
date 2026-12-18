@@ -23,8 +23,8 @@
 //! wrapper the production caller uses; that caller composes the wrapped
 //! lines before calling in.
 
-use crate::pad_aligned::{pad_aligned, Alignment};
-use crate::table_layout::{compute_available_width, ColumnLayout, MAX_ROW_LINES, SAFETY_MARGIN};
+use crate::pad_aligned::{Alignment, pad_aligned};
+use crate::table_layout::{ColumnLayout, MAX_ROW_LINES, SAFETY_MARGIN, compute_available_width};
 use rebon_width::WidthStr;
 
 /// Which border line is being drawn: top, middle or bottom.

@@ -8,12 +8,12 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::common::{
-    display_server_name, extract_tag, parse_channel_message, parse_resource_updates,
-    simple_file_url, truncate_to_width, ResourceUpdateKind,
+    ResourceUpdateKind, display_server_name, extract_tag, parse_channel_message,
+    parse_resource_updates, truncate_to_width,
 };
 use crate::tool_grouping::{
-    build_grouped_tool_use_data as build_grouped_tool_use_data_inner, GroupedToolUseInput,
-    GroupedToolUseRenderRequest,
+    GroupedToolUseInput, GroupedToolUseRenderRequest,
+    build_grouped_tool_use_data as build_grouped_tool_use_data_inner,
 };
 
 /// User agent notification tone.
@@ -84,17 +84,6 @@ pub struct UserCommandDisplay {
     pub margin_top: u8,
 }
 
-/// User image display.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UserImageDisplay {
-    /// `[Image]` or `[Image #N]`.
-    pub label: String,
-    /// Optional file URL when hyperlinks are recognized.
-    pub file_url: Option<String>,
-    /// Whether the image starts a new user turn.
-    pub add_margin: bool,
-}
-
 /// Local command output block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocalCommandOutputBlock {
@@ -137,17 +126,6 @@ pub struct UserMemoryInputDisplay {
     pub margin_top: u8,
 }
 
-/// Plan message display.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UserPlanDisplay {
-    /// Static title.
-    pub title: &'static str,
-    /// Markdown body.
-    pub plan_content: String,
-    /// Top margin.
-    pub margin_top: u8,
-}
-
 /// Resource update row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourceUpdateDisplay {
@@ -161,27 +139,6 @@ pub struct ResourceUpdateDisplay {
     pub kind: ResourceUpdateKind,
 }
 
-/// Hook progress display.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HookProgressDisplay {
-    /// Transcript-mode static summary.
-    TranscriptSummary {
-        /// Number of in-progress hooks.
-        in_progress_count: usize,
-        /// Hook event name.
-        hook_event: String,
-        /// `" hook ran"` or `" hooks ran"`.
-        plural_suffix: &'static str,
-    },
-    /// Running in-progress message.
-    Running {
-        /// Hook event name.
-        hook_event: String,
-        /// `" hook…"` or `" hooks…"`.
-        plural_suffix: &'static str,
-    },
-}
-
 /// Map command status strings to their notification tone.
 pub fn get_status_color(status: Option<&str>) -> StatusColor {
     match status {
@@ -190,11 +147,6 @@ pub fn get_status_color(status: Option<&str>) -> StatusColor {
         Some("killed") => StatusColor::Warning,
         _ => StatusColor::Text,
     }
-}
-
-/// Fixed copy for a redacted thinking block.
-pub fn project_assistant_redacted_thinking(_add_margin: bool) -> &'static str {
-    "✻ Thinking…"
 }
 
 /// Project an agent notification payload into its display row.
@@ -276,29 +228,6 @@ pub fn project_user_command_message(text: &str, add_margin: bool) -> Option<User
     })
 }
 
-/// Label an image message and link its stored path when the terminal
-/// supports hyperlinks.
-pub fn project_user_image_message(
-    image_id: Option<usize>,
-    add_margin: bool,
-    stored_image_path: Option<&str>,
-    supports_hyperlinks: bool,
-) -> UserImageDisplay {
-    let label = image_id
-        .map(|id| format!("[Image #{id}]"))
-        .unwrap_or_else(|| "[Image]".to_string());
-    let file_url = if supports_hyperlinks {
-        stored_image_path.map(simple_file_url)
-    } else {
-        None
-    };
-    UserImageDisplay {
-        label,
-        file_url,
-        add_margin,
-    }
-}
-
 /// Parse the local-command stdout/stderr tags into output blocks.
 pub fn project_user_local_command_output(content: &str) -> LocalCommandOutputDisplay {
     let stdout = extract_tag(content, "local-command-stdout");
@@ -362,15 +291,6 @@ pub fn project_user_memory_input(text: &str, add_margin: bool) -> Option<UserMem
     })
 }
 
-/// Project a plan message into its display row.
-pub fn project_user_plan_message(plan_content: &str, add_margin: bool) -> UserPlanDisplay {
-    UserPlanDisplay {
-        title: "Plan to implement",
-        plan_content: plan_content.to_string(),
-        margin_top: if add_margin { 1 } else { 0 },
-    }
-}
-
 /// Project resource updates into their display rows.
 pub fn project_user_resource_update(text: &str) -> Vec<ResourceUpdateDisplay> {
     parse_resource_updates(text)
@@ -396,43 +316,6 @@ pub fn project_user_resource_update(text: &str) -> Vec<ResourceUpdateDisplay> {
             kind: update.kind,
         })
         .collect()
-}
-
-/// Project hook progress. `None` when no hook is in progress.
-pub fn project_hook_progress(
-    hook_event: &str,
-    in_progress_hook_count: usize,
-    resolved_hook_count: usize,
-    is_transcript_mode: bool,
-) -> Option<HookProgressDisplay> {
-    if in_progress_hook_count == 0 {
-        return None;
-    }
-    if hook_event == "PreToolUse" || hook_event == "PostToolUse" {
-        if is_transcript_mode {
-            return Some(HookProgressDisplay::TranscriptSummary {
-                in_progress_count: in_progress_hook_count,
-                hook_event: hook_event.to_string(),
-                plural_suffix: if in_progress_hook_count == 1 {
-                    " hook ran"
-                } else {
-                    " hooks ran"
-                },
-            });
-        }
-        return None;
-    }
-    if resolved_hook_count == in_progress_hook_count {
-        return None;
-    }
-    Some(HookProgressDisplay::Running {
-        hook_event: hook_event.to_string(),
-        plural_suffix: if in_progress_hook_count == 1 {
-            " hook…"
-        } else {
-            " hooks…"
-        },
-    })
 }
 
 /// Forwarding wrapper around `tool_grouping::build_grouped_tool_use_data`.
@@ -518,13 +401,6 @@ mod tests {
     }
 
     #[test]
-    fn user_image_builds_label_and_file_url() {
-        let d = project_user_image_message(Some(3), false, Some(r"C:\img.png"), true);
-        assert_eq!(d.label, "[Image #3]");
-        assert!(d.file_url.unwrap().starts_with("file:///"));
-    }
-
-    #[test]
     fn local_command_output_returns_no_content_or_cloud_launch() {
         assert_eq!(
             project_user_local_command_output("plain"),
@@ -549,12 +425,6 @@ mod tests {
     }
 
     #[test]
-    fn user_plan_message_pins_title() {
-        let d = project_user_plan_message("abc", true);
-        assert_eq!(d.title, "Plan to implement");
-    }
-
-    #[test]
     fn user_resource_update_parses_and_formats_targets() {
         let d = project_user_resource_update(
             "<mcp-resource-update server=\"srv\" uri=\"file:///tmp/a.txt\"><reason>why</reason></mcp-resource-update>",
@@ -562,18 +432,6 @@ mod tests {
         assert_eq!(d[0].server, "srv");
         assert_eq!(d[0].target, "a.txt");
         assert_eq!(d[0].reason.as_deref(), Some("why"));
-    }
-
-    #[test]
-    fn hook_progress_transcript_and_running_branches() {
-        assert!(matches!(
-            project_hook_progress("PreToolUse", 2, 0, true),
-            Some(HookProgressDisplay::TranscriptSummary { .. })
-        ));
-        assert!(matches!(
-            project_hook_progress("PostHook", 2, 1, false),
-            Some(HookProgressDisplay::Running { .. })
-        ));
     }
 
     #[test]

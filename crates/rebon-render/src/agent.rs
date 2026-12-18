@@ -400,9 +400,11 @@ mod tests {
 
         let lines = agent_full_detail_lines(Some(&input), Some(&output), None);
         assert!(lines.iter().any(|line| line == "Response:"));
-        assert!(lines
-            .iter()
-            .any(|line| line == "  Native parsing is complete"));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == "  Native parsing is complete")
+        );
         assert!(!lines.join("\n").contains("handoff="));
     }
 }

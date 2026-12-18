@@ -2,7 +2,7 @@
 //! which tool input a row acts on, which buttons apply, what text gets copied,
 //! and how a keypress is dispatched.
 
-use rebon_tools_core::{builtin_tool_facts_for_name, PrimaryInput};
+use rebon_tools_core::{PrimaryInput, builtin_tool_facts_for_name};
 
 use crate::assistant_text::is_empty_assistant_message_text;
 use crate::tool_results::{CANCEL_MESSAGE, INTERRUPT_MESSAGE, INTERRUPT_MESSAGE_FOR_TOOL_USE};

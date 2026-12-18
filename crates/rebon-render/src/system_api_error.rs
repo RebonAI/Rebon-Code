@@ -61,11 +61,6 @@ pub struct SystemApiErrorProjection {
     pub retry_text: Option<String>,
 }
 
-/// Advance the countdown by one tick, from `ms` to `ms + 1000`.
-pub fn advance_system_api_error_countdown(countdown_ms: u64) -> u64 {
-    countdown_ms + 1000
-}
-
 /// Project one API-error message into the fields a renderer draws.
 pub fn project_system_api_error(input: &SystemApiErrorInput) -> SystemApiErrorProjection {
     let has_retry = input.max_retries > 0;
@@ -229,10 +224,9 @@ mod tests {
     }
 
     #[test]
-    fn interval_runs_until_done_and_countdown_helper_adds_one_second() {
+    fn interval_runs_until_done() {
         let projection = project_system_api_error(&input());
         assert_eq!(projection.tick_interval_ms, Some(1000));
-        assert_eq!(advance_system_api_error_countdown(2_000), 3_000);
 
         let mut done = input();
         done.countdown_ms = 6_000;
@@ -311,7 +305,9 @@ mod tests {
         assert_eq!(projection.retry_in_seconds_live, Some(1));
         assert_eq!(
             projection.retry_text.as_deref(),
-            Some("Retrying in 1 second\u{2026} (attempt 4/8) \u{00b7} API_TIMEOUT_MS=60000ms, try increasing it")
+            Some(
+                "Retrying in 1 second\u{2026} (attempt 4/8) \u{00b7} API_TIMEOUT_MS=60000ms, try increasing it"
+            )
         );
     }
 }

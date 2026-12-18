@@ -14,9 +14,9 @@
 
 use serde_json::Value;
 
-use crate::collapse_grouping::{classify_tool_use, ToolClass};
+use crate::collapse_grouping::{ToolClass, classify_tool_use};
 use crate::transcript_row::{AssistantContentBlock, Message, UserContentBlock};
-use crate::user_text_kind::{detect_user_text_kind, UserTextKind};
+use crate::user_text_kind::{UserTextKind, detect_user_text_kind};
 use crate::{MemoryPathPolicy, TRANSCRIPT_HIDDEN_TOOLS};
 
 /// If `msg` is an assistant message that carries at least one `ToolUse`
@@ -59,11 +59,7 @@ pub fn tool_only_assistant(
                 _ => {}
             }
         }
-        if tools.is_empty() {
-            None
-        } else {
-            Some(tools)
-        }
+        if tools.is_empty() { None } else { Some(tools) }
     } else {
         None
     }

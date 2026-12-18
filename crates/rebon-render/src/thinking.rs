@@ -12,9 +12,6 @@ pub const BRIEF_LABEL: &str = "You";
 /// Static compact thinking label.
 pub const THINKING_LABEL: &str = "\u{2234} Thinking";
 
-/// Expanded thinking label with the trailing ellipsis.
-pub const THINKING_LABEL_WITH_ELLIPSIS: &str = "\u{2234} Thinking\u{2026}";
-
 /// Theme color keys touched by the thinking-related renderers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThinkingThemeColor {

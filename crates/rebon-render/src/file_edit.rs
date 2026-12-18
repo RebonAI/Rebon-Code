@@ -3,11 +3,11 @@
 
 use std::path::Path;
 
-use crate::{
-    format_user_prompt_hidden_separator, USER_PROMPT_FOLD_HEAD_LINES, USER_PROMPT_FOLD_TAIL_LINES,
-    USER_PROMPT_FOLD_THRESHOLD_LINES,
-};
 use crate::{LineColor, LineSegment, RenderedLine, WordColor};
+use crate::{
+    USER_PROMPT_FOLD_HEAD_LINES, USER_PROMPT_FOLD_TAIL_LINES, USER_PROMPT_FOLD_THRESHOLD_LINES,
+    format_user_prompt_hidden_separator,
+};
 
 /// Shared line cap.
 pub const MAX_LINES_TO_RENDER: usize = 10;

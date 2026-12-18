@@ -458,9 +458,11 @@ mod tests {
             "
 ",
         );
-        assert!(project_user_prompt_display_lines(&text, false, false)
-            .iter()
-            .all(|line| matches!(line, UserPromptDisplayLine::Text(_))));
+        assert!(
+            project_user_prompt_display_lines(&text, false, false)
+                .iter()
+                .all(|line| matches!(line, UserPromptDisplayLine::Text(_)))
+        );
 
         let folded = project_user_prompt_display_lines_for_width(&text, false, false, 40);
         assert_eq!(
@@ -503,9 +505,10 @@ three";
     fn prompt_rows_break_cjk_runs_between_characters() {
         let rows = wrap_prompt_line("这是一段没有空格的很长中文文本用来测试折行", 10);
         assert!(rows.len() > 1, "{rows:?}");
-        assert!(rows
-            .iter()
-            .all(|row| rebon_width::WidthStr::width(row.as_str()) <= 10));
+        assert!(
+            rows.iter()
+                .all(|row| rebon_width::WidthStr::width(row.as_str()) <= 10)
+        );
     }
 
     fn input(text: &str) -> UserTextInput {
@@ -675,9 +678,11 @@ three";
             .join("\n");
         let lines = project_teammate_body_lines(&content, true, 80);
         assert_eq!(lines.len(), 60);
-        assert!(!lines
-            .iter()
-            .any(|line| matches!(line, UserPromptDisplayLine::HiddenSeparator { .. })));
+        assert!(
+            !lines
+                .iter()
+                .any(|line| matches!(line, UserPromptDisplayLine::HiddenSeparator { .. }))
+        );
     }
 
     #[test]
@@ -775,9 +780,11 @@ three";
         let verbose = project_user_prompt_display_lines(&text, true, false);
 
         assert_eq!(verbose.len(), 20);
-        assert!(verbose
-            .iter()
-            .all(|line| matches!(line, UserPromptDisplayLine::Text(_))));
+        assert!(
+            verbose
+                .iter()
+                .all(|line| matches!(line, UserPromptDisplayLine::Text(_)))
+        );
     }
 
     #[test]

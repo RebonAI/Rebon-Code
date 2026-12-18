@@ -917,11 +917,7 @@ fn pick_verb(
     done_rest: &str,
 ) -> String {
     if is_active_group {
-        if is_first {
-            active_first
-        } else {
-            active_rest
-        }
+        if is_first { active_first } else { active_rest }
     } else if is_first {
         done_first
     } else {
@@ -931,11 +927,7 @@ fn pick_verb(
 }
 
 fn plural_word<'a>(count: usize, singular: &'a str, plural: &'a str) -> &'a str {
-    if count == 1 {
-        singular
-    } else {
-        plural
-    }
+    if count == 1 { singular } else { plural }
 }
 
 fn dedup_preserving_order(values: &[String]) -> Vec<String> {

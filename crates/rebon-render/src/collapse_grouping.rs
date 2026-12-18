@@ -25,7 +25,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rebon_shell_policy::lexer::{simple_command_segments, DISPLAY_ARGV};
+use rebon_shell_policy::lexer::{DISPLAY_ARGV, simple_command_segments};
 use serde_json::Value as JsonValue;
 
 use crate::collapsed_read_search::{
@@ -999,35 +999,6 @@ pub enum ResultStatus {
     Errored,
 }
 
-/// Decide whether a group should start / continue at a given row kind.
-///
-/// Callers use this after they have classified the row themselves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RowDecision {
-    /// The row is a collapsible tool use — push into the current group.
-    Absorb,
-    /// The row is a tool result for a tool use already in the group.
-    AbsorbResult,
-    /// The row is a skippable non-breaker (thinking, attachment,
-    /// non-relevant-memory system row); if a group is active, defer
-    /// it until after the collapsed badge.
-    Skip,
-    /// The row breaks the group. Flush first, then emit the row.
-    Break,
-}
-
-/// Convenience: decide whether a tool-result content block should be
-/// absorbed into the current aggregator.
-///
-/// A user message whose tool-result ids are all contained in the group's
-/// `tool_use_ids` set is absorbed; any foreign id breaks the group.
-pub fn is_collapsible_tool_result(aggregator: &Aggregator, tool_result_ids: &[String]) -> bool {
-    !tool_result_ids.is_empty()
-        && tool_result_ids
-            .iter()
-            .all(|id| aggregator.tool_use_ids.iter().any(|own| own == id))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1519,26 +1490,6 @@ mod tests {
         assert!(agg.resolved_tool_use_ids.contains("t1"));
         assert!(agg.errored_tool_use_ids.contains("t2"));
         assert!(!agg.in_progress_tool_use_ids.contains("t1"));
-    }
-
-    #[test]
-    fn is_collapsible_tool_result_requires_every_id_owned() {
-        let mut agg = Aggregator::new();
-        agg.push_tool_use(
-            "t1",
-            &ToolClass::Read {
-                file_path: Some("/a".into()),
-                memory: false,
-                hint: None,
-            },
-            1,
-        );
-        assert!(is_collapsible_tool_result(&agg, &["t1".to_string()]));
-        assert!(!is_collapsible_tool_result(
-            &agg,
-            &["t1".to_string(), "t2".to_string()]
-        ));
-        assert!(!is_collapsible_tool_result(&agg, &[]));
     }
 
     #[test]

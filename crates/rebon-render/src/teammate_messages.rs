@@ -6,11 +6,11 @@
 use serde_json::Value;
 
 use crate::mailbox::{
-    get_shutdown_message_summary, get_task_assignment_summary, ShutdownRejectedMessage,
-    ShutdownRequestMessage, TaskAssignmentMessage,
+    ShutdownRejectedMessage, ShutdownRequestMessage, TaskAssignmentMessage,
+    get_shutdown_message_summary, get_task_assignment_summary,
 };
 use crate::plan_approval::{
-    get_plan_approval_summary, PlanApprovalRequestMessage, PlanApprovalResponseMessage,
+    PlanApprovalRequestMessage, PlanApprovalResponseMessage, get_plan_approval_summary,
 };
 
 /// Parsed teammate XML message.
@@ -371,7 +371,7 @@ fn maybe_task_assignment_summary(content: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::plan_approval::{
-        format_teammate_message_content, get_idle_notification_summary, IdleNotificationMessage,
+        IdleNotificationMessage, format_teammate_message_content, get_idle_notification_summary,
     };
 
     #[test]
