@@ -5,10 +5,16 @@
 //! We model the line as a discriminated enum so the test matrix can
 //! pin every branch.
 
-use crate::ui::tasks::common::{TaskKind, TaskStatus};
-use crate::ui::tasks::dream_detail::plural;
+use crate::ui::tasks::common::TaskStatus;
+fn plural(n: u64, noun: &str) -> String {
+    if n == 1 {
+        noun.to_owned()
+    } else {
+        format!("{noun}s")
+    }
+}
 use crate::ui::tasks::remote_progress::{RemoteProgressLine, RemoteSessionInput};
-use crate::ui::tasks::shell_progress::{shell_progress, task_status_text, ShellProgressLine};
+use crate::ui::tasks::shell_progress::{ShellProgressLine, shell_progress, task_status_text};
 
 const DEFAULT_ACTIVITY_LIMIT: usize = 40;
 
@@ -357,12 +363,6 @@ pub fn default_activity_limit() -> usize {
     DEFAULT_ACTIVITY_LIMIT
 }
 
-/// Distinguish [`TaskKind`] without exposing the consumer to the
-/// per-kind input shapes — convenience function for sanity checks.
-pub fn classify(kind: TaskKind) -> &'static str {
-    kind.as_str()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,7 +379,7 @@ mod tests {
     #[test]
     fn truncate_with_ellipsis_when_over_limit() {
         let s = "abcdefghij"; // 10 chars
-                              // limit=5 → 4 chars + ellipsis = 5
+        // limit=5 → 4 chars + ellipsis = 5
         assert_eq!(truncate_with_ellipsis(s, 5).chars().count(), 5);
         assert!(truncate_with_ellipsis(s, 5).ends_with('…'));
     }
@@ -713,23 +713,6 @@ mod tests {
                 assert_eq!(progress.display_label, "running");
             }
             _ => panic!(),
-        }
-    }
-
-    #[test]
-    fn classify_round_trip() {
-        for k in [
-            TaskKind::LocalShell,
-            TaskKind::Monitor,
-            TaskKind::RemoteAgent,
-            TaskKind::LocalAgent,
-            TaskKind::LocalWorkflow,
-            TaskKind::MonitorMcp,
-            TaskKind::Dream,
-            TaskKind::InProcessTeammate,
-        ] {
-            let s = classify(k);
-            assert_eq!(TaskKind::from_str(s).unwrap(), k);
         }
     }
 

@@ -68,6 +68,7 @@ impl fmt::Display for SemanticColor {
 
 /// Review stage discriminant for the remote-session ultrareview line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(dead_code)]
 pub enum ReviewStage {
     /// Searching for candidate bugs.
     Finding,
@@ -75,27 +76,6 @@ pub enum ReviewStage {
     Verifying,
     /// Synthesizing / deduping the verified bugs.
     Synthesizing,
-}
-
-impl ReviewStage {
-    /// Lowercase stage name; [`ReviewStage::from_str`] parses it back.
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            ReviewStage::Finding => "finding",
-            ReviewStage::Verifying => "verifying",
-            ReviewStage::Synthesizing => "synthesizing",
-        }
-    }
-
-    /// Round-trip parser. Returns `None` for unknown variants.
-    pub fn from_str(s: &str) -> Option<ReviewStage> {
-        Some(match s {
-            "finding" => ReviewStage::Finding,
-            "verifying" => ReviewStage::Verifying,
-            "synthesizing" => ReviewStage::Synthesizing,
-            _ => return None,
-        })
-    }
 }
 
 #[cfg(test)]
@@ -108,13 +88,5 @@ mod tests {
         assert_eq!(SemanticColor::Error.as_str(), "error");
         assert_eq!(SemanticColor::Warning.as_str(), "warning");
         assert_eq!(SemanticColor::Background.as_str(), "background");
-    }
-
-    #[test]
-    fn review_stage_round_trip() {
-        for s in ["finding", "verifying", "synthesizing"] {
-            assert_eq!(ReviewStage::from_str(s).unwrap().as_str(), s);
-        }
-        assert!(ReviewStage::from_str("done").is_none());
     }
 }

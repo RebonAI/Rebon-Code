@@ -72,47 +72,6 @@ pub fn format_review_stage_counts(
 /// applies this precedence:
 ///
 /// 1. `snap || target < displayed` → snap to target.
-/// 2. `target > displayed && time != last_tick` → `displayed += 1`,
-///    `last_tick = time`.
-/// 3. otherwise leave displayed/last_tick alone.
-#[derive(Debug, Clone, Copy)]
-pub struct SmoothCount {
-    /// Currently displayed value.
-    displayed: u64,
-    /// Time of the last advance — `target` jumps that arrive on the
-    /// same tick are ignored.
-    last_tick: u64,
-}
-
-impl SmoothCount {
-    /// Initialize at `target` with `time = 0`.
-    pub fn new(target: u64) -> Self {
-        Self {
-            displayed: target,
-            last_tick: 0,
-        }
-    }
-
-    /// Step the tween. Returns the new displayed value.
-    ///
-    /// `snap=true` bypasses the
-    /// tween and jumps straight to target.
-    pub fn step(&mut self, target: u64, time: u64, snap: bool) -> u64 {
-        if snap || target < self.displayed {
-            self.displayed = target;
-        } else if target > self.displayed && time != self.last_tick {
-            self.displayed += 1;
-            self.last_tick = time;
-        }
-        self.displayed
-    }
-
-    /// Currently displayed value.
-    pub fn current(&self) -> u64 {
-        self.displayed
-    }
-}
-
 /// Discriminated remote-session progress line: three rainbow review
 /// shapes (`completed`, `failed`, running) and the plain pills a
 /// non-review session gets.
@@ -286,49 +245,6 @@ mod tests {
             format_review_stage_counts(Some(ReviewStage::Synthesizing), 9, 4, 2),
             "4 verified · 2 refuted · deduping"
         );
-    }
-
-    #[test]
-    fn smooth_count_init_then_snap_down() {
-        let mut sc = SmoothCount::new(5);
-        assert_eq!(sc.current(), 5);
-        // Target dropped → snap immediately
-        assert_eq!(sc.step(2, 100, false), 2);
-        assert_eq!(sc.current(), 2);
-    }
-
-    #[test]
-    fn smooth_count_snap_flag() {
-        let mut sc = SmoothCount::new(0);
-        // snap=true bypasses the +1 tween and jumps to target
-        assert_eq!(sc.step(10, 1, true), 10);
-        assert_eq!(sc.step(20, 1, true), 20);
-    }
-
-    #[test]
-    fn smooth_count_advance_one_per_tick() {
-        let mut sc = SmoothCount::new(0);
-        // First tick at time=10 → advance to 1 (target=5)
-        assert_eq!(sc.step(5, 10, false), 1);
-        // Same tick: ignored (last_tick == time)
-        assert_eq!(sc.step(5, 10, false), 1);
-        // New tick: advance again
-        assert_eq!(sc.step(5, 11, false), 2);
-        assert_eq!(sc.step(5, 12, false), 3);
-        assert_eq!(sc.step(5, 13, false), 4);
-        assert_eq!(sc.step(5, 14, false), 5);
-        // At target: no more advance
-        assert_eq!(sc.step(5, 15, false), 5);
-    }
-
-    #[test]
-    fn smooth_count_target_jump_then_resume() {
-        let mut sc = SmoothCount::new(0);
-        // Tick to 1
-        sc.step(2, 1, false);
-        // Now target jumps to 100 — still only +1
-        assert_eq!(sc.step(100, 2, false), 2);
-        assert_eq!(sc.step(100, 3, false), 3);
     }
 
     #[test]

@@ -32,16 +32,17 @@ use std::time::Duration;
 
 use rebon_core::Engine;
 use rebon_tool::{
-    remove_session_default_team, BackgroundShellCompletionStatus, BackgroundShellTaskCompletion,
-    BackgroundShellTaskSpec, EscalationId, EscalationRegistry, MonitorEventDisposition,
-    MonitorTaskCompletion, MonitorTaskCompletionStatus, MonitorTaskSource, MonitorTaskSpec,
+    BackgroundShellCompletionStatus, BackgroundShellTaskCompletion, BackgroundShellTaskSpec,
+    EscalationId, EscalationRegistry, MonitorEventDisposition, MonitorTaskCompletion,
+    MonitorTaskCompletionStatus, MonitorTaskSource, MonitorTaskSpec,
     QuestionEscalationNotification, StopTaskOutcome, TaskRuntimeController, ToolContext,
+    remove_session_default_team,
 };
 use rebon_tools_core::{ToolError, ToolErrorPresentation, ToolId};
-use rebon_types::{xml_escape, PromptCancel};
+use rebon_types::{PromptCancel, xml_escape};
 use serde_json::Value;
 use thiserror::Error;
-use tokio::sync::{mpsc, watch, Notify};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::Instant;
 
 fn empty_metadata() -> Value {
@@ -4338,8 +4339,7 @@ pub fn send_message_to_local_agent_task(
             ),
         )),
         Err(
-            LocalAgentMessageEnqueueError::Closed
-            | LocalAgentMessageEnqueueError::InvalidTarget,
+            LocalAgentMessageEnqueueError::Closed | LocalAgentMessageEnqueueError::InvalidTarget,
         ) => Err(ToolErrorPresentation::new(
             "agent_closed",
             format!("Agent \"{task_id}\" is no longer available."),
@@ -5582,9 +5582,11 @@ mod tests {
     #[test]
     fn registry_background_request_receiver_missing_id_is_none() {
         let registry = TaskRegistry::new();
-        assert!(registry
-            .background_request_receiver(&TaskId::new("missing"))
-            .is_none());
+        assert!(
+            registry
+                .background_request_receiver(&TaskId::new("missing"))
+                .is_none()
+        );
     }
 
     #[test]
@@ -5638,9 +5640,11 @@ mod tests {
         assert!(note.contains("<tool_uses>3</tool_uses>"));
         assert!(note.contains("<duration_ms>42</duration_ms>"));
         assert!(registry.snapshot(&id).unwrap().notified);
-        assert!(registry
-            .take_unnotified_terminal_agent_notifications()
-            .is_empty());
+        assert!(
+            registry
+                .take_unnotified_terminal_agent_notifications()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -5712,9 +5716,11 @@ mod tests {
         assert_eq!(finished.result.as_ref().unwrap()["outputBytes"], 4096);
 
         controller.background_shell_observed("session-a", "sh_test");
-        assert!(registry
-            .unnotified_terminal_agent_notifications()
-            .is_empty());
+        assert!(
+            registry
+                .unnotified_terminal_agent_notifications()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -6353,13 +6359,15 @@ mod tests {
         ));
         let cursor = reg.session_live_events(None).next_cursor;
 
-        assert!(revive_in_process_teammate_task(
-            &reg,
-            &id,
-            PromptCancel::new(),
-            TeammateRequest::dispatch("retry-1", "retry from UI"),
-        )
-        .is_some());
+        assert!(
+            revive_in_process_teammate_task(
+                &reg,
+                &id,
+                PromptCancel::new(),
+                TeammateRequest::dispatch("retry-1", "retry from UI"),
+            )
+            .is_some()
+        );
 
         let batch = reg.session_live_events(Some(cursor));
         assert!(batch.events.iter().any(|event| {
@@ -7524,11 +7532,12 @@ mod tests {
                 .and_then(|snapshot| snapshot.last_progress),
             Some("current".into())
         );
-        assert!(reg
-            .task_live_events(&id, None)
-            .expect("task event journal")
-            .events
-            .is_empty());
+        assert!(
+            reg.task_live_events(&id, None)
+                .expect("task event journal")
+                .events
+                .is_empty()
+        );
     }
 
     #[test]
@@ -8143,12 +8152,13 @@ mod tests {
             .expect("idle Explore should accept a follow-up");
         let snapshot = reg.snapshot(&id).expect("Explore remains registered");
         assert!(!is_agent_snapshot_idle(&snapshot));
-        assert!(reg
-            .inner
-            .lock()
-            .expect("task registry poisoned")
-            .get(&id)
-            .is_some_and(|state| state.runtime.idle_since.is_none()));
+        assert!(
+            reg.inner
+                .lock()
+                .expect("task registry poisoned")
+                .get(&id)
+                .is_some_and(|state| state.runtime.idle_since.is_none())
+        );
 
         tokio::time::advance(Duration::from_secs(10)).await;
         tokio::task::yield_now().await;
@@ -8282,12 +8292,14 @@ mod tests {
 
         registry.mark_notification_claims_delivered(&[terminal.claim()]);
         assert!(registry.unnotified_notifications().is_empty());
-        assert!(!registry
-            .monitor_notifications
-            .lock()
-            .expect("monitor notifications poisoned")
-            .tasks
-            .contains_key(&id));
+        assert!(
+            !registry
+                .monitor_notifications
+                .lock()
+                .expect("monitor notifications poisoned")
+                .tasks
+                .contains_key(&id)
+        );
     }
 
     #[test]

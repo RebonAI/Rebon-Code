@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 #[cfg(test)]
 use rebon_api::ContentBlock as ApiContentBlock;
-use rebon_api::{make_meta_user_message, Message as ApiMessage};
+use rebon_api::{Message as ApiMessage, make_meta_user_message};
 use rebon_core::attachment_seat::{SeatAttachmentProducer, SessionAttachmentBinding, TurnTaskList};
 use rebon_core::query::{AttachmentPollPhase, AttachmentPollRequest, AttachmentPoller};
 use rebon_session_state::{ServerState, SessionAttachmentState};

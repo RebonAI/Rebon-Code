@@ -1,10 +1,10 @@
 use async_trait::async_trait;
 use rebon_tool::{QueueVerdict, QueueVerdictOutcome, Tool, ToolContext};
 use rebon_tools_core::{
-    parse_tool_input, ToolError, ToolId, ToolInputSchema, ToolResult, ValidationOutcome,
+    ToolError, ToolId, ToolInputSchema, ToolResult, ValidationOutcome, parse_tool_input,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub const QUEUE_VERDICT_TOOL_NAME: &str = "QueueVerdict";
 const INVALID_INPUT_CODE: i64 = 400;

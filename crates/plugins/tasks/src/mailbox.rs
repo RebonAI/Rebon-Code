@@ -36,14 +36,14 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use crate::roster::{escape_xml_attr, escape_xml_text};
-use crate::runtime::{take_pending_teammate_messages, TaskId, TaskRegistry};
+use crate::runtime::{TaskId, TaskRegistry, take_pending_teammate_messages};
 use rebon_api::Message as ApiMessage;
 use rebon_core::attachment_seat::{
     MailboxIdentity, SeatAttachmentProducer, SessionAttachmentBinding,
 };
 use rebon_core::query::{
-    visible_runtime_attachment_message, AttachmentPollPhase, AttachmentPollRequest,
-    AttachmentPoller,
+    AttachmentPollPhase, AttachmentPollRequest, AttachmentPoller,
+    visible_runtime_attachment_message,
 };
 
 /// One teammate mailbox message ready to be rendered into the
@@ -367,8 +367,8 @@ mod tests {
 
     fn register_poller_teammate(registry: &TaskRegistry, team: &str, agent: &str) -> TaskId {
         use crate::runtime::{
-            register_in_process_teammate_task_with_cancel, InProcessTeammateTaskSpec,
-            TeammateIdentity,
+            InProcessTeammateTaskSpec, TeammateIdentity,
+            register_in_process_teammate_task_with_cancel,
         };
 
         let id = TaskId::new(format!("{agent}-poller-task"));
@@ -535,9 +535,11 @@ mod tests {
         let state = std::sync::Arc::new(rebon_session_state::ServerState::new());
         let record = state.create_session("/tmp/mailbox".into(), Vec::new());
         let binding = SessionAttachmentBinding::new(state, record.id);
-        assert!(MailboxAttachmentProducer
-            .poller_for_session(&binding)
-            .is_none());
+        assert!(
+            MailboxAttachmentProducer
+                .poller_for_session(&binding)
+                .is_none()
+        );
     }
 
     #[test]
@@ -612,7 +614,7 @@ mod tests {
     #[test]
     fn teammate_mailbox_poller_with_pending_messages_drains_both_sources_in_order() {
         use crate::runtime::{
-            enqueue_teammate_request, inject_user_message_to_teammate, TaskData, TeammateRequest,
+            TaskData, TeammateRequest, enqueue_teammate_request, inject_user_message_to_teammate,
         };
         use rebon_tool::TeamMailboxMessage as WireMsg;
 

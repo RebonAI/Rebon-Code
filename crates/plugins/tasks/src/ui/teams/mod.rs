@@ -17,7 +17,7 @@
 pub mod team_status;
 pub mod teams_dialog;
 
-pub use team_status::{render_team_status, TeamStatusDisplay, TeamStatusTeammate};
+pub use team_status::{TeamStatusDisplay, TeamStatusTeammate, render_team_status};
 pub use teams_dialog::{
     DialogLevel, PermissionMode, TeammateActivity, TeamsDialogAction, TeamsDialogCommand,
     TeamsDialogOutcome, TeamsDialogState, TeamsDialogTeammate,

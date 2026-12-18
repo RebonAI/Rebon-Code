@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use rebon_tool::{Tool, ToolContext};
 use rebon_tools_core::{ToolError, ToolId, ToolInputSchema, ToolResult};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub const QUEUE_PLAN_TOOL_NAME: &str = "QueuePlan";
 const UNAVAILABLE_CODE: i64 = 400;

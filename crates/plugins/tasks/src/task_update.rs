@@ -1,12 +1,12 @@
 use async_trait::async_trait;
 use rebon_tool::tasks::{
-    block_task, delete_task, get_task, update_task, TaskListStatus, TaskPatch,
+    TaskListStatus, TaskPatch, block_task, delete_task, get_task, update_task,
 };
 use rebon_tool::{Tool, ToolContext};
 use rebon_tools_core::{
-    validation_outcome_from, ToolError, ToolId, ToolInputSchema, ToolResult, ValidationOutcome,
+    ToolError, ToolId, ToolInputSchema, ToolResult, ValidationOutcome, validation_outcome_from,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 pub const TASK_UPDATE_TOOL_NAME: &str = "TaskUpdate";
 const INVALID_INPUT_CODE: i64 = 400;
@@ -430,8 +430,7 @@ fn optional_status(value: Option<&Value>, tool: &ToolId) -> ToolResult<Option<Ta
 }
 
 /// Provider-visible description under the lean prompt profile.
-const LEAN_DESCRIPTION: &str =
-    "Update a task's status, fields, owner, or dependencies. Mark a task in_progress \
+const LEAN_DESCRIPTION: &str = "Update a task's status, fields, owner, or dependencies. Mark a task in_progress \
 when you start it and completed as soon as it is fully done, never before; keep it open, \
 with the blocker in its description, while it is not.";
 
@@ -462,7 +461,7 @@ fn lean_schema() -> ToolInputSchema {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rebon_tool::tasks::{create_task, get_task, test_support::TestConfigHome, NewTask};
+    use rebon_tool::tasks::{NewTask, create_task, get_task, test_support::TestConfigHome};
     use serde_json::json;
 
     fn tool() -> TaskUpdateTool {

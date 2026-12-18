@@ -1,8 +1,8 @@
 use async_trait::async_trait;
-use rebon_tool::tasks::{get_task, update_task, TaskListStatus, TaskPatch};
+use rebon_tool::tasks::{TaskListStatus, TaskPatch, get_task, update_task};
 use rebon_tool::{StopTaskOutcome, Tool, ToolContext};
 use rebon_tools_core::{ToolError, ToolId, ToolInputSchema, ToolResult, ValidationOutcome};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub const TASK_STOP_TOOL_NAME: &str = "TaskStop";
 const INVALID_INPUT_CODE: i64 = 400;
@@ -188,8 +188,8 @@ fn stop_todo_task_fallback(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rebon_tool::tasks::{create_task, test_support::TestConfigHome, NewTask};
     use rebon_tool::TaskRuntimeController;
+    use rebon_tool::tasks::{NewTask, create_task, test_support::TestConfigHome};
     use std::sync::{Arc, Mutex};
 
     struct MockController {

@@ -10,10 +10,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use rebon_tool::{GrantDraft, PlannedTask, Tool, ToolContext, WorkerControl, WorkerDispatch};
 use rebon_tools_core::{
-    parse_tool_input, ToolError, ToolId, ToolInputSchema, ToolResult, ValidationOutcome,
+    ToolError, ToolId, ToolInputSchema, ToolResult, ValidationOutcome, parse_tool_input,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub const DISPATCH_WORKER_TOOL_NAME: &str = "DispatchWorker";
 pub const CONTINUE_WORKER_TOOL_NAME: &str = "ContinueWorker";
@@ -26,21 +26,6 @@ pub const GRANT_AUTHORIZATION_TOOL_NAME: &str = "GrantAuthorization";
 pub const REVOKE_AUTHORIZATION_TOOL_NAME: &str = "RevokeAuthorization";
 pub const LIST_AUTHORIZATIONS_TOOL_NAME: &str = "ListAuthorizations";
 pub use rebon_types::TELL_PERSON_TOOL_NAME;
-
-/// Every router tool name.
-pub const ROUTER_TOOL_NAMES: &[&str] = &[
-    PLAN_TASKS_TOOL_NAME,
-    CANCEL_TASK_TOOL_NAME,
-    DISPATCH_WORKER_TOOL_NAME,
-    CONTINUE_WORKER_TOOL_NAME,
-    STOP_WORKER_TOOL_NAME,
-    SUBSCRIBE_THREAD_TOOL_NAME,
-    RECALL_TOOL_NAME,
-    GRANT_AUTHORIZATION_TOOL_NAME,
-    REVOKE_AUTHORIZATION_TOOL_NAME,
-    LIST_AUTHORIZATIONS_TOOL_NAME,
-    TELL_PERSON_TOOL_NAME,
-];
 
 const INVALID_INPUT_CODE: i64 = 400;
 const MAX_BRIEF_CHARS: usize = 40_000;
@@ -214,7 +199,9 @@ impl Tool for DispatchWorkerTool {
         }
         if parsed.brief.chars().count() > MAX_BRIEF_CHARS {
             return Ok(ValidationOutcome::invalid(
-                format!("`brief` is longer than {MAX_BRIEF_CHARS} characters; give ids to Recall instead of pasting everything"),
+                format!(
+                    "`brief` is longer than {MAX_BRIEF_CHARS} characters; give ids to Recall instead of pasting everything"
+                ),
                 INVALID_INPUT_CODE,
             ));
         }
@@ -1211,10 +1198,12 @@ mod tests {
             )
             .await
             .is_err());
-        assert!(RevokeAuthorizationTool
-            .call(json!({"all": true}), &ctx)
-            .await
-            .is_err());
+        assert!(
+            RevokeAuthorizationTool
+                .call(json!({"all": true}), &ctx)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -1248,10 +1237,12 @@ mod tests {
         assert_eq!(thread["thread"], "pr:acme/x#1");
         let recalled = RecallTool.call(json!({}), &ctx).await.unwrap();
         assert_eq!(recalled, "recall workers");
-        assert!(StopWorkerTool
-            .call(json!({"workerId": "someone-else"}), &ctx)
-            .await
-            .is_err());
+        assert!(
+            StopWorkerTool
+                .call(json!({"workerId": "someone-else"}), &ctx)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -1273,15 +1264,17 @@ mod tests {
             control.calls.lock().unwrap().last().unwrap(),
             "continue router-session w1 Choose the compatible patch question=42"
         );
-        assert!(ContinueWorkerTool
-            .validate_input(
-                &json!({
-                    "workerId": "w1", "message": "go", "questionId": -1
-                }),
-                &ctx
-            )
-            .await
-            .is_err());
+        assert!(
+            ContinueWorkerTool
+                .validate_input(
+                    &json!({
+                        "workerId": "w1", "message": "go", "questionId": -1
+                    }),
+                    &ctx
+                )
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -1308,11 +1301,13 @@ mod tests {
             {"key": "a", "title": "A", "project": "/p", "goal": "g", "doneWhen": "d", "worker": "w2"},
             {"key": "b", "title": "B", "project": "/p", "goal": "g", "doneWhen": "d"}
         ]});
-        assert!(PlanTasksTool
-            .validate_input(&input, &ctx)
-            .await
-            .unwrap()
-            .is_valid());
+        assert!(
+            PlanTasksTool
+                .validate_input(&input, &ctx)
+                .await
+                .unwrap()
+                .is_valid()
+        );
         PlanTasksTool.call(input, &ctx).await.unwrap();
         assert_eq!(
             *control.workers.lock().unwrap(),
@@ -1329,11 +1324,13 @@ mod tests {
             {"key": "ui", "title": "UI", "project": "/p", "goal": "g", "doneWhen": "it renders",
              "dependsOn": ["api"]}
         ]});
-        assert!(PlanTasksTool
-            .validate_input(&input, &ctx)
-            .await
-            .unwrap()
-            .is_valid());
+        assert!(
+            PlanTasksTool
+                .validate_input(&input, &ctx)
+                .await
+                .unwrap()
+                .is_valid()
+        );
         let planned = PlanTasksTool.call(input, &ctx).await.unwrap();
         assert_eq!(planned["tasks"]["api"], "t-api");
         assert_eq!(planned["tasks"]["ui"], "t-ui");
@@ -1348,11 +1345,13 @@ mod tests {
         let missing_done = json!({"tasks": [
             {"key": "a", "title": "A", "project": "/p", "goal": "g", "doneWhen": " "}
         ]});
-        assert!(!PlanTasksTool
-            .validate_input(&missing_done, &ctx)
-            .await
-            .unwrap()
-            .is_valid());
+        assert!(
+            !PlanTasksTool
+                .validate_input(&missing_done, &ctx)
+                .await
+                .unwrap()
+                .is_valid()
+        );
     }
 
     #[tokio::test]

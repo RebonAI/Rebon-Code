@@ -28,7 +28,7 @@ pub mod background_tasks_dialog;
 pub mod commands;
 pub mod panel_rows;
 pub mod task_activity;
-pub mod tasks;
+pub(crate) mod tasks;
 pub mod tasks_view;
 pub mod team_panes;
 pub mod teams;

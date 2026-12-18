@@ -13,10 +13,10 @@
 
 use crate::runtime::{TaskKind, TaskSnapshot};
 use crate::ui::tasks::tasks_dialog::{
-    build_actions, build_dialog_layout, build_subtitle, handle_tasks_dialog_event,
-    initial_dialog_mode, nav_next, nav_previous, should_close_after_back, BackToListOutcome,
-    DialogActions, DialogItem, DialogMode, TasksDialogAction, TasksDialogEvent, TasksDialogInput,
-    TasksDialogLayout, LEADER_ID,
+    BackToListOutcome, DialogActions, DialogItem, DialogMode, LEADER_ID, TasksDialogAction,
+    TasksDialogEvent, TasksDialogInput, TasksDialogLayout, build_actions, build_dialog_layout,
+    build_subtitle, handle_tasks_dialog_event, initial_dialog_mode, nav_next, nav_previous,
+    should_close_after_back,
 };
 use rebon_dialog::model::{
     DialogAction, DialogKey, DialogModel, DialogOutcome, KeyPress, PanelPane, PanelRow, PanelView,

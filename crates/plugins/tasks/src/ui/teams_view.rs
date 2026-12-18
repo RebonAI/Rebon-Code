@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::runtime::{TaskData, TaskSnapshot};
 use crate::ui::teams::{TeamStatusTeammate, TeammateActivity, TeamsDialogTeammate};
-use rebon_tool::{is_session_default_team_name, list_team_files, TeamFile, TeamMember};
+use rebon_tool::{TeamFile, TeamMember, is_session_default_team_name, list_team_files};
 
 const TEAM_LEAD_NAME: &str = "team-lead";
 
@@ -253,7 +253,7 @@ mod tests {
         TeammateIdentity,
     };
     use rebon_tool::tasks::test_support::TestConfigHome;
-    use rebon_tool::{write_team_file, TeamFile, TeamMember};
+    use rebon_tool::{TeamFile, TeamMember, write_team_file};
 
     fn now_wall_ms() -> u64 {
         std::time::SystemTime::now()

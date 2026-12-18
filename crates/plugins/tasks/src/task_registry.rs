@@ -1,12 +1,12 @@
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rebon_core::permission::KernelContextLeaseResolver;
 use rebon_kernel::{Context, KernelError, PluginState, PluginStateChanged, Service};
 
-use crate::runtime::TaskRegistry;
 use crate::PLUGIN_ID;
+use crate::runtime::TaskRegistry;
 
 /// Stable typed service name for one session's task runtime.
 pub const TASK_REGISTRY_SERVICE: &str = "task-registry";

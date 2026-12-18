@@ -1,13 +1,13 @@
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use rebon_tool::{
-    default_team_name, read_team_file, write_mailbox_message, MessageDeliveryState, PeerDelivery,
-    PeerInfo, PeerMessage, PeerMessenger, TeamMailboxMessage, TeamManager, Tool, ToolContext,
+    MessageDeliveryState, PeerDelivery, PeerInfo, PeerMessage, PeerMessenger, TeamMailboxMessage,
+    TeamManager, Tool, ToolContext, default_team_name, read_team_file, write_mailbox_message,
 };
 use rebon_tools_core::{
-    validation_outcome_from, PermissionDecision, PermissionRequest, ToolError,
-    ToolErrorPresentation, ToolId, ToolInputSchema, ToolResult, ValidationOutcome,
+    PermissionDecision, PermissionRequest, ToolError, ToolErrorPresentation, ToolId,
+    ToolInputSchema, ToolResult, ValidationOutcome, validation_outcome_from,
 };
 
 pub const SEND_MESSAGE_TOOL_NAME: &str = "SendMessage";
@@ -1131,8 +1131,8 @@ fn current_timestamp() -> String {
 mod tests {
     use super::*;
     use rebon_tool::{
-        clear_current_team_name, StopTaskOutcome, TaskRuntimeController, TeammateRosterEntry,
-        TeammateSpawnResult, TeammateSpawnSpec,
+        StopTaskOutcome, TaskRuntimeController, TeammateRosterEntry, TeammateSpawnResult,
+        TeammateSpawnSpec, clear_current_team_name,
     };
     use std::sync::{Arc, Mutex};
 
@@ -1678,10 +1678,12 @@ mod tests {
             .unwrap();
         assert_eq!(out["success"], json!(true));
         assert_eq!(out["mode"], json!("runtime"));
-        assert!(out["message"]
-            .as_str()
-            .unwrap()
-            .contains("at its next tool round"));
+        assert!(
+            out["message"]
+                .as_str()
+                .unwrap()
+                .contains("at its next tool round")
+        );
         let messages = controller
             .messages
             .lock()
@@ -1766,10 +1768,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out["success"], json!(true));
-        assert!(out["message"]
-            .as_str()
-            .unwrap()
-            .contains("at its next tool round"));
+        assert!(
+            out["message"]
+                .as_str()
+                .unwrap()
+                .contains("at its next tool round")
+        );
         let messages = manager.task_messages.lock().unwrap();
         assert_eq!(
             messages[0],

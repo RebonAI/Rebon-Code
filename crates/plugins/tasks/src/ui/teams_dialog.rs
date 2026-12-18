@@ -11,20 +11,20 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::runtime::{
-    kill_in_process_teammate, request_teammate_shutdown, set_in_process_teammate_permission_mode,
-    TaskId, TaskRegistry, TaskSnapshot,
+    TaskId, TaskRegistry, TaskSnapshot, kill_in_process_teammate, request_teammate_shutdown,
+    set_in_process_teammate_permission_mode,
 };
 use crate::ui::teams::{DialogLevel, TeamsDialogAction, TeamsDialogCommand};
 use rebon_dialog::model::DialogKey;
 use rebon_tool::{
-    add_hidden_pane_id, remove_hidden_pane_id, remove_member_by_pane_id, set_team_member_mode,
-    write_mailbox_message, TeamMailboxMessage,
+    TeamMailboxMessage, add_hidden_pane_id, remove_hidden_pane_id, remove_member_by_pane_id,
+    set_team_member_mode, write_mailbox_message,
 };
 use serde_json::json;
 use tracing::warn;
 
 use crate::ui::team_panes::TeamPaneBackendHandle;
-use crate::ui::teams_view::{build_team_dialog_summaries, TeamDialogEntry};
+use crate::ui::teams_view::{TeamDialogEntry, build_team_dialog_summaries};
 
 const TEAM_LEAD_NAME: &str = "team-lead";
 
@@ -375,11 +375,11 @@ fn current_timestamp() -> String {
 mod tests {
     use super::*;
     use crate::runtime::{
-        register_in_process_teammate_task, InProcessTeammateTaskSpec, TaskStatus, TeammateIdentity,
+        InProcessTeammateTaskSpec, TaskStatus, TeammateIdentity, register_in_process_teammate_task,
     };
     use crate::ui::team_panes::TeamPaneBackend;
     use rebon_tool::tasks::test_support::TestConfigHome;
-    use rebon_tool::{read_mailbox, write_team_file, TeamFile, TeamMember};
+    use rebon_tool::{TeamFile, TeamMember, read_mailbox, write_team_file};
     use std::sync::{Arc, Mutex, MutexGuard};
 
     #[derive(Default)]

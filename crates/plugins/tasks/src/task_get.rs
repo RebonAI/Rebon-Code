@@ -2,9 +2,9 @@ use async_trait::async_trait;
 use rebon_tool::tasks::get_task;
 use rebon_tool::{Tool, ToolContext};
 use rebon_tools_core::{
-    validation_outcome_from, ToolError, ToolId, ToolInputSchema, ToolResult, ValidationOutcome,
+    ToolError, ToolId, ToolInputSchema, ToolResult, ValidationOutcome, validation_outcome_from,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub const TASK_GET_TOOL_NAME: &str = "TaskGet";
 const INVALID_INPUT_CODE: i64 = 400;
@@ -142,7 +142,7 @@ const LEAN_DESCRIPTION: &str =
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rebon_tool::tasks::{create_task, test_support::TestConfigHome, NewTask, TaskListStatus};
+    use rebon_tool::tasks::{NewTask, TaskListStatus, create_task, test_support::TestConfigHome};
     use serde_json::json;
 
     fn tool() -> TaskGetTool {

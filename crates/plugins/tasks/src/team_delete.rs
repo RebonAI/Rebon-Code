@@ -1,7 +1,7 @@
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use rebon_tool::{clear_current_team_name, current_team_name, Tool, ToolContext};
+use rebon_tool::{Tool, ToolContext, clear_current_team_name, current_team_name};
 use rebon_tools_core::{ToolError, ToolId, ToolInputSchema, ToolResult, ValidationOutcome};
 
 pub const TEAM_DELETE_TOOL_NAME: &str = "TeamDelete";

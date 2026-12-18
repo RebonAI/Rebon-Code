@@ -1,9 +1,9 @@
 use async_trait::async_trait;
-use rebon_tool::tasks::{is_internal_task, list_tasks, TaskListStatus};
+use rebon_tool::tasks::{TaskListStatus, is_internal_task, list_tasks};
 use rebon_tool::{Tool, ToolContext};
 use rebon_tools_core::{ToolError, ToolId, ToolInputSchema, ToolResult, ValidationOutcome};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashSet;
 
 pub const TASK_LIST_TOOL_NAME: &str = "TaskList";
@@ -147,9 +147,9 @@ const LEAN_DESCRIPTION: &str = "List all tasks with their status, owner, and blo
 mod tests {
     use super::*;
     use rebon_tool::tasks::{
-        block_task, create_task, test_support::TestConfigHome, update_task, NewTask, TaskPatch,
+        NewTask, TaskPatch, block_task, create_task, test_support::TestConfigHome, update_task,
     };
-    use serde_json::{json, Map};
+    use serde_json::{Map, json};
 
     fn tool() -> TaskListTool {
         TaskListTool

@@ -1,10 +1,10 @@
 use async_trait::async_trait;
-use rebon_tool::tasks::{create_task, NewTask, TaskListStatus};
+use rebon_tool::tasks::{NewTask, TaskListStatus, create_task};
 use rebon_tool::{Tool, ToolContext};
 use rebon_tools_core::{
-    validation_outcome_from, ToolError, ToolId, ToolInputSchema, ToolResult, ValidationOutcome,
+    ToolError, ToolId, ToolInputSchema, ToolResult, ValidationOutcome, validation_outcome_from,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 pub const TASK_CREATE_TOOL_NAME: &str = "TaskCreate";
 const INVALID_INPUT_CODE: i64 = 400;
@@ -216,8 +216,7 @@ fn optional_object(
 }
 
 /// Provider-visible description under the lean prompt profile.
-const LEAN_DESCRIPTION: &str =
-    "Add a task (status pending) to this session's task list. Track work with several \
+const LEAN_DESCRIPTION: &str = "Add a task (status pending) to this session's task list. Track work with several \
 steps or that spans turns, by requested outcome rather than micro-step; skip it for simple, \
 single-step requests.";
 

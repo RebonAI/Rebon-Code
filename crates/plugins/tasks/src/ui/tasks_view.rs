@@ -29,21 +29,19 @@
 
 use crate::runtime::{BashTaskKind, TaskData, TaskKind, TaskSnapshot, TaskStatus as CoordStatus};
 use crate::ui::tasks::async_agent_detail::{
-    build_async_agent_detail, AsyncAgentDetail, AsyncAgentDetailInput,
+    AsyncAgentDetail, AsyncAgentDetailInput, build_async_agent_detail,
 };
-#[cfg(test)]
-use crate::ui::tasks::background_status::TeammatePillInput;
 use crate::ui::tasks::background_task::{
+    BackgroundTaskLine, DreamLineInput, LocalAgentLineInput, LocalBashLineInput,
+    LocalWorkflowLineInput, MonitorMcpLineInput, RemoteAgentLineInput, TeammateLineInput,
     default_activity_limit, format_dream_line, format_in_process_teammate_line,
     format_local_agent_line, format_local_bash_line, format_local_workflow_line,
-    format_monitor_mcp_line, format_remote_agent_line, BackgroundTaskLine, DreamLineInput,
-    LocalAgentLineInput, LocalBashLineInput, LocalWorkflowLineInput, MonitorMcpLineInput,
-    RemoteAgentLineInput, TeammateLineInput,
+    format_monitor_mcp_line, format_remote_agent_line,
 };
 #[cfg(test)]
 use crate::ui::tasks::common::TaskStatus as RtStatus;
 use crate::ui::tasks::remote_progress::RemoteSessionInput;
-use crate::ui::tasks::shell_detail::{build_shell_detail, ShellDetail, ShellDetailInput};
+use crate::ui::tasks::shell_detail::{ShellDetail, ShellDetailInput, build_shell_detail};
 use crate::ui::tasks::tasks_dialog::{DialogItemInput, TasksDialogInput};
 
 /// Build the one-line display label for a [`TaskSnapshot`] by
@@ -299,30 +297,6 @@ pub fn build_dialog_input(
     }
 }
 
-/// Build the teammate pill-row input for
-/// [`crate::ui::tasks::background_status::build_pill_row`].
-///
-/// Only live `InProcessTeammate` snapshots participate in the pill
-/// row.
-#[cfg(test)]
-pub fn build_pill_row_input(snapshots: &[TaskSnapshot]) -> Vec<TeammatePillInput> {
-    snapshots
-        .iter()
-        .filter_map(|snap| match &snap.data {
-            TaskData::InProcessTeammate(data) if !snap.status.is_terminal() => {
-                Some(TeammatePillInput {
-                    task_id: snap.id.as_str().to_owned(),
-                    agent_name: data.identity.agent_name.clone(),
-                    agent_color: data.identity.color.clone(),
-                    is_idle: data.is_idle,
-                    kind: TaskKind::InProcessTeammate,
-                })
-            }
-            _ => None,
-        })
-        .collect()
-}
-
 /// True when at least one live background shell should drive the footer pill.
 pub fn has_background_tasks(snapshots: &[TaskSnapshot]) -> bool {
     snapshots.iter().any(|snap| {
@@ -358,11 +332,7 @@ pub fn background_tasks_footer_label(snapshots: &[TaskSnapshot]) -> Option<Strin
     });
     let noun = |count| {
         if includes_monitor {
-            if count == 1 {
-                "task"
-            } else {
-                "tasks"
-            }
+            if count == 1 { "task" } else { "tasks" }
         } else if count == 1 {
             "shell"
         } else {
@@ -708,19 +678,6 @@ mod tests {
     }
 
     #[test]
-    fn build_pill_row_input_collects_live_teammates() {
-        let snapshots = vec![
-            snap("alice", CK::InProcessTeammate, CS::Running, "research"),
-            snap("bob", CK::LocalShell, CS::Running, "cmd"),
-            snap("carol", CK::InProcessTeammate, CS::Killed, "done"),
-        ];
-        let input = build_pill_row_input(&snapshots);
-        assert_eq!(input.len(), 1);
-        assert_eq!(input[0].agent_name, "alice");
-        assert_eq!(input[0].kind, CK::InProcessTeammate);
-    }
-
-    #[test]
     fn has_background_tasks_reflects_live_background_shells() {
         assert!(!has_background_tasks(&[]));
         for kind in [
@@ -788,7 +745,7 @@ mod tests {
     }
 
     #[test]
-    fn idle_teammate_stays_in_teammate_pills_without_background_shell_label() {
+    fn idle_teammate_has_no_background_shell_footer_label() {
         let mut teammate = snap("alice", CK::InProcessTeammate, CS::Running, "waiting");
         teammate.is_backgrounded = true;
         let TaskData::InProcessTeammate(data) = &mut teammate.data else {
@@ -796,11 +753,7 @@ mod tests {
         };
         data.is_idle = true;
 
-        assert_eq!(background_tasks_footer_label(&[teammate.clone()]), None);
-        let pills = build_pill_row_input(&[teammate]);
-        assert_eq!(pills.len(), 1);
-        assert_eq!(pills[0].agent_name, "alice");
-        assert!(pills[0].is_idle);
+        assert_eq!(background_tasks_footer_label(&[teammate]), None);
     }
 
     #[test]

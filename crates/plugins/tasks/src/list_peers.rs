@@ -5,7 +5,7 @@ use rebon_tools_core::{
     ValidationOutcome,
 };
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub const LIST_PEERS_TOOL_NAME: &str = "ListPeers";
 const INVALID_INPUT_CODE: i64 = 400;
@@ -264,10 +264,12 @@ mod tests {
             .await
             .unwrap();
         assert!(output["peers"].as_array().unwrap().is_empty());
-        assert!(output["note"]
-            .as_str()
-            .unwrap()
-            .contains("not available in this surface"));
+        assert!(
+            output["note"]
+                .as_str()
+                .unwrap()
+                .contains("not available in this surface")
+        );
     }
 
     #[test]

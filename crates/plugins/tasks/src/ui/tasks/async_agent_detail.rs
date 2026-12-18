@@ -12,7 +12,7 @@
 //! 7. The byline / input-guide list.
 
 use crate::ui::tasks::common::{SemanticColor, TaskStatus};
-use crate::ui::tasks::status_utils::{task_status_color, StatusFlags};
+use crate::ui::tasks::status_utils::{StatusFlags, task_status_color};
 
 /// Pre-built input shape for [`build_async_agent_detail`].
 #[derive(Debug, Clone)]
@@ -108,62 +108,6 @@ pub struct AsyncAgentByline {
     pub show_close: bool,
     /// `x stop` (only when running and `can_kill`).
     pub show_stop: bool,
-}
-
-/// Keyboard event accepted by the async-agent dialog reducer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AsyncAgentDetailEvent {
-    /// Space key — close the dialog.
-    Space,
-    /// Left-arrow key — back to parent.
-    Left,
-    /// `x` key — kill the agent.
-    XKey,
-}
-
-/// Action emitted by the reducer in response to an
-/// [`AsyncAgentDetailEvent`]. The consumer threads these to the actual
-/// callbacks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AsyncAgentDetailAction {
-    /// Close the dialog.
-    Done,
-    /// Go back to the parent view.
-    Back,
-    /// Stop the agent.
-    Kill,
-    /// Event ignored — the gating flag was off.
-    Ignore,
-}
-
-/// Reducer for the async-agent dialog. Precedence:
-///
-/// * Space → always Done
-/// * Left  → Back if `can_back`, else Ignore
-/// * x     → Kill if `running && can_kill`, else Ignore
-pub fn handle_async_agent_event(
-    event: AsyncAgentDetailEvent,
-    status: TaskStatus,
-    can_back: bool,
-    can_kill: bool,
-) -> AsyncAgentDetailAction {
-    match event {
-        AsyncAgentDetailEvent::Space => AsyncAgentDetailAction::Done,
-        AsyncAgentDetailEvent::Left => {
-            if can_back {
-                AsyncAgentDetailAction::Back
-            } else {
-                AsyncAgentDetailAction::Ignore
-            }
-        }
-        AsyncAgentDetailEvent::XKey => {
-            if status == TaskStatus::Running && can_kill {
-                AsyncAgentDetailAction::Kill
-            } else {
-                AsyncAgentDetailAction::Ignore
-            }
-        }
-    }
 }
 
 const PROMPT_DISPLAY_MAX: usize = 300;
@@ -297,76 +241,6 @@ mod tests {
             can_back: false,
             acp_last_assistant_text: None,
         }
-    }
-
-    #[test]
-    fn handle_event_space_always_done() {
-        for status in [
-            TaskStatus::Pending,
-            TaskStatus::Running,
-            TaskStatus::Completed,
-        ] {
-            assert_eq!(
-                handle_async_agent_event(AsyncAgentDetailEvent::Space, status, false, false),
-                AsyncAgentDetailAction::Done
-            );
-        }
-    }
-
-    #[test]
-    fn handle_event_left_requires_can_back() {
-        assert_eq!(
-            handle_async_agent_event(
-                AsyncAgentDetailEvent::Left,
-                TaskStatus::Running,
-                false,
-                false
-            ),
-            AsyncAgentDetailAction::Ignore
-        );
-        assert_eq!(
-            handle_async_agent_event(
-                AsyncAgentDetailEvent::Left,
-                TaskStatus::Running,
-                true,
-                false
-            ),
-            AsyncAgentDetailAction::Back
-        );
-    }
-
-    #[test]
-    fn handle_event_x_requires_running_and_can_kill() {
-        // Not running
-        assert_eq!(
-            handle_async_agent_event(
-                AsyncAgentDetailEvent::XKey,
-                TaskStatus::Completed,
-                false,
-                true
-            ),
-            AsyncAgentDetailAction::Ignore
-        );
-        // Running but no can_kill
-        assert_eq!(
-            handle_async_agent_event(
-                AsyncAgentDetailEvent::XKey,
-                TaskStatus::Running,
-                false,
-                false
-            ),
-            AsyncAgentDetailAction::Ignore
-        );
-        // Running + can_kill
-        assert_eq!(
-            handle_async_agent_event(
-                AsyncAgentDetailEvent::XKey,
-                TaskStatus::Running,
-                false,
-                true
-            ),
-            AsyncAgentDetailAction::Kill
-        );
     }
 
     #[test]

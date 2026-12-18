@@ -41,9 +41,9 @@
 
 use std::sync::Arc;
 
-use rebon_command_seat::{CommandHandler, CommandSeatService, COMMAND_SEAT_SERVICE};
-use rebon_core::attachment_seat::{AttachmentSeatService, Order, ATTACHMENT_SEAT_SERVICE};
-use rebon_core::tool_seat::{Priority, ToolSeatService, TOOL_SEAT_SERVICE};
+use rebon_command_seat::{COMMAND_SEAT_SERVICE, CommandHandler, CommandSeatService};
+use rebon_core::attachment_seat::{ATTACHMENT_SEAT_SERVICE, AttachmentSeatService, Order};
+use rebon_core::tool_seat::{Priority, TOOL_SEAT_SERVICE, ToolSeatService};
 use rebon_kernel::{Context, KernelError, Plugin, PluginDef, PluginHost, PluginKind, PluginMeta};
 use rebon_ui_seat::{DialogDef, UiSeatService};
 
@@ -72,41 +72,41 @@ pub mod ui;
 pub mod workflow_progress;
 
 pub use attachments::{TaskAttachmentPoller, TaskAttachmentProducer};
-pub use list_peers::{ListPeersTool, LIST_PEERS_TOOL_NAME};
+pub use list_peers::{LIST_PEERS_TOOL_NAME, ListPeersTool};
 pub use mailbox::{
-    drain_teammate_mailbox_for, MailboxAttachmentPoller, MailboxAttachmentProducer,
-    TeammateMailboxMessage, TeammateMailboxPoller,
+    MailboxAttachmentPoller, MailboxAttachmentProducer, TeammateMailboxMessage,
+    TeammateMailboxPoller, drain_teammate_mailbox_for,
 };
 pub use queue_dispatch::{
-    QueueBlockTool, QueueDispatchTool, QUEUE_BLOCK_TOOL_NAME, QUEUE_DISPATCH_TOOL_NAME,
+    QUEUE_BLOCK_TOOL_NAME, QUEUE_DISPATCH_TOOL_NAME, QueueBlockTool, QueueDispatchTool,
 };
-pub use queue_plan::{QueuePlanTool, QUEUE_PLAN_TOOL_NAME};
-pub use queue_verdict::{QueueVerdictTool, QUEUE_VERDICT_TOOL_NAME};
+pub use queue_plan::{QUEUE_PLAN_TOOL_NAME, QueuePlanTool};
+pub use queue_verdict::{QUEUE_VERDICT_TOOL_NAME, QueueVerdictTool};
 pub use roster::{
-    render_teammate_roster_context, RosterAttachmentPoller, RosterAttachmentProducer,
+    RosterAttachmentPoller, RosterAttachmentProducer, render_teammate_roster_context,
 };
 pub use router_tools::{
-    CancelTaskTool, ContinueWorkerTool, DispatchWorkerTool, GrantAuthorizationTool,
-    ListAuthorizationsTool, PlanTasksTool, RecallTool, RevokeAuthorizationTool, StopWorkerTool,
-    SubscribeThreadTool, TellPersonTool, CANCEL_TASK_TOOL_NAME, CONTINUE_WORKER_TOOL_NAME,
-    DISPATCH_WORKER_TOOL_NAME, GRANT_AUTHORIZATION_TOOL_NAME, LIST_AUTHORIZATIONS_TOOL_NAME,
-    PLAN_TASKS_TOOL_NAME, RECALL_TOOL_NAME, REVOKE_AUTHORIZATION_TOOL_NAME, ROUTER_TOOL_NAMES,
-    STOP_WORKER_TOOL_NAME, SUBSCRIBE_THREAD_TOOL_NAME, TELL_PERSON_TOOL_NAME,
+    CANCEL_TASK_TOOL_NAME, CONTINUE_WORKER_TOOL_NAME, CancelTaskTool, ContinueWorkerTool,
+    DISPATCH_WORKER_TOOL_NAME, DispatchWorkerTool, GRANT_AUTHORIZATION_TOOL_NAME,
+    GrantAuthorizationTool, LIST_AUTHORIZATIONS_TOOL_NAME, ListAuthorizationsTool,
+    PLAN_TASKS_TOOL_NAME, PlanTasksTool, RECALL_TOOL_NAME, REVOKE_AUTHORIZATION_TOOL_NAME,
+    RecallTool, RevokeAuthorizationTool, STOP_WORKER_TOOL_NAME, SUBSCRIBE_THREAD_TOOL_NAME,
+    StopWorkerTool, SubscribeThreadTool, TELL_PERSON_TOOL_NAME, TellPersonTool,
 };
 pub use runtime::take_pending_teammate_messages;
-pub use send_message::{SendMessageTool, SEND_MESSAGE_TOOL_NAME};
-pub use task_create::{TaskCreateTool, TASK_CREATE_TOOL_NAME};
-pub use task_get::{TaskGetTool, TASK_GET_TOOL_NAME};
-pub use task_list::{TaskListTool, TASK_LIST_TOOL_NAME};
+pub use send_message::{SEND_MESSAGE_TOOL_NAME, SendMessageTool};
+pub use task_create::{TASK_CREATE_TOOL_NAME, TaskCreateTool};
+pub use task_get::{TASK_GET_TOOL_NAME, TaskGetTool};
+pub use task_list::{TASK_LIST_TOOL_NAME, TaskListTool};
 pub use task_registry::{
-    provide_task_registry, require_task_registry, TaskRegistryResolver, TaskRegistrySeat,
-    TaskRegistryService, TASK_REGISTRY_SERVICE,
+    TASK_REGISTRY_SERVICE, TaskRegistryResolver, TaskRegistrySeat, TaskRegistryService,
+    provide_task_registry, require_task_registry,
 };
-pub use task_stop::{TaskStopTool, TASK_STOP_TOOL_NAME};
-pub use task_update::{TaskUpdateTool, TASK_UPDATE_TOOL_NAME};
-pub use team_create::{TeamCreateTool, TEAM_CREATE_TOOL_NAME};
-pub use team_delete::{TeamDeleteTool, TEAM_DELETE_TOOL_NAME};
-pub use todo_write::{TodoWriteTool, TODO_WRITE_TOOL_NAME};
+pub use task_stop::{TASK_STOP_TOOL_NAME, TaskStopTool};
+pub use task_update::{TASK_UPDATE_TOOL_NAME, TaskUpdateTool};
+pub use team_create::{TEAM_CREATE_TOOL_NAME, TeamCreateTool};
+pub use team_delete::{TEAM_DELETE_TOOL_NAME, TeamDeleteTool};
+pub use todo_write::{TODO_WRITE_TOOL_NAME, TodoWriteTool};
 
 /// Stable id: the config key `plugins.tasks.enabled`.
 pub const PLUGIN_ID: &str = "tasks";
@@ -474,12 +474,14 @@ mod tests {
             .context()
             .get::<UiSeatService>()
             .expect("the seat is on the root");
-        assert!(ui
-            .open(rebon_ui_seat::ids::dialog::TASKS, DialogArgs::payload(7u32))
-            .is_none());
-        assert!(ui
-            .open(rebon_ui_seat::ids::dialog::TASKS, DialogArgs::none())
-            .is_none());
+        assert!(
+            ui.open(rebon_ui_seat::ids::dialog::TASKS, DialogArgs::payload(7u32))
+                .is_none()
+        );
+        assert!(
+            ui.open(rebon_ui_seat::ids::dialog::TASKS, DialogArgs::none())
+                .is_none()
+        );
     }
 
     #[test]
@@ -574,10 +576,12 @@ mod tests {
             task_registry.snapshot(&task_id).unwrap().status,
             runtime::TaskStatus::Running
         );
-        assert!(seat(&kernel)
-            .resolve(TASK_LIST_TOOL_NAME, None)
-            .unwrap()
-            .is_none());
+        assert!(
+            seat(&kernel)
+                .resolve(TASK_LIST_TOOL_NAME, None)
+                .unwrap()
+                .is_none()
+        );
 
         plugin_registry
             .set_enabled(PLUGIN_ID, true)
@@ -586,10 +590,12 @@ mod tests {
             task_registry.snapshot(&task_id).unwrap().status,
             runtime::TaskStatus::Running
         );
-        assert!(seat(&kernel)
-            .resolve(TASK_LIST_TOOL_NAME, None)
-            .unwrap()
-            .is_some());
+        assert!(
+            seat(&kernel)
+                .resolve(TASK_LIST_TOOL_NAME, None)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]

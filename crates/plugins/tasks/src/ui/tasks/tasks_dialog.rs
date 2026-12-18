@@ -46,17 +46,6 @@ pub struct TasksDialogInput {
     pub show_spinner_tree: bool,
 }
 
-/// One section of the dialog. Sections render in a fixed order and
-/// empty ones are skipped; the consumer iterates over these to build
-/// the panel.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DialogSection {
-    /// Title displayed before the list of items (e.g. `"Agents"`).
-    pub title: Option<String>,
-    /// Items in the section.
-    pub items: Vec<DialogItem>,
-}
-
 /// One item in a section. Includes the synthetic `leader` entry that
 /// Inserted above teammate tasks.
 #[derive(Debug, Clone, PartialEq, Eq)]

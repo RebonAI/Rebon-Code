@@ -273,8 +273,10 @@ mod tests {
             Arc::new(rebon_session_state::ServerState::new()),
             "sess-1",
         );
-        assert!(RosterAttachmentProducer
-            .poller_for_session(&binding)
-            .is_none());
+        assert!(
+            RosterAttachmentProducer
+                .poller_for_session(&binding)
+                .is_none()
+        );
     }
 }

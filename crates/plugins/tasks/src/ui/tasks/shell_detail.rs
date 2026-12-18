@@ -14,15 +14,9 @@
 
 use crate::ui::tasks::common::TaskStatus;
 
-/// Tail-byte cap: how much of the output file the consumer reads.
-pub const SHELL_DETAIL_TAIL_BYTES: usize = 8192;
-
 /// Visible-line cap when extracting the tail. The extraction loop runs
 /// at most this many times, stopping early once `pos <= 0`.
 pub const VISIBLE_TAIL_LINES: usize = 10;
-
-/// Minimum interior height of the output box.
-pub const OUTPUT_BOX_HEIGHT: usize = 12;
 
 /// Pre-built input for [`build_shell_detail`].
 #[derive(Debug, Clone)]
@@ -233,25 +227,6 @@ pub fn format_tail_summary(line_count: usize, formatted_size: Option<&str>) -> S
     }
 }
 
-/// Reducer event for the shell-detail dialog. Same surface as the
-/// async-agent dialog reducer.
-pub type ShellDetailEvent = crate::ui::tasks::async_agent_detail::AsyncAgentDetailEvent;
-
-/// Reducer action for the shell-detail dialog.
-pub type ShellDetailAction = crate::ui::tasks::async_agent_detail::AsyncAgentDetailAction;
-
-/// Reducer for the shell-detail dialog.
-pub fn handle_shell_event(
-    event: ShellDetailEvent,
-    status: TaskStatus,
-    can_back: bool,
-    can_kill: bool,
-) -> ShellDetailAction {
-    crate::ui::tasks::async_agent_detail::handle_async_agent_event(
-        event, status, can_back, can_kill,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,20 +397,6 @@ mod tests {
         assert_eq!(
             format_tail_summary(7, Some("12 KB")),
             "Showing 7 lines of 12 KB"
-        );
-    }
-
-    #[test]
-    fn handle_event_passthrough() {
-        use crate::ui::tasks::async_agent_detail::{AsyncAgentDetailAction, AsyncAgentDetailEvent};
-        assert_eq!(
-            handle_shell_event(
-                AsyncAgentDetailEvent::Space,
-                TaskStatus::Running,
-                false,
-                false
-            ),
-            AsyncAgentDetailAction::Done
         );
     }
 }

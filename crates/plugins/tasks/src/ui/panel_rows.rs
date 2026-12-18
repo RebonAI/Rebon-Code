@@ -11,7 +11,7 @@
 //! a role looks like is the surface's to decide.
 
 use rebon_dialog::model::{PanelRow, RowTone, TextSpan};
-use rebon_width::{truncate_to_width, WidthStr};
+use rebon_width::{WidthStr, truncate_to_width};
 use std::collections::HashMap;
 
 use crate::runtime::{
@@ -137,11 +137,7 @@ pub fn list_row(
         ));
     }
     let built = PanelRow::spans(spans);
-    if selected {
-        built.highlighted()
-    } else {
-        built
-    }
+    if selected { built.highlighted() } else { built }
 }
 
 /// The `" Activity: "` row above a detail pane, when the registry has
@@ -873,10 +869,11 @@ mod tests {
             .collect();
         assert_eq!(done.len(), 2, "{:?}", row.spans);
         assert!(done.iter().all(|span| span.tone == RowTone::Success));
-        assert!(row
-            .spans
-            .iter()
-            .any(|span| span.text.contains("design") && span.tone == RowTone::Strong));
+        assert!(
+            row.spans
+                .iter()
+                .any(|span| span.text.contains("design") && span.tone == RowTone::Strong)
+        );
     }
 
     #[test]

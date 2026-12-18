@@ -21,7 +21,7 @@
 
 use std::collections::HashMap;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::runtime::{LocalWorkflowData, TaskData, TaskId, TaskRegistry, WorkflowProgressEntry};
 
@@ -609,12 +609,14 @@ mod tests {
                 .count(),
             WORKFLOW_PROGRESS_PREVIEW_MAX_AGENTS
         );
-        assert!(entries
-            .iter()
-            .filter(|event| event["entry"]["type"] == "agent")
-            .all(|event| {
-                event["entry"]["state"] == "completed"
-                    && event["entry"]["toolCallDetails"] == json!([])
-            }));
+        assert!(
+            entries
+                .iter()
+                .filter(|event| event["entry"]["type"] == "agent")
+                .all(|event| {
+                    event["entry"]["state"] == "completed"
+                        && event["entry"]["toolCallDetails"] == json!([])
+                })
+        );
     }
 }

@@ -1,13 +1,13 @@
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use rebon_tool::team_files::{
-    ensure_team_task_dir, format_agent_id, now_wall_ms, set_current_team_name, team_file_path,
-    unique_team_name, write_team_file, TeamFile, TeamMember, TEAM_LEAD_NAME,
+    TEAM_LEAD_NAME, TeamFile, TeamMember, ensure_team_task_dir, format_agent_id, now_wall_ms,
+    set_current_team_name, team_file_path, unique_team_name, write_team_file,
 };
 use rebon_tool::{Tool, ToolContext};
 use rebon_tools_core::{
-    validation_outcome_from, ToolError, ToolId, ToolInputSchema, ToolResult, ValidationOutcome,
+    ToolError, ToolId, ToolInputSchema, ToolResult, ValidationOutcome, validation_outcome_from,
 };
 
 pub const TEAM_CREATE_TOOL_NAME: &str = "TeamCreate";
@@ -210,7 +210,7 @@ fn parse_input(input: &Value) -> ToolResult<TeamCreateInput> {
                 tool: tool.clone(),
                 reason: "`description` must be a string when provided".into(),
                 error_code: Some(INVALID_INPUT_CODE),
-            })
+            });
         }
     };
 
@@ -222,7 +222,7 @@ fn parse_input(input: &Value) -> ToolResult<TeamCreateInput> {
                 tool,
                 reason: "`agent_type` must be a string when provided".into(),
                 error_code: Some(INVALID_INPUT_CODE),
-            })
+            });
         }
     };
 
