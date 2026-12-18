@@ -24,8 +24,8 @@
 //! can fall back to a generic renderer without guessing.
 
 use crate::expand_shell_output::ExpandShellOutputContextValue;
-use crate::output_line::{project_output_line, OutputLineDisplay, OutputLineInput};
-use crate::shell_time_display::{project_shell_time_display, ShellTimeDisplay};
+use crate::output_line::{OutputLineDisplay, OutputLineInput, project_output_line};
+use crate::shell_time_display::{ShellTimeDisplay, project_shell_time_display};
 
 use serde_json::Value;
 

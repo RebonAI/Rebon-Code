@@ -8,26 +8,19 @@
 //! characters. The result is pure data - the caller paints the string this
 //! returns.
 
-use crate::expand_shell_output::{expand_shell_output_enabled, ExpandShellOutputContextValue};
+use crate::expand_shell_output::{ExpandShellOutputContextValue, expand_shell_output_enabled};
 use serde_json::Value;
 
 /// Content longer than this many bytes is not reformatted as JSON.
-pub const MAX_JSON_FORMAT_LENGTH: usize = 10_000;
+const MAX_JSON_FORMAT_LENGTH: usize = 10_000;
 /// Number of wrapped lines shown before the rest is summarised.
-pub const MAX_LINES_TO_SHOW: usize = 3;
+const MAX_LINES_TO_SHOW: usize = 3;
 /// Columns kept free when wrapping, so lines do not overflow the row.
-pub const PADDING_TO_PREVENT_OVERFLOW: usize = 10;
-/// The `http(s)` URL rule, as a regex for callers that have an engine.
-///
-/// This crate does not: it is deliberately near-dependency-free, so
-/// [`linkify_urls_in_text`] scans for the same rule by hand. The two are the
-/// same fact written twice on purpose — `url_pattern_and_scanner_agree` pins
-/// them together, so a change to either side has to move both.
-pub const URL_IN_JSON_PATTERN: &str = r#"https?://[^\s"'<>\\]+"#;
+const PADDING_TO_PREVENT_OVERFLOW: usize = 10;
 /// OSC 8 prefix.
-pub const OSC8_START: &str = "\u{1b}]8;;";
+const OSC8_START: &str = "\u{1b}]8;;";
 /// OSC 8 terminator.
-pub const OSC8_END: &str = "\u{7}";
+const OSC8_END: &str = "\u{7}";
 const CTRL_O_EXPAND_HINT: &str = "(Ctrl+O to expand)";
 
 /// The semantic tone the row is drawn with.
@@ -305,13 +298,15 @@ fn render_truncated_content(
             .to_string();
     }
 
-    let mut parts = vec![wrapped_lines
-        .into_iter()
-        .take(MAX_LINES_TO_SHOW)
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim_end()
-        .to_string()];
+    let mut parts = vec![
+        wrapped_lines
+            .into_iter()
+            .take(MAX_LINES_TO_SHOW)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim_end()
+            .to_string(),
+    ];
     if remaining_lines > 0 {
         let mut hint = format!("\u{2026} +{remaining_lines} lines");
         if !suppress_expand_hint {
@@ -388,10 +383,6 @@ mod tests {
         // And a character the class does not name is kept inside the URL.
         let linked = linkify_urls_in_text("https://example.com/a(b)", true);
         assert!(linked.contains("https://example.com/a(b)"), "{linked:?}");
-
-        // The pattern still spells that rule, so a caller compiling it gets
-        // the same answer this crate gives.
-        assert_eq!(URL_IN_JSON_PATTERN, r#"https?://[^\s"'<>\\]+"#);
     }
 
     fn input(content: &str) -> OutputLineInput {

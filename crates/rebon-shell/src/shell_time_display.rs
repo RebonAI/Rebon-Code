@@ -23,24 +23,6 @@ pub struct DurationFormatOptions {
     pub most_significant_only: bool,
 }
 
-/// Format a byte count as `N bytes`, `NKB`, `NMB` or `NGB`, with one decimal
-/// place and no trailing `.0`.
-pub fn format_file_size(size_in_bytes: u64) -> String {
-    let kb = size_in_bytes as f64 / 1024.0;
-    if kb < 1.0 {
-        return format!("{size_in_bytes} bytes");
-    }
-    if kb < 1024.0 {
-        return format_unit(kb, "KB");
-    }
-    let mb = kb / 1024.0;
-    if mb < 1024.0 {
-        return format_unit(mb, "MB");
-    }
-    let gb = mb / 1024.0;
-    format_unit(gb, "GB")
-}
-
 /// Format a millisecond count as `s`, `m s`, `h m s` or `d h m`, carrying
 /// rounded-up seconds into minutes, minutes into hours and hours into days,
 /// then applying `options`.
@@ -118,7 +100,7 @@ pub fn format_duration(ms: u64, options: DurationFormatOptions) -> String {
 /// Build the shell time display text from an optional elapsed time in seconds
 /// and an optional timeout in milliseconds. Returns `None` when both are
 /// absent; the timeout is formatted with trailing zero components hidden.
-pub fn project_shell_time_display(
+pub(crate) fn project_shell_time_display(
     elapsed_time_seconds: Option<u64>,
     timeout_ms: Option<u64>,
 ) -> Option<ShellTimeDisplay> {
@@ -152,40 +134,9 @@ pub fn project_shell_time_display(
     Some(ShellTimeDisplay { text })
 }
 
-fn format_unit(value: f64, suffix: &str) -> String {
-    let mut text = format!("{value:.1}");
-    if text.ends_with(".0") {
-        text.truncate(text.len() - 2);
-    }
-    text.push_str(suffix);
-    text
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn format_file_size_bytes() {
-        assert_eq!(format_file_size(500), "500 bytes");
-    }
-
-    #[test]
-    fn format_file_size_kb_boundary() {
-        assert_eq!(format_file_size(1024), "1KB");
-        assert_eq!(format_file_size(1536), "1.5KB");
-    }
-
-    #[test]
-    fn format_file_size_mb_boundary() {
-        assert_eq!(format_file_size(1024 * 1024), "1MB");
-        assert_eq!(format_file_size(3 * 1024 * 1024 / 2), "1.5MB");
-    }
-
-    #[test]
-    fn format_file_size_gb_boundary() {
-        assert_eq!(format_file_size(1024 * 1024 * 1024), "1GB");
-    }
 
     #[test]
     fn format_duration_under_minute() {

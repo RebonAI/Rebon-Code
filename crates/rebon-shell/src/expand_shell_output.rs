@@ -21,7 +21,7 @@ impl ExpandShellOutputContextValue {
 }
 
 /// Read the flag out of a context value.
-pub fn expand_shell_output_enabled(value: ExpandShellOutputContextValue) -> bool {
+pub(crate) fn expand_shell_output_enabled(value: ExpandShellOutputContextValue) -> bool {
     value.enabled()
 }
 
