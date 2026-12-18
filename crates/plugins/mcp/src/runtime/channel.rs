@@ -4,8 +4,8 @@ use std::fmt;
 // The wire half — method, capability key, meta-key rule, params shape — is
 // shared with `rebon mcp serve`, which writes what this host reads.
 pub use rebon_proto::mcp_channel::{
-    is_safe_meta_key, ChannelMessage, CHANNEL_CAPABILITY, CHANNEL_NOTIFICATION_METHOD,
-    CHANNEL_PERMISSION_CAPABILITY, CHANNEL_PERMISSION_METHOD, CHANNEL_PERMISSION_REQUEST_METHOD,
+    CHANNEL_CAPABILITY, CHANNEL_NOTIFICATION_METHOD, CHANNEL_PERMISSION_CAPABILITY,
+    CHANNEL_PERMISSION_METHOD, CHANNEL_PERMISSION_REQUEST_METHOD, ChannelMessage, is_safe_meta_key,
 };
 
 pub const CHANNEL_TAG: &str = "channel";
@@ -298,7 +298,13 @@ pub fn gate_channel_server(
         } => {
             let actual = plugin_source.and_then(parse_plugin_marketplace);
             if actual.as_deref() != Some(marketplace.as_str()) {
-                return skip(ChannelSkipKind::Marketplace, format!("you asked for plugin:{name}@{marketplace} but the installed {name} plugin is from {}", actual.unwrap_or_else(|| "an unknown source".to_string())));
+                return skip(
+                    ChannelSkipKind::Marketplace,
+                    format!(
+                        "you asked for plugin:{name}@{marketplace} but the installed {name} plugin is from {}",
+                        actual.unwrap_or_else(|| "an unknown source".to_string())
+                    ),
+                );
             }
             if !dev {
                 let (entries, source) = effective_channel_allowlist(
@@ -311,8 +317,12 @@ pub fn gate_channel_server(
                     .any(|e| e.plugin == *name && e.marketplace == *marketplace)
                 {
                     let reason = match source {
-                        EffectiveAllowlistSource::Org => format!("plugin {name}@{marketplace} is not on your org's approved channels list (set allowedChannelPlugins in managed settings)"),
-                        EffectiveAllowlistSource::Ledger => format!("plugin {name}@{marketplace} is not on the approved channels allowlist (use --dangerously-load-development-channels for local dev)"),
+                        EffectiveAllowlistSource::Org => format!(
+                            "plugin {name}@{marketplace} is not on your org's approved channels list (set allowedChannelPlugins in managed settings)"
+                        ),
+                        EffectiveAllowlistSource::Ledger => format!(
+                            "plugin {name}@{marketplace} is not on the approved channels allowlist (use --dangerously-load-development-channels for local dev)"
+                        ),
                     };
                     return skip(ChannelSkipKind::Allowlist, reason);
                 }
@@ -320,7 +330,12 @@ pub fn gate_channel_server(
         }
         ChannelEntry::Server { name, dev } => {
             if !dev {
-                return skip(ChannelSkipKind::Allowlist, format!("server {name} is not on the approved channels allowlist (use --dangerously-load-development-channels for local dev)"));
+                return skip(
+                    ChannelSkipKind::Allowlist,
+                    format!(
+                        "server {name} is not on the approved channels allowlist (use --dangerously-load-development-channels for local dev)"
+                    ),
+                );
             }
         }
     }
@@ -538,7 +553,10 @@ mod tests {
         meta.insert("user".into(), "A&B\"<>'".into());
         meta.insert("bad-key".into(), "drop".into());
         let wrapped = wrap_channel_message("plugin:slack:bot", "<raw>&content", Some(&meta));
-        assert_eq!(wrapped, "<channel source=\"plugin:slack:bot\" user=\"A&amp;B&quot;&lt;&gt;&apos;\">\n<raw>&content\n</channel>");
+        assert_eq!(
+            wrapped,
+            "<channel source=\"plugin:slack:bot\" user=\"A&amp;B&quot;&lt;&gt;&apos;\">\n<raw>&content\n</channel>"
+        );
     }
 
     #[test]
