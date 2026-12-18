@@ -53,7 +53,7 @@ pub fn needs_mode_sync(initial_mode: Option<VimMode>, current_mode: VimMode) -> 
 mod tests {
     use std::collections::HashSet;
 
-    use super::{needs_mode_sync, VimMode};
+    use super::{VimMode, needs_mode_sync};
 
     // ------- needs_mode_sync predicate -----------------------------------
 

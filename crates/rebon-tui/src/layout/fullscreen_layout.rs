@@ -28,8 +28,8 @@
 //! fully-resolved [`LayoutZones`] output. The consumer decides what
 //! to render for each zone.
 
-use super::unseen_divider::{pill_visible_gate, PillSuppression};
 use super::MODAL_TRANSCRIPT_PEEK;
+use super::unseen_divider::{PillSuppression, pill_visible_gate};
 
 /// Sticky prompt state. Three shapes matter:
 ///

@@ -8,7 +8,7 @@
 
 use rebon_types::PromptPasteContent;
 
-use crate::promptinput::input_modes::{get_mode_from_input, get_value_from_input, HistoryMode};
+use crate::promptinput::input_modes::{HistoryMode, get_mode_from_input, get_value_from_input};
 use crate::promptinput::input_paste::pasted_text_ref_num_lines;
 use crate::promptinput::prompt_surface::parse_references;
 use crate::promptinput::utils::clamp_cursor_offset;
@@ -1036,13 +1036,15 @@ mod tests {
         let prompt = format!("{existing_ref} hi");
         let contents = vec![chip];
 
-        assert!(try_merge_into_prev_text_paste(TryMergePasteInput {
-            raw_text: "more",
-            current_input: &prompt,
-            cursor_offset: prompt.len(),
-            pasted_contents: &contents,
-        })
-        .is_none());
+        assert!(
+            try_merge_into_prev_text_paste(TryMergePasteInput {
+                raw_text: "more",
+                current_input: &prompt,
+                cursor_offset: prompt.len(),
+                pasted_contents: &contents,
+            })
+            .is_none()
+        );
     }
 
     #[test]
@@ -1052,13 +1054,15 @@ mod tests {
         let prompt = existing_ref;
         let contents = vec![chip];
 
-        assert!(try_merge_into_prev_text_paste(TryMergePasteInput {
-            raw_text: "more",
-            current_input: &prompt,
-            cursor_offset: 0,
-            pasted_contents: &contents,
-        })
-        .is_none());
+        assert!(
+            try_merge_into_prev_text_paste(TryMergePasteInput {
+                raw_text: "more",
+                current_input: &prompt,
+                cursor_offset: 0,
+                pasted_contents: &contents,
+            })
+            .is_none()
+        );
     }
 
     #[test]
@@ -1066,13 +1070,15 @@ mod tests {
         let prompt = "plain text";
         let contents: Vec<PromptPasteContent> = vec![];
 
-        assert!(try_merge_into_prev_text_paste(TryMergePasteInput {
-            raw_text: "more",
-            current_input: prompt,
-            cursor_offset: prompt.len(),
-            pasted_contents: &contents,
-        })
-        .is_none());
+        assert!(
+            try_merge_into_prev_text_paste(TryMergePasteInput {
+                raw_text: "more",
+                current_input: prompt,
+                cursor_offset: prompt.len(),
+                pasted_contents: &contents,
+            })
+            .is_none()
+        );
     }
 
     #[test]
@@ -1088,13 +1094,15 @@ mod tests {
         let prompt = "[Image #4]";
         let contents = vec![image];
 
-        assert!(try_merge_into_prev_text_paste(TryMergePasteInput {
-            raw_text: "more",
-            current_input: prompt,
-            cursor_offset: prompt.len(),
-            pasted_contents: &contents,
-        })
-        .is_none());
+        assert!(
+            try_merge_into_prev_text_paste(TryMergePasteInput {
+                raw_text: "more",
+                current_input: prompt,
+                cursor_offset: prompt.len(),
+                pasted_contents: &contents,
+            })
+            .is_none()
+        );
     }
 
     #[test]
@@ -1225,13 +1233,15 @@ mod tests {
         let contents = vec![chip];
         // Cursor BEFORE the "好" — user moved back to edit.
         let cursor = existing_ref.len();
-        assert!(try_merge_into_prev_text_paste(TryMergePasteInput {
-            raw_text: "more",
-            current_input: &prompt,
-            cursor_offset: cursor,
-            pasted_contents: &contents,
-        })
-        .is_none());
+        assert!(
+            try_merge_into_prev_text_paste(TryMergePasteInput {
+                raw_text: "more",
+                current_input: &prompt,
+                cursor_offset: cursor,
+                pasted_contents: &contents,
+            })
+            .is_none()
+        );
     }
 
     #[test]
@@ -1301,13 +1311,15 @@ mod tests {
         let prompt = format!("{existing_ref}hi");
         let contents = vec![chip];
 
-        assert!(try_merge_into_prev_text_paste(TryMergePasteInput {
-            raw_text: "more",
-            current_input: &prompt,
-            cursor_offset: prompt.len(),
-            pasted_contents: &contents,
-        })
-        .is_none());
+        assert!(
+            try_merge_into_prev_text_paste(TryMergePasteInput {
+                raw_text: "more",
+                current_input: &prompt,
+                cursor_offset: prompt.len(),
+                pasted_contents: &contents,
+            })
+            .is_none()
+        );
     }
 
     #[test]
@@ -1338,13 +1350,15 @@ mod tests {
         let prompt = format!("{existing_ref}{long_tail}");
         let contents = vec![chip];
 
-        assert!(try_merge_into_prev_text_paste(TryMergePasteInput {
-            raw_text: "more",
-            current_input: &prompt,
-            cursor_offset: prompt.len(),
-            pasted_contents: &contents,
-        })
-        .is_none());
+        assert!(
+            try_merge_into_prev_text_paste(TryMergePasteInput {
+                raw_text: "more",
+                current_input: &prompt,
+                cursor_offset: prompt.len(),
+                pasted_contents: &contents,
+            })
+            .is_none()
+        );
     }
 
     #[test]
@@ -1355,13 +1369,15 @@ mod tests {
         let prompt = format!("{existing_ref}—\n");
         let contents = vec![chip];
 
-        assert!(try_merge_into_prev_text_paste(TryMergePasteInput {
-            raw_text: "more",
-            current_input: &prompt,
-            cursor_offset: prompt.len(),
-            pasted_contents: &contents,
-        })
-        .is_none());
+        assert!(
+            try_merge_into_prev_text_paste(TryMergePasteInput {
+                raw_text: "more",
+                current_input: &prompt,
+                cursor_offset: prompt.len(),
+                pasted_contents: &contents,
+            })
+            .is_none()
+        );
     }
 
     #[test]
@@ -2101,15 +2117,17 @@ mod tests {
     fn repair_overadopted_chip_noops_when_fully_confirmed() {
         let adopted = "a\nb\nc\nd";
         let chips = vec![text_chip(1, adopted)];
-        assert!(repair_overadopted_text_chip(OveradoptedChipRepairInput {
-            current_input: "[Pasted text #1 +3 lines]",
-            cursor_offset: 0,
-            pasted_contents: &chips,
-            chip_id: 1,
-            adopted_norm: adopted,
-            confirmed_len: adopted.len(),
-        })
-        .is_none());
+        assert!(
+            repair_overadopted_text_chip(OveradoptedChipRepairInput {
+                current_input: "[Pasted text #1 +3 lines]",
+                cursor_offset: 0,
+                pasted_contents: &chips,
+                chip_id: 1,
+                adopted_norm: adopted,
+                confirmed_len: adopted.len(),
+            })
+            .is_none()
+        );
     }
 
     #[test]

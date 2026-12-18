@@ -5,15 +5,15 @@
 //! view booleans and strings.
 
 use crate::promptinput::prompt_surface::{
+    PromptHighlightInput, PromptSurfaceHighlight, TextRange, ThemeHighlightRange,
     build_prompt_highlights, extract_all_ref_positions, is_cursor_at_image_chip,
-    snap_cursor_out_of_image_chip, PromptHighlightInput, PromptSurfaceHighlight, TextRange,
-    ThemeHighlightRange,
+    snap_cursor_out_of_image_chip,
 };
 use crate::promptinput::submit_flow::{
-    should_reset_prompt_suggestion_for_timing, should_show_prompt_suggestion, PromptSuggestionState,
+    PromptSuggestionState, should_reset_prompt_suggestion_for_timing, should_show_prompt_suggestion,
 };
 use crate::promptinput::text_input_view::{
-    build_text_input_view_state, TextInputViewInput, TextInputViewState,
+    TextInputViewInput, TextInputViewState, build_text_input_view_state,
 };
 
 /// Inputs for the prompt-surface and text-input derived state.
@@ -292,14 +292,18 @@ mod tests {
         input.ultrathink_enabled = true;
         let state = derive_prompt_input_runtime_state(&input, rainbow);
         assert_eq!(state.displayed_value, "/plan");
-        assert!(state
-            .highlights
-            .iter()
-            .any(|highlight| highlight.priority == 20));
-        assert!(state
-            .highlights
-            .iter()
-            .any(|highlight| highlight.shimmer_color.is_some()));
+        assert!(
+            state
+                .highlights
+                .iter()
+                .any(|highlight| highlight.priority == 20)
+        );
+        assert!(
+            state
+                .highlights
+                .iter()
+                .any(|highlight| highlight.shimmer_color.is_some())
+        );
     }
 
     #[test]
@@ -328,9 +332,11 @@ mod tests {
         input.input = String::from("[Pasted text #1]");
         input.cursor_offset = 0; // at chip start
         let state = derive_prompt_input_runtime_state(&input, rainbow);
-        assert!(state
-            .highlights
-            .iter()
-            .any(|h| h.inverse && h.start == 0 && h.end == 16));
+        assert!(
+            state
+                .highlights
+                .iter()
+                .any(|h| h.inverse && h.start == 0 && h.end == 16)
+        );
     }
 }

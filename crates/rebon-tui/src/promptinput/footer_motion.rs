@@ -16,7 +16,7 @@
 //! pressing → at the last pill).
 
 use crate::promptinput::footer_navigation::{
-    navigate_footer, select_footer_item, FooterItem, FooterSelectionUpdate,
+    FooterItem, FooterSelectionUpdate, navigate_footer, select_footer_item,
 };
 
 /// Inputs for footer motion handling.

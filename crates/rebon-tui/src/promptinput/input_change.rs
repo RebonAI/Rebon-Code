@@ -5,7 +5,7 @@
 //! This module only computes which of those effects should happen and what the
 //! next input/mode payload should be.
 
-use crate::promptinput::input_modes::{get_mode_from_input, get_value_from_input, HistoryMode};
+use crate::promptinput::input_modes::{HistoryMode, get_mode_from_input, get_value_from_input};
 
 /// Inputs to the input-change decision tree.
 #[derive(Debug, Clone, PartialEq, Eq)]

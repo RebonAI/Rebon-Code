@@ -154,11 +154,7 @@ pub fn enter_footer_from_history(
 
 /// Lowest coordinator index: `-1` when the background-task pill is shown, else `0`.
 pub fn min_coordinator_index(has_background_task_pill: bool) -> i32 {
-    if has_background_task_pill {
-        -1
-    } else {
-        0
-    }
+    if has_background_task_pill { -1 } else { 0 }
 }
 
 /// Clamp the coordinator task index into range; `None` when it already is.

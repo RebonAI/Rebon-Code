@@ -51,11 +51,7 @@ pub const ARROW_DOWN: &str = "\u{2193}";
 /// Singular `"message"` for a count of exactly 1, plural
 /// `"messages"` for any other count, including 0.
 pub fn plural_message(count: u64) -> &'static str {
-    if count == 1 {
-        "message"
-    } else {
-        "messages"
-    }
+    if count == 1 { "message" } else { "messages" }
 }
 
 /// Label projection. `0 → "Jump to bottom"`, otherwise `"N new <word>"`.

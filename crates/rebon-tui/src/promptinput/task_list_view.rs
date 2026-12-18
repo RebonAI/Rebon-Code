@@ -752,7 +752,7 @@ mod tests {
     #[test]
     fn adjusted_subject_width_subtracts_owner_width() {
         assert_eq!(adjusted_subject_width(80, 9), 56); // max(15, 80-15-9)
-                                                       // Very narrow terminal: floor at 15
+        // Very narrow terminal: floor at 15
         assert_eq!(adjusted_subject_width(20, 9), 15);
     }
 

@@ -152,9 +152,11 @@ mod tests {
         let result = maybe_truncate_message_for_input(&text, 7, pasted_text_ref_num_lines);
         assert!(result.truncated_text.starts_with(&"a".repeat(500)));
         assert!(result.truncated_text.ends_with(&"c".repeat(500)));
-        assert!(result
-            .truncated_text
-            .contains("[...Truncated text #7 +0 lines...]"));
+        assert!(
+            result
+                .truncated_text
+                .contains("[...Truncated text #7 +0 lines...]")
+        );
         assert_eq!(result.placeholder_content.len(), 10050);
     }
 
