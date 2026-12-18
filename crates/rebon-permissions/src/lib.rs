@@ -66,7 +66,6 @@
 pub mod auto_mode_denials;
 pub mod chrome;
 pub mod denial_sink;
-pub mod file_dialog;
 pub mod filesystem;
 pub mod mode_choice;
 pub mod mode_policy;
@@ -80,48 +79,42 @@ pub mod verdict_cache;
 pub mod web_fetch;
 
 pub use auto_mode_denials::{
-    resolve_denials_for_permissions_close, AutoModeDenial, AutoModeDenialInput,
-    AutoModeDenialStatus, AutoModeDenialStore, DenialReplayRequest, DenialsCloseOutcome,
-    PermissionsCloseSelection, AUTO_MODE_DENIAL_DEFAULT_CAPACITY,
+    AUTO_MODE_DENIAL_DEFAULT_CAPACITY, AutoModeDenial, AutoModeDenialInput, AutoModeDenialStatus,
+    AutoModeDenialStore, DenialReplayRequest, DenialsCloseOutcome, PermissionsCloseSelection,
+    resolve_denials_for_permissions_close,
 };
 pub use chrome::{
-    permission_dialog_view, permission_request_title_view, worker_badge_view,
-    worker_pending_permission_view, PermissionDialogView, PermissionRequestTitleView,
-    PermissionSubtitle, PermissionSubtitleView, WorkerBadge, WorkerBadgeView,
-    WorkerPendingPermissionView,
+    PermissionDialogView, PermissionRequestTitleView, PermissionSubtitle, PermissionSubtitleView,
+    WorkerBadge, WorkerBadgeView, WorkerPendingPermissionView, permission_dialog_view,
+    permission_request_title_view, worker_badge_view, worker_pending_permission_view,
 };
 pub use denial_sink::{
     AutoModeDenialSink, AutoModeHooks, NullDenialSink, PermissionModeProvider, SharedDenialSink,
 };
-pub use file_dialog::{
-    cycle_mode_target, file_permission_options, handle_file_permission_option, FeedbackModeEvent,
-    FilePermissionDialogState, FilePermissionHandleResult, FilePermissionOption, PermissionAction,
-    SessionScope,
-};
 pub use filesystem::{
-    all_working_directories, create_read_rule_suggestion, directory_for_path, generate_suggestions,
-    is_in_global_rebon_folder, is_in_rebon_folder, path_in_allowed_working_path,
-    path_in_working_path, to_posix_path, FILE_EDIT_TOOL_NAME, FILE_READ_TOOL_NAME,
-    GLOBAL_REBON_FOLDER_PERMISSION_PATTERN, REBON_FOLDER_PERMISSION_PATTERN,
+    FILE_EDIT_TOOL_NAME, FILE_READ_TOOL_NAME, GLOBAL_REBON_FOLDER_PERMISSION_PATTERN,
+    REBON_FOLDER_PERMISSION_PATTERN, all_working_directories, create_read_rule_suggestion,
+    directory_for_path, generate_suggestions, is_in_global_rebon_folder, is_in_rebon_folder,
+    path_in_allowed_working_path, path_in_working_path, to_posix_path,
 };
 pub use mode_choice::{
+    EXTERNAL_PERMISSION_MODES, ExternalPermissionMode, PERMISSION_MODES,
     default_mode_picker_options, is_default_mode, is_external_permission_mode,
     permission_mode_short_title, permission_mode_symbol, permission_mode_title,
-    to_external_permission_mode, ExternalPermissionMode, EXTERNAL_PERMISSION_MODES,
-    PERMISSION_MODES,
+    to_external_permission_mode,
 };
-pub use mode_policy::{permission_mode_capability_behavior, PermissionCapability};
+pub use mode_policy::{PermissionCapability, permission_mode_capability_behavior};
 pub use rule_value::{
     escape_rule_content, permission_rule_value_from_string, permission_rule_value_to_string,
     unescape_rule_content,
 };
 pub use shell_runtime::{
+    BashEditablePrefixState, BashPrefixContext, PowerShellEditablePrefixState,
     bash_editable_prefix_changed, bash_editable_prefix_state, command_without_cwd_prefix,
     get_first_word_prefix, get_simple_command_prefix, powershell_editable_prefix_changed,
     powershell_editable_prefix_state, refine_bash_editable_prefix,
     refine_powershell_editable_prefix, strip_cwd_prefix, strip_powershell_cwd_prefix,
-    toggle_permission_debug, BashEditablePrefixState, BashPrefixContext,
-    PowerShellEditablePrefixState,
+    toggle_permission_debug,
 };
 pub use types::{
     FileOperationType, OptionRender, PermissionBehavior, PermissionDecisionReason, PermissionMode,

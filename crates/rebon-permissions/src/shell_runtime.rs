@@ -10,7 +10,7 @@ use crate::rule_value::permission_rule_value_from_string;
 use crate::types::{
     PermissionDecisionReason, PermissionResult, PermissionRuleValue, PermissionUpdate,
 };
-pub use rebon_shell_policy::lexer::{parse_bash_shape, BashShape};
+pub use rebon_shell_policy::lexer::{BashShape, parse_bash_shape};
 
 use rebon_shell_policy::lexer::{self, simple_command_segments};
 use std::collections::BTreeSet;

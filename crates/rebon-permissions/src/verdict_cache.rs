@@ -202,9 +202,11 @@ mod tests {
         // A different invocation is independent.
         assert!(cache.denied_reason("Bash", "{\"command\":\"y\"}").is_none());
         // Same input under a different tool is a different fingerprint.
-        assert!(cache
-            .denied_reason("PowerShell", "{\"command\":\"x\"}")
-            .is_none());
+        assert!(
+            cache
+                .denied_reason("PowerShell", "{\"command\":\"x\"}")
+                .is_none()
+        );
     }
 
     #[test]
@@ -239,9 +241,11 @@ mod tests {
             cache.denied_reason("Bash", "{\"i\":0}").is_none(),
             "oldest entry must be evicted"
         );
-        assert!(cache
-            .denied_reason("Bash", &format!("{{\"i\":{DENIED_CAPACITY}}}"))
-            .is_some());
+        assert!(
+            cache
+                .denied_reason("Bash", &format!("{{\"i\":{DENIED_CAPACITY}}}"))
+                .is_some()
+        );
     }
 
     #[test]

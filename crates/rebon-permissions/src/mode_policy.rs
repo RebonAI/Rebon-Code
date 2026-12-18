@@ -114,11 +114,13 @@ mod tests {
                 PermissionBehavior::Deny,
             ]
         );
-        assert!(capabilities
-            .into_iter()
-            .all(|capability| permission_mode_capability_behavior(
-                PermissionMode::BypassPermissions,
-                capability,
-            ) == PermissionBehavior::Allow));
+        assert!(
+            capabilities
+                .into_iter()
+                .all(|capability| permission_mode_capability_behavior(
+                    PermissionMode::BypassPermissions,
+                    capability,
+                ) == PermissionBehavior::Allow)
+        );
     }
 }
