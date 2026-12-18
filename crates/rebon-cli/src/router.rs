@@ -64,11 +64,6 @@ pub(crate) fn workspace(store: &BackgroundStore, resident: Resident) -> PathBuf 
     store.root().join(resident.workspace)
 }
 
-/// Where the router's session lives.
-pub(crate) fn router_workspace(store: &BackgroundStore) -> PathBuf {
-    workspace(store, ROUTER)
-}
-
 /// The resident's job, if one is recorded and has not been stopped or
 /// removed.
 pub(crate) fn current(store: &BackgroundStore, resident: Resident) -> Option<BackgroundJobState> {
@@ -305,7 +300,7 @@ mod tests {
         let store = BackgroundStore::new(dir.path());
         let options = launch_options(
             ROUTER,
-            &router_workspace(&store),
+            &workspace(&store, ROUTER),
             Some("ollama".into()),
             Some("light-model".into()),
         );
@@ -339,10 +334,10 @@ mod tests {
         let job = store
             .create_job(
                 ROUTER.command.into(),
-                router_workspace(&store),
+                workspace(&store, ROUTER),
                 launch_options(
                     ROUTER,
-                    &router_workspace(&store),
+                    &workspace(&store, ROUTER),
                     Some("ollama".into()),
                     Some("light-model".into()),
                 )
