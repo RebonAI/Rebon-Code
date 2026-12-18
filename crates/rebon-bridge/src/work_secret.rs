@@ -17,7 +17,7 @@
 //! the ingress origin and the session token) is the server's business and
 //! stays there — this module owns only the shape and its codec.
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 
 /// Decoded form of [`crate::config::WorkResponse::secret`].

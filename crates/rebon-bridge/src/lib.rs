@@ -110,7 +110,6 @@ pub mod session_id_compat;
 pub mod session_stream;
 #[cfg(feature = "ws")]
 pub mod stream_client;
-pub mod uuid_set;
 pub mod work_secret;
 
 pub use active_handle::{ActiveHandleChange, ActiveHandleSlot, BridgeHandle};
@@ -119,17 +118,17 @@ pub use api_client::{
     RecordedCall, RecordedMethod,
 };
 pub use config::{
-    valid_rebon_session_id, BridgeConfig, EnqueueWorkRequest, EnqueuedWork, HeartbeatOutcome,
-    PermissionResponseBody, PermissionResponseEvent, RegisteredEnvironment, SessionWork, SpawnMode,
-    WellKnownWorkerType, WorkData, WorkDataType, WorkItem, WorkResponse,
+    BridgeConfig, EnqueueWorkRequest, EnqueuedWork, HeartbeatOutcome, PermissionResponseBody,
+    PermissionResponseEvent, RegisteredEnvironment, SessionWork, SpawnMode, WellKnownWorkerType,
+    WorkData, WorkDataType, WorkItem, WorkResponse, valid_rebon_session_id,
 };
 pub use constants::{
     DEFAULT_SESSION_TIMEOUT_MS, OUTBOUND_ONLY_ERROR, REMOTE_CONTROL_DISCONNECTED_MSG,
 };
 pub use control_request::{
-    plan_server_control_response, unsupported_control_error, ControlApplied, ControlEffect,
-    ControlVerdict, InitializeResponseBody, ServerControlRequestPlanInput,
-    ServerControlRequestSubtype, ServerControlResponsePlan,
+    ControlApplied, ControlEffect, ControlVerdict, InitializeResponseBody,
+    ServerControlRequestPlanInput, ServerControlRequestSubtype, ServerControlResponsePlan,
+    plan_server_control_response, unsupported_control_error,
 };
 pub use devices::{IssueDeviceRequest, IssuedDevice};
 pub use history::{
@@ -139,28 +138,27 @@ pub use history::{
 #[cfg(feature = "http")]
 pub use http_client::{DeviceCredentials, HttpBridgeApiClient, HttpClientConfig};
 pub use permission_callbacks::{
-    parse_behavior, BridgePermissionBehavior, BridgePermissionResponse, DeliveryOutcome,
-    OpaqueJson, PermissionResponseHandler, PermissionResponseRegistry, RegistrationGuard,
+    BridgePermissionBehavior, BridgePermissionResponse, DeliveryOutcome, OpaqueJson,
+    PermissionResponseHandler, PermissionResponseRegistry, RegistrationGuard, parse_behavior,
 };
-pub use projects::{EnvironmentList, EnvironmentSummary, ProjectInfo, ProjectList, MAX_PROJECTS};
+pub use projects::{EnvironmentList, EnvironmentSummary, MAX_PROJECTS, ProjectInfo, ProjectList};
 pub use remote_permission::{
-    map_remote_decision, parse_remote_decision, RebonPermissionOption, RemoteDecisionParseError,
-    RemotePermissionAnswer, RemotePermissionPolicy, RemotePermissionRefusal,
+    RebonPermissionOption, RemoteDecisionParseError, RemotePermissionAnswer,
+    RemotePermissionPolicy, RemotePermissionRefusal, map_remote_decision, parse_remote_decision,
 };
-pub use runtime::{start_bridge_runtime, ReplBridgeHandle, RuntimeOptions, RuntimeStatus};
+pub use runtime::{ReplBridgeHandle, RuntimeOptions, RuntimeStatus, start_bridge_runtime};
 pub use session_id_compat::{
-    clear_cse_shim_gate, set_cse_shim_gate, to_compat_session_id, to_infra_session_id, CseShimGate,
+    CseShimGate, clear_cse_shim_gate, set_cse_shim_gate, to_compat_session_id, to_infra_session_id,
 };
 pub use session_stream::{
-    stamp_event_id, ControlResponseBody, DeliveredFrame, FrameOrigin, SessionFrame,
-    SessionRunState, UnknownFrame,
+    ControlResponseBody, DeliveredFrame, FrameOrigin, SessionFrame, SessionRunState, UnknownFrame,
+    stamp_event_id,
 };
 #[cfg(feature = "ws")]
 pub use stream_client::{
     CloseReason, SessionFrameSink, SessionStream, SessionStreamError, SessionStreamOptions,
     SessionStreamRx, SessionStreamTx,
 };
-pub use uuid_set::BoundedUuidSet;
 pub use work_secret::WorkSecret;
 
 #[cfg(test)]

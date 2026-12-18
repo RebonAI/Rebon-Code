@@ -1451,10 +1451,12 @@ mod tests {
             .unwrap(),
             SessionFrame::message(json!(1))
         );
-        assert!(serde_json::from_str::<SessionFrame>(
-            r#"{"type":"session_message","message_id":7,"message":1}"#
-        )
-        .is_err());
+        assert!(
+            serde_json::from_str::<SessionFrame>(
+                r#"{"type":"session_message","message_id":7,"message":1}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1676,10 +1678,12 @@ mod tests {
             }
         );
         // An empty list is well-formed; the runner is the one to refuse it.
-        assert!(serde_json::from_str::<SessionFrame>(
-            r#"{"type":"question_response","request_id":"perm-1","answers":[]}"#
-        )
-        .is_ok());
+        assert!(
+            serde_json::from_str::<SessionFrame>(
+                r#"{"type":"question_response","request_id":"perm-1","answers":[]}"#
+            )
+            .is_ok()
+        );
     }
 
     #[test]

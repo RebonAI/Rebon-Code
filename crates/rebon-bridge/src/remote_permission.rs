@@ -54,7 +54,7 @@ use std::fmt;
 use serde_json::Value;
 
 use crate::permission_callbacks::{
-    parse_behavior, BridgePermissionBehavior, BridgePermissionResponse, OpaqueJson,
+    BridgePermissionBehavior, BridgePermissionResponse, OpaqueJson, parse_behavior,
 };
 
 /// Rebon's permission option ids, mirrored.

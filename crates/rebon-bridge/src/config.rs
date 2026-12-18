@@ -519,9 +519,11 @@ mod tests {
         assert!(cfg.projects.is_empty());
         assert_eq!(
             cfg.effective_projects(),
-            vec![ProjectInfo::new("/home/user/repo", "repo")
-                .with_remote("git@github.com:user/repo.git")
-                .with_branch("main")]
+            vec![
+                ProjectInfo::new("/home/user/repo", "repo")
+                    .with_remote("git@github.com:user/repo.git")
+                    .with_branch("main")
+            ]
         );
         // And an empty list is not written back out.
         let json = serde_json::to_string(&cfg).unwrap();
@@ -721,10 +723,12 @@ mod tests {
                 .unwrap();
         assert_eq!(old, EnqueueWorkRequest::session("hi").for_session("sess_1"));
         // A misspelt key is refused rather than ignored.
-        assert!(serde_json::from_str::<EnqueueWorkRequest>(
-            r#"{"type":"session","prompt":"hi","projcet":"/x"}"#
-        )
-        .is_err());
+        assert!(
+            serde_json::from_str::<EnqueueWorkRequest>(
+                r#"{"type":"session","prompt":"hi","projcet":"/x"}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]

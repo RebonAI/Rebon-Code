@@ -48,14 +48,14 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::{header::AUTHORIZATION, HeaderValue};
+use tokio_tungstenite::tungstenite::http::{HeaderValue, header::AUTHORIZATION};
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::api_client::BridgeApiError;
-use crate::session_stream::{close_code, DeliveredFrame, SessionFrame};
+use crate::session_stream::{DeliveredFrame, SessionFrame, close_code};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -677,12 +677,16 @@ mod tests {
         SessionStreamOptions::new("wss://rc.example.com/v1/sessions/s/stream", "t")
             .validate()
             .expect("valid");
-        assert!(SessionStreamOptions::new("https://rc.example.com", "t")
-            .validate()
-            .is_err());
-        assert!(SessionStreamOptions::new("ws://127.0.0.1:1", "")
-            .validate()
-            .is_err());
+        assert!(
+            SessionStreamOptions::new("https://rc.example.com", "t")
+                .validate()
+                .is_err()
+        );
+        assert!(
+            SessionStreamOptions::new("ws://127.0.0.1:1", "")
+                .validate()
+                .is_err()
+        );
         let mut zero = SessionStreamOptions::new("ws://127.0.0.1:1", "t");
         zero.max_frame_bytes = 0;
         assert!(zero.validate().is_err());

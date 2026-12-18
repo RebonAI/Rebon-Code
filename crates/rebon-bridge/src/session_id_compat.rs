@@ -88,9 +88,9 @@ pub fn to_infra_session_id(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     // The shim gate is a process-global, so tests that touch it must run
     // serialized. We use a test-local mutex to enforce that rather than

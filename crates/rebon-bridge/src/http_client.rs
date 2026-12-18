@@ -72,8 +72,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use reqwest::{Client, Method, Response, StatusCode};
-use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::json;
 
 use crate::api_client::{BridgeApiClient, BridgeApiError, BridgeApiResult, PollOptions};
