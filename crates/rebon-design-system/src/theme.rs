@@ -15,8 +15,7 @@ pub enum ThemeName {
     DarkAnsi,
 }
 
-/// Every theme name paired with its variant, in canonical order.
-pub const THEME_NAMES: &[(&str, ThemeName)] = &[
+const THEME_NAMES: &[(&str, ThemeName)] = &[
     ("dark", ThemeName::Dark),
     ("light", ThemeName::Light),
     ("light-daltonized", ThemeName::LightDaltonized),
@@ -57,30 +56,6 @@ impl Default for ThemeName {
         ThemeName::Dark
     }
 }
-
-/// What the user chose for their theme: either `auto` or a concrete
-/// [`ThemeName`].
-///
-/// `Auto` is not resolved here; turning it into a `ThemeName` needs the
-/// consumer's own dark/light detection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ThemeSetting {
-    /// `auto` — follow the system's dark/light mode.
-    Auto,
-    /// An explicitly chosen theme.
-    Named(ThemeName),
-}
-
-/// Every valid theme-setting string, with `auto` first.
-pub const THEME_SETTINGS: &[&str] = &[
-    "auto",
-    "dark",
-    "light",
-    "light-daltonized",
-    "dark-daltonized",
-    "light-ansi",
-    "dark-ansi",
-];
 
 /// One color per theme key.
 ///
@@ -991,13 +966,6 @@ mod tests {
         assert!(ThemeName::from_str("Dark").is_none()); // case sensitive
         assert!(ThemeName::from_str("solarized").is_none());
         assert!(ThemeName::from_str("").is_none());
-    }
-
-    #[test]
-    fn theme_settings_includes_auto_first() {
-        // `auto` followed by every theme name.
-        assert_eq!(THEME_SETTINGS[0], "auto");
-        assert_eq!(THEME_SETTINGS.len(), 7);
     }
 
     // ────────────────────────────────────────────────────────────────

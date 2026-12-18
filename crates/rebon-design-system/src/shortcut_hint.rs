@@ -1,15 +1,9 @@
-/// Whether the hint is wrapped in parentheses by default.
-pub const DEFAULT_PARENS: bool = false;
-/// Whether the shortcut span is emphasised by default.
-pub const DEFAULT_BOLD: bool = false;
-
-/// Literal joining the shortcut to its action: `{shortcut} to {action}`.
-pub const CONNECTOR: &str = " to ";
+const CONNECTOR: &str = " to ";
 
 /// Platform whose modifier names are used when a shortcut is formatted for
 /// display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShortcutPlatform {
+enum ShortcutPlatform {
     /// macOS: `Cmd`, `Option`, `Ctrl`.
     Mac,
     /// Linux and other Unix-like systems.
@@ -19,9 +13,7 @@ pub enum ShortcutPlatform {
 }
 
 impl ShortcutPlatform {
-    /// The platform this binary was compiled for. Anything that is neither
-    /// macOS nor Windows counts as [`ShortcutPlatform::Linux`].
-    pub fn current() -> Self {
+    fn current() -> Self {
         if cfg!(target_os = "macos") {
             Self::Mac
         } else if cfg!(target_os = "windows") {
@@ -44,14 +36,11 @@ pub fn format_shortcut_spaced_for_current_platform(shortcut: &str) -> String {
     format_shortcut_spaced_for_platform(shortcut, ShortcutPlatform::current())
 }
 
-/// Format a canonical shortcut for display on one specific platform.
-pub fn format_shortcut_for_platform(shortcut: &str, platform: ShortcutPlatform) -> String {
+fn format_shortcut_for_platform(shortcut: &str, platform: ShortcutPlatform) -> String {
     format_shortcut_with_separator(shortcut, platform, "+")
 }
 
-/// Format a canonical shortcut for one specific platform, with spaces
-/// around the `+` separators.
-pub fn format_shortcut_spaced_for_platform(shortcut: &str, platform: ShortcutPlatform) -> String {
+fn format_shortcut_spaced_for_platform(shortcut: &str, platform: ShortcutPlatform) -> String {
     format_shortcut_with_separator(shortcut, platform, " + ")
 }
 
@@ -209,9 +198,6 @@ pub struct ShortcutHint {
 /// * `action` — what the key does, e.g. `"expand"`, `"select"`.
 /// * `parens` — wrap the whole hint in parentheses.
 /// * `bold` — mark the shortcut span for emphasis.
-///
-/// Neither flag has an implicit default; [`DEFAULT_PARENS`] and
-/// [`DEFAULT_BOLD`] are what callers that want the plain form pass.
 pub fn format_shortcut_hint(
     shortcut: &str,
     action: &str,
@@ -221,8 +207,7 @@ pub fn format_shortcut_hint(
     format_shortcut_hint_for_platform(shortcut, action, parens, bold, ShortcutPlatform::current())
 }
 
-/// Format a keyboard-shortcut hint for one specific platform.
-pub fn format_shortcut_hint_for_platform(
+fn format_shortcut_hint_for_platform(
     shortcut: &str,
     action: &str,
     parens: bool,
@@ -248,12 +233,6 @@ pub fn format_shortcut_hint_for_platform(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn default_values_are_pinned() {
-        assert_eq!(DEFAULT_PARENS, false);
-        assert_eq!(DEFAULT_BOLD, false);
-    }
 
     #[test]
     fn connector_is_pinned() {
