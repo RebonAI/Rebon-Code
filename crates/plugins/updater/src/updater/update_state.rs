@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{parse_installation_type, InstallationType};
+use crate::{InstallationType, parse_installation_type};
 
 pub const UPDATE_STATE_FILE_NAME: &str = "update_state.json";
 

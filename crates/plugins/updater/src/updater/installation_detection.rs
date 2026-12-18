@@ -300,8 +300,10 @@ mod tests {
         assert_eq!(detection.installation_type, InstallationType::Native);
         assert!(!detection.auto_install_supported());
         assert_eq!(detection.auto_install_support_label(), "no");
-        assert!(detection
-            .auto_install_support_reason()
-            .contains("notify-only"));
+        assert!(
+            detection
+                .auto_install_support_reason()
+                .contains("notify-only")
+        );
     }
 }

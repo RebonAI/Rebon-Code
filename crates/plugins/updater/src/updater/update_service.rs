@@ -815,7 +815,12 @@ fn linux_spec(rebon_exe: &Path, config_home: &Path) -> ServiceInstallSpec {
             ServiceCommandSpec::new("systemctl", vec!["--user".into(), "daemon-reload".into()]),
             ServiceCommandSpec::new(
                 "systemctl",
-                vec!["--user".into(), "enable".into(), "--now".into(), LINUX_TIMER_NAME.into()],
+                vec![
+                    "--user".into(),
+                    "enable".into(),
+                    "--now".into(),
+                    LINUX_TIMER_NAME.into(),
+                ],
             ),
         ],
         preview: format!(
@@ -1223,13 +1228,17 @@ mod tests {
         );
         assert_eq!(spec.commands[0].program, "schtasks.exe");
         assert!(spec.commands[0].args.contains(&"/Create".to_string()));
-        assert!(spec.commands[0]
-            .args
-            .contains(&SERVICE_TASK_NAME.to_string()));
-        assert!(spec.commands[0]
-            .args
-            .iter()
-            .any(|arg| arg.contains("rebon.exe") && arg.contains("update service run-once")));
+        assert!(
+            spec.commands[0]
+                .args
+                .contains(&SERVICE_TASK_NAME.to_string())
+        );
+        assert!(
+            spec.commands[0]
+                .args
+                .iter()
+                .any(|arg| arg.contains("rebon.exe") && arg.contains("update service run-once"))
+        );
         assert!(!spec.preview.contains("preview only"));
     }
 
@@ -1319,10 +1328,12 @@ mod tests {
             "/home/me/.config/systemd/user/rebon-update.timer"
         )));
         assert_eq!(runner.calls.len(), 2);
-        assert!(runner
-            .calls
-            .iter()
-            .all(|call| call.args.contains(&"--user".to_string())));
+        assert!(
+            runner
+                .calls
+                .iter()
+                .all(|call| call.args.contains(&"--user".to_string()))
+        );
     }
 
     #[test]
@@ -1340,17 +1351,21 @@ mod tests {
                 "C:/Users/me/.rebon/background-supervisor.vbs"
             ))
         );
-        assert!(windows.commands[0]
-            .args
-            .contains(&SUPERVISOR_SERVICE_TASK_NAME.to_string()));
+        assert!(
+            windows.commands[0]
+                .args
+                .contains(&SUPERVISOR_SERVICE_TASK_NAME.to_string())
+        );
         assert!(windows.commands[0]
             .args
             .iter()
             .any(|arg| arg.contains("wscript.exe") && arg.contains("background-supervisor.vbs")));
-        assert!(!windows.commands[0]
-            .args
-            .iter()
-            .any(|arg| arg.contains("rebon.exe") || arg.contains("__background-supervisor")));
+        assert!(
+            !windows.commands[0]
+                .args
+                .iter()
+                .any(|arg| arg.contains("rebon.exe") || arg.contains("__background-supervisor"))
+        );
 
         let macos = supervisor_service_install_spec(
             ServicePlatform::Macos,
@@ -1382,10 +1397,14 @@ mod tests {
         assert!(linux.artifact_paths.contains(&PathBuf::from(
             "/home/me/.config/systemd/user/rebon-session-host-supervisor.service"
         )));
-        assert!(linux_service_contents(&linux)
-            .contains("ExecStart=/usr/bin/rebon __background-supervisor\n"));
+        assert!(
+            linux_service_contents(&linux)
+                .contains("ExecStart=/usr/bin/rebon __background-supervisor\n")
+        );
         assert!(linux_timer_contents(&linux).contains("OnUnitActiveSec=300s"));
-        assert!(linux_timer_contents(&linux).contains("Unit=rebon-session-host-supervisor.service"));
+        assert!(
+            linux_timer_contents(&linux).contains("Unit=rebon-session-host-supervisor.service")
+        );
     }
 
     #[test]
@@ -1782,10 +1801,11 @@ mod tests {
         let mut runner = FakeRunner::default();
         uninstall_service(&spec, &mut fs, &mut runner).unwrap();
         assert_eq!(fs.removed.len(), 2);
-        assert!(fs.removed.iter().all(|path| path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("rebon-update"))));
+        assert!(fs.removed.iter().all(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("rebon-update"))
+        }));
     }
 
     #[test]

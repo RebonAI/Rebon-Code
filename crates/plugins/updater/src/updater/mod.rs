@@ -138,8 +138,6 @@ pub mod error_classification;
 pub mod installation_detection;
 pub mod installation_method;
 pub mod installation_type;
-pub mod max_version;
-pub mod render_decision;
 pub mod semver_compare;
 pub mod should_skip;
 pub mod state_machine;
@@ -149,34 +147,32 @@ pub mod update_service;
 pub mod update_state;
 pub mod updater_path;
 
-pub use channel::{default_channel, npm_tag, parse_channel, ReleaseChannel};
-pub use error_classification::{classify_error_message, ErrorKind};
+pub use channel::{ReleaseChannel, default_channel, npm_tag, parse_channel};
+pub use error_classification::{ErrorKind, classify_error_message};
 pub use installation_detection::{
-    detect_installation_from_path, InstallationDetection, InstallationDetectionOptions,
+    InstallationDetection, InstallationDetectionOptions, detect_installation_from_path,
 };
-pub use installation_method::{select_install_method, InstallMethod, InstallMethodChoice};
-pub use installation_type::{parse_installation_type, InstallationType};
-pub use max_version::{apply_max_version_cap, MaxVersionDecision};
-pub use render_decision::{decide_render, RenderVisibility};
-pub use semver_compare::{gt, gte, loose_order, lt, lte, Ordering as SemverOrdering};
+pub use installation_method::{InstallMethod, InstallMethodChoice, select_install_method};
+pub use installation_type::{InstallationType, parse_installation_type};
+pub use semver_compare::{Ordering as SemverOrdering, gt, gte, loose_order, lt, lte};
 pub use should_skip::should_skip_version;
-pub use state_machine::{transition, UpdateEvent, UpdateFlow, UpdateState, UpdaterPhase};
-pub use update_decision::{decide_update, UpdateDecision};
-pub use update_lock::{update_lock_path, UpdateLock, UpdateLockError, UPDATE_LOCK_FILE_NAME};
+pub use state_machine::{UpdateEvent, UpdateFlow, UpdateState, UpdaterPhase, transition};
+pub use update_decision::{UpdateDecision, decide_update};
+pub use update_lock::{UPDATE_LOCK_FILE_NAME, UpdateLock, UpdateLockError, update_lock_path};
 pub use update_service::{
-    install_service, migrate_legacy_supervisor_service, service_install_spec,
-    service_registration_status, service_uninstall_spec, supervisor_service_install_spec,
-    supervisor_service_registration_status, supervisor_service_uninstall_spec, uninstall_service,
-    RealServiceCommandRunner, RealServiceFileSystem, ServiceCommandOutput, ServiceCommandRunner,
-    ServiceCommandSpec, ServiceFileSystem, ServiceInstallSpec, ServicePlatform,
-    ServiceRegistrationError, ServiceRegistrationStatus, SERVICE_TASK_NAME,
-    SUPERVISOR_SERVICE_TASK_NAME,
+    RealServiceCommandRunner, RealServiceFileSystem, SERVICE_TASK_NAME,
+    SUPERVISOR_SERVICE_TASK_NAME, ServiceCommandOutput, ServiceCommandRunner, ServiceCommandSpec,
+    ServiceFileSystem, ServiceInstallSpec, ServicePlatform, ServiceRegistrationError,
+    ServiceRegistrationStatus, install_service, migrate_legacy_supervisor_service,
+    service_install_spec, service_registration_status, service_uninstall_spec,
+    supervisor_service_install_spec, supervisor_service_registration_status,
+    supervisor_service_uninstall_spec, uninstall_service,
 };
 pub use update_state::{
-    deserialize_update_state, read_update_state, serialize_update_state, update_state_path,
-    write_update_state, PersistedUpdateState, UPDATE_STATE_FILE_NAME,
+    PersistedUpdateState, UPDATE_STATE_FILE_NAME, deserialize_update_state, read_update_state,
+    serialize_update_state, update_state_path, write_update_state,
 };
-pub use updater_path::{select_updater_path, FeatureFlags, UpdaterChoice};
+pub use updater_path::{FeatureFlags, UpdaterChoice, select_updater_path};
 
 /// 30 minutes, in milliseconds. Asserted against both the
 /// expression `30 * 60 * 1000` and the precomputed literal `1800000`,
