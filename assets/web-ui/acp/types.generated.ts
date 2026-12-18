@@ -493,14 +493,6 @@ export interface HelloParams {
 export interface HistorySnapshot {
   /** The directory it belongs to. */
   cwd: string;
-  /**
-   * **Deprecated.** The model's view of the
-   * session, folded a second and different way: it carries tools meant
-   * for their own surface, and it deletes a whole user block where the
-   * row stream keeps the half a person typed. Nothing first-party reads
-   * it; `rows` is what the terminal, the page and the desktop app show.
-   */
-  messages: JsonValue;
   /** The display rows the terminal draws, from the one producer. */
   rows: JsonValue;
   /** The session read. */

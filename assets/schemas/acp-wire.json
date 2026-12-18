@@ -1148,9 +1148,6 @@
           "description": "The directory it belongs to.",
           "type": "string"
         },
-        "messages": {
-          "description": "**Deprecated.** The model's view of the\nsession, folded a second and different way: it carries tools meant\nfor their own surface, and it deletes a whole user block where the\nrow stream keeps the half a person typed. Nothing first-party reads\nit; `rows` is what the terminal, the page and the desktop app show."
-        },
         "rows": {
           "description": "The display rows the terminal draws, from the one producer."
         },
@@ -1169,8 +1166,7 @@
       "required": [
         "sessionId",
         "cwd",
-        "rows",
-        "messages"
+        "rows"
       ],
       "type": "object"
     },

@@ -373,12 +373,6 @@ pub struct HistorySnapshot {
     pub title: Option<String>,
     /// The display rows the terminal draws, from the one producer.
     pub rows: Value,
-    /// **Deprecated.** The model's view of the
-    /// session, folded a second and different way: it carries tools meant
-    /// for their own surface, and it deletes a whole user block where the
-    /// row stream keeps the half a person typed. Nothing first-party reads
-    /// it; `rows` is what the terminal, the page and the desktop app show.
-    pub messages: Value,
 }
 
 /// `GET /api/plugins` — the plugin plane as this process sees it.
@@ -641,13 +635,12 @@ mod tests {
     }
 
     #[test]
-    fn a_history_snapshot_still_carries_the_deprecated_half() {
+    fn history_snapshot_serialises_rows_without_legacy_messages() {
         let snapshot = HistorySnapshot {
             session_id: "sess-1".into(),
             cwd: "/work".into(),
             title: None,
             rows: json!([]),
-            messages: json!([]),
         };
         assert_eq!(
             serde_json::to_value(&snapshot).unwrap(),
@@ -656,7 +649,6 @@ mod tests {
                 "cwd": "/work",
                 "title": null,
                 "rows": [],
-                "messages": [],
             })
         );
     }

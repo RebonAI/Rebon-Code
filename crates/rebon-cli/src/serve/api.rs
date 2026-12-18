@@ -15,7 +15,6 @@
 
 use std::path::Path;
 
-use rebon_api::{ContentBlock, Role};
 use rebon_plugin_skill::SkillSource;
 use rebon_proto::web_api::{
     ActionResult, AgentEntry, AgentOption, AgentsResponse, CommandsResponse, HistorySnapshot,
@@ -23,7 +22,7 @@ use rebon_proto::web_api::{
     PluginPlaneStatus, PluginRuntimeStatus, PluginStatus, RewindCheckpoint, RewindResponse,
     ServerInfo, SkillEntry, SkillsResponse, TaskEntry, TasksResponse, UsageResponse,
 };
-use rebon_slash_commands::{for_surface, Surface};
+use rebon_slash_commands::{Surface, for_surface};
 use rebon_tool::{AgentRegistrySettingSource as Setting, AgentRegistrySource as Source};
 use serde_json::Value;
 
@@ -39,32 +38,8 @@ pub fn valid_session_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
-/// A session's conversation so far.
-///
-/// Two projections of the same transcript, for one release only.
-///
-/// `rows` is the answer: the display row stream
-/// [`rebon_render::transcript_replay::replayed_rows`] produces, which is
-/// what the terminal draws. Injected reminders are taken back out of the
-/// user's own words rather than deleted whole, tools that render in their
-/// own surface are gone, each persisted tool result is folded onto the
-/// `tool_use` block it belongs to, and an approved `ExitPlanMode` leaves its
-/// plan card. A page reading these rows shows what the terminal shows.
-///
-/// `messages` is the old answer and **nothing reads it any more** — the
-/// page reads `rows` now. It is the model's view —
-/// `transcript_to_api_messages`, the same projection a resume replays —
-/// with whole injected blocks dropped by [`is_injected_context`]. It shows
-/// hidden tools, it deletes a user block outright where the row stream
-/// keeps the half the person typed, and it makes a client fold the
-/// transcript a second, different way.
-///
-/// It is served one more release for a client built against it, and is
-/// marked Deprecated in the cli changelog. **Delete it, [`is_injected_context`],
-/// and the `messages` half of `HistoryResponse` in
-/// `assets/web-ui/acp/types.generated.ts` in the release after the one that carries
-/// this comment** — there is no condition to wait for beyond that release
-/// shipping, because the only first-party reader is already gone.
+/// A session's conversation so far, as the display row stream
+/// [`rebon_render::transcript_replay::replayed_rows`] produces.
 pub fn session_history(
     projects_root: &Path,
     cwd: &str,
@@ -80,43 +55,12 @@ pub fn session_history(
     let lines = crate::session::transcript_replay::transcript_lines(&loaded.messages);
     let (rows, _stats) = rebon_render::transcript_replay::replayed_rows(&lines);
     let rows = serde_json::to_value(&rows).map_err(|err| format!("rows unserializable: {err}"))?;
-    let mut messages = rebon_core::query::transcript_to_api_messages(&loaded.messages);
-    for message in &mut messages {
-        if message.role == Role::User {
-            message.content.retain(|block| !is_injected_context(block));
-        }
-    }
-    messages.retain(|message| !message.content.is_empty());
     Ok(HistorySnapshot {
         session_id: session_id.to_string(),
         cwd: cwd.to_string(),
         title: loaded.title,
         rows,
-        messages: serde_json::to_value(&messages)
-            .map_err(|err| format!("messages unserializable: {err}"))?,
     })
-}
-
-/// Text the engine injected beside the user's own words — runtime context,
-/// attachment reminders — which the TUI never shows as the user's message
-/// and the page should not either. The model still sees it on resume.
-///
-/// A prefix test that deletes the whole block, which is not what the
-/// terminal does: `replayed_rows` takes the reminder out and keeps the rest
-/// of the row, so a prompt that opened with a reminder still shows the words
-/// the person typed. This is the third of the three copies of this rule in
-/// the tree, and it dies with the `messages` field it serves —
-/// next release, per the note on [`session_history`].
-fn is_injected_context(block: &ContentBlock) -> bool {
-    block
-        .as_text()
-        .map(|text| {
-            let text = text.trim_start();
-            text.starts_with("<system-reminder>")
-                || text.starts_with("<runtime_context>")
-                || text.starts_with("<attachment")
-        })
-        .unwrap_or(false)
 }
 
 /// What this server is: version, workspace, the provider and model turns
@@ -751,7 +695,7 @@ pub async fn plugin_status(
 ) -> PluginStatus {
     use rebon_plugin_host::plugin_boot;
     use rebon_plugin_host::plugin_composition::{
-        payload_root, plane_composition, CompositionRoots,
+        CompositionRoots, payload_root, plane_composition,
     };
 
     let config_dir = rebon_config::config_home_dir();
@@ -904,17 +848,12 @@ mod tests {
         let history =
             serde_json::to_value(session_history(dir.path(), cwd, "s1").unwrap()).unwrap();
         assert_eq!(history["sessionId"], "s1");
-        let messages = history["messages"].as_array().unwrap();
-        assert_eq!(messages.len(), 3, "{history}");
-        assert_eq!(messages[0]["role"], "user");
-        assert_eq!(
-            messages[0]["content"].as_array().unwrap().len(),
-            1,
-            "injected context is stripped"
+        assert!(
+            history.get("messages").is_none(),
+            "deprecated messages field is gone"
         );
-        assert_eq!(messages[0]["content"][0]["text"], "hi");
-        assert_eq!(messages[1]["content"][1]["type"], "tool_use");
-        assert_eq!(messages[2]["content"][0]["type"], "tool_result");
+        let rows = history["rows"].as_array().unwrap();
+        assert!(!rows.is_empty(), "{history}");
         assert!(
             !history.to_string().contains("transcript-only"),
             "transcript-only rows stay out"
@@ -980,18 +919,6 @@ mod tests {
         // empty, which is why `messages` could not be removed before.
         assert_eq!(tools[0]["status"], "completed");
         assert_eq!(tools[0]["raw_output"], json!("contents"));
-
-        // The other half of the answer, kept one more release for the
-        // checked-in web bundle, still shows both of those.
-        let messages = served["messages"].as_array().unwrap();
-        assert!(
-            messages.iter().any(|message| {
-                message["content"]
-                    .as_array()
-                    .is_some_and(|blocks| blocks.iter().any(|b| b["name"] == "TodoWrite"))
-            }),
-            "`messages` is the model's view and still carries hidden tools"
-        );
     }
 
     /// The page's menu is the `WEB` surface bit, so a command a plugin
