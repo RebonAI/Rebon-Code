@@ -13,7 +13,7 @@
 //! the surface displays the first error first.
 
 use crate::surface::types::{AgentSource, AgentSummary, AgentValidationResult};
-use crate::surface::utils::{agent_source_display_name, AgentSourceFilter};
+use crate::surface::utils::{AgentSourceFilter, agent_source_display_name};
 
 /// Reduced tool-resolution payload passed in by the consumer.
 ///
@@ -59,7 +59,9 @@ pub fn validate_agent_type(agent_type: &str) -> Option<&'static str> {
     }
 
     if !is_valid_agent_type_format(agent_type) {
-        return Some("Agent type must start and end with alphanumeric characters and contain only letters, numbers, and hyphens");
+        return Some(
+            "Agent type must start and end with alphanumeric characters and contain only letters, numbers, and hyphens",
+        );
     }
 
     if agent_type.len() < 3 {
@@ -207,23 +209,29 @@ mod tests {
 
     #[test]
     fn type_with_underscore_rejected() {
-        assert!(validate_agent_type("foo_bar")
-            .unwrap()
-            .contains("alphanumeric"));
+        assert!(
+            validate_agent_type("foo_bar")
+                .unwrap()
+                .contains("alphanumeric")
+        );
     }
 
     #[test]
     fn type_starting_hyphen_rejected() {
-        assert!(validate_agent_type("-foo")
-            .unwrap()
-            .contains("alphanumeric"));
+        assert!(
+            validate_agent_type("-foo")
+                .unwrap()
+                .contains("alphanumeric")
+        );
     }
 
     #[test]
     fn type_ending_hyphen_rejected() {
-        assert!(validate_agent_type("foo-")
-            .unwrap()
-            .contains("alphanumeric"));
+        assert!(
+            validate_agent_type("foo-")
+                .unwrap()
+                .contains("alphanumeric")
+        );
     }
 
     #[test]
@@ -289,10 +297,11 @@ mod tests {
         assert!(res.is_valid);
         assert!(res.errors.is_empty());
         // The "all tools" warning is expected because tools is None.
-        assert!(res
-            .warnings
-            .iter()
-            .any(|w| w == "Agent has access to all tools"));
+        assert!(
+            res.warnings
+                .iter()
+                .any(|w| w == "Agent has access to all tools")
+        );
     }
 
     #[test]
@@ -335,10 +344,11 @@ mod tests {
         )];
         let res = validate_agent(&d, &ResolvedTools::default(), &existing);
         assert!(!res.is_valid);
-        assert!(res
-            .errors
-            .iter()
-            .any(|e| e.contains("already exists in Project")));
+        assert!(
+            res.errors
+                .iter()
+                .any(|e| e.contains("already exists in Project"))
+        );
     }
 
     #[test]
@@ -367,10 +377,11 @@ mod tests {
             "You are an expert with twenty plus chars",
         );
         let res = validate_agent(&d, &ResolvedTools::default(), &[]);
-        assert!(res
-            .errors
-            .iter()
-            .any(|e| e == "Description (description) is required"));
+        assert!(
+            res.errors
+                .iter()
+                .any(|e| e == "Description (description) is required")
+        );
     }
 
     #[test]
@@ -405,10 +416,11 @@ mod tests {
         );
         d.tools = Some(vec![]);
         let res = validate_agent(&d, &ResolvedTools::default(), &[]);
-        assert!(res
-            .warnings
-            .iter()
-            .any(|w| w.contains("very limited capabilities")));
+        assert!(
+            res.warnings
+                .iter()
+                .any(|w| w.contains("very limited capabilities"))
+        );
     }
 
     #[test]
@@ -423,10 +435,11 @@ mod tests {
             invalid_tools: vec!["NoSuchTool".into(), "Other".into()],
         };
         let res = validate_agent(&d, &resolved, &[]);
-        assert!(res
-            .errors
-            .iter()
-            .any(|e| e == "Invalid tools: NoSuchTool, Other"));
+        assert!(
+            res.errors
+                .iter()
+                .any(|e| e == "Invalid tools: NoSuchTool, Other")
+        );
     }
 
     #[test]

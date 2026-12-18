@@ -182,10 +182,11 @@ mod tests {
         };
         let d = build_agent_detail(&a, "/path".into(), &ResolvedTools::default());
         assert_eq!(d.runtime, "ACP: gemini --experimental-acp");
-        assert!(d
-            .runtime_caveat
-            .expect("an external agent must say what it cannot do")
-            .contains("/rewind"));
+        assert!(
+            d.runtime_caveat
+                .expect("an external agent must say what it cannot do")
+                .contains("/rewind")
+        );
     }
 
     #[test]

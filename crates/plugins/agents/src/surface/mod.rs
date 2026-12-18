@@ -111,7 +111,6 @@ pub mod mode_state;
 pub mod model_selector;
 pub mod navigation_footer;
 pub mod progress_line;
-pub mod snapshot_dialog;
 pub mod tool_selector;
 pub mod types;
 pub mod utils;

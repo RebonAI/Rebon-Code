@@ -251,12 +251,14 @@ mod tests {
         assert!(req.user_prompt.starts_with(
             "Create an agent configuration based on this request: \"a code reviewer\"."
         ));
-        assert!(req
-            .user_prompt
-            .ends_with("Return ONLY the JSON object, no other text."));
-        assert!(!req
-            .user_prompt
-            .contains("IMPORTANT: The following identifiers"));
+        assert!(
+            req.user_prompt
+                .ends_with("Return ONLY the JSON object, no other text.")
+        );
+        assert!(
+            !req.user_prompt
+                .contains("IMPORTANT: The following identifiers")
+        );
         assert_eq!(req.system_prompt, AGENT_CREATION_SYSTEM_PROMPT);
     }
 
