@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use rebon_instructions::frontmatter::parse_frontmatter;
-use rebon_session::memory_paths::{self, MemoryScope, ENTRYPOINT_NAME};
+use rebon_session::memory_paths::{self, ENTRYPOINT_NAME, MemoryScope};
 
 const INVALID_SCOPE_MESSAGE: &str = "storage scope must be `user` or `repo`; `task`, `session`, `coordinator`, and `project` are not durable storage scopes. Use scope `repo` with type `project` for project memories.";
 
@@ -252,7 +252,7 @@ fn upsert_memory(
                 return Err(SaveMemoryError::Validation(format!(
                     "ambiguous duplicate memories matched: {}; provide target_file",
                     matches.join(", ")
-                )))
+                )));
             }
         },
     };
@@ -777,22 +777,30 @@ mod tests {
         let tests_path = tests.memory_path.unwrap();
         let prefs_path = prefs.memory_path.unwrap();
         assert_ne!(rules_path, tests_path);
-        assert!(rules_path
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with("feedback-proj-a-"));
-        assert!(prefs_path
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with("feedback-memory-"));
-        assert!(fs::read_to_string(&rules_path)
-            .unwrap()
-            .contains("发布走 PR"));
-        assert!(fs::read_to_string(&tests_path)
-            .unwrap()
-            .contains("cargo nextest run"));
+        assert!(
+            rules_path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("feedback-proj-a-")
+        );
+        assert!(
+            prefs_path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("feedback-memory-")
+        );
+        assert!(
+            fs::read_to_string(&rules_path)
+                .unwrap()
+                .contains("发布走 PR")
+        );
+        assert!(
+            fs::read_to_string(&tests_path)
+                .unwrap()
+                .contains("cargo nextest run")
+        );
 
         let again = save("proj-a 测试命令", "cargo nextest run --workspace");
         assert_eq!(again.memory_path.unwrap(), tests_path);

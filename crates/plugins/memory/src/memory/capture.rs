@@ -11,13 +11,13 @@
 use std::path::Path;
 
 use rebon_instructions::memory_capture::{
-    first_json_object, looks_like_a_secret, CaptureAsk, MemoryCapture,
+    CaptureAsk, MemoryCapture, first_json_object, looks_like_a_secret,
 };
-use rebon_session::memory_paths::{self, MemoryScope, ENTRYPOINT_NAME};
+use rebon_session::memory_paths::{self, ENTRYPOINT_NAME, MemoryScope};
 use serde_json::Value;
 
 use crate::memory::save::{
-    save_memory, MemoryContentType, MemorySource, SaveMemoryAction, SaveMemoryRequest,
+    MemoryContentType, MemorySource, SaveMemoryAction, SaveMemoryRequest, save_memory,
 };
 use crate::memory::settings::is_auto_memory_enabled;
 
@@ -209,11 +209,7 @@ fn read_index(dir: &Path) -> String {
 }
 
 fn or_empty(index: &str) -> &str {
-    if index.is_empty() {
-        "(empty)"
-    } else {
-        index
-    }
+    if index.is_empty() { "(empty)" } else { index }
 }
 
 /// One entry of the answer's `memories`.
@@ -480,9 +476,10 @@ mod tests {
         assert!(ask.prompt.contains("Report in one line"), "{}", ask.prompt);
         assert!(ask.prompt.contains(&format!("### {project_text}")));
         assert!(ask.prompt.contains("Verify with the app suite"));
-        assert!(ask
-            .prompt
-            .ends_with("## The router's latest turn\nDelivered: digest"));
+        assert!(
+            ask.prompt
+                .ends_with("## The router's latest turn\nDelivered: digest")
+        );
         let alone = MemoryCaptureProvider
             .ask_router(router.path(), "Person: hi", &[])
             .unwrap();

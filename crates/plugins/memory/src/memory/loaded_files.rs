@@ -226,9 +226,11 @@ mod tests {
         let cwd = project.to_string_lossy().into_owned();
 
         // The MEMORY.md candidate is offered but never created.
-        assert!(memory_file_candidates(&cwd)
-            .iter()
-            .any(|path| path.ends_with("MEMORY.md")));
+        assert!(
+            memory_file_candidates(&cwd)
+                .iter()
+                .any(|path| path.ends_with("MEMORY.md"))
+        );
         let found = gather_memory_files(&cwd);
         assert!(found.is_empty(), "{found:?}");
     }

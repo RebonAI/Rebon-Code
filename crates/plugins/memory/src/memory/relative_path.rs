@@ -84,11 +84,7 @@ pub fn relative_memory_path(path: &str, home_dir: &str, cwd: &str) -> String {
     match (relative_to_home, relative_to_cwd) {
         (Some(home), Some(cwd)) => {
             // Tie-breaker: `<=` — home wins on ties.
-            if home.len() <= cwd.len() {
-                home
-            } else {
-                cwd
-            }
+            if home.len() <= cwd.len() { home } else { cwd }
         }
         (Some(home), None) => home,
         (None, Some(cwd)) => cwd,

@@ -88,9 +88,15 @@ pub fn load_agent_memory_prompt(agent_type: &str, scope: AgentMemoryScope, cwd: 
     let entrypoint_content = std::fs::read_to_string(&entrypoint_path).ok();
 
     let scope_note = match scope {
-        AgentMemoryScope::User => "- Since this memory is user-scope, keep learnings general since they apply across all projects",
-        AgentMemoryScope::Project => "- Since this memory is project-scope and shared with your team via version control, tailor your memories to this project",
-        AgentMemoryScope::Local => "- Since this memory is local-scope (not checked into version control), tailor your memories to this project and machine",
+        AgentMemoryScope::User => {
+            "- Since this memory is user-scope, keep learnings general since they apply across all projects"
+        }
+        AgentMemoryScope::Project => {
+            "- Since this memory is project-scope and shared with your team via version control, tailor your memories to this project"
+        }
+        AgentMemoryScope::Local => {
+            "- Since this memory is local-scope (not checked into version control), tailor your memories to this project and machine"
+        }
     };
 
     // Render the directory path using forward slashes so the prompt

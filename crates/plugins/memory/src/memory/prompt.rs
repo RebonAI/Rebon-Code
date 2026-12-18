@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rebon_session::memory_paths::{self, MemoryScope, ENTRYPOINT_NAME};
+use rebon_session::memory_paths::{self, ENTRYPOINT_NAME, MemoryScope};
 use rebon_types::prompt_profile::PromptProfile;
 
 // ---------------------------------------------------------------------------
@@ -23,8 +23,7 @@ const MAX_ENTRYPOINT_LINES: usize = 200;
 const MAX_ENTRYPOINT_BYTES: usize = 25_000;
 
 /// Guidance appended so the model knows the dir already exists.
-const DIR_EXISTS_GUIDANCE: &str =
-    "This directory already exists \u{2014} write to it directly with the Write tool \
+const DIR_EXISTS_GUIDANCE: &str = "This directory already exists \u{2014} write to it directly with the Write tool \
      (do not run mkdir or check for its existence).";
 
 // ---------------------------------------------------------------------------
@@ -646,8 +645,12 @@ fn what_not_to_save_section() -> Vec<String> {
 
 fn compact_recall_rules_section(write_mode: MemoryWriteMode) -> Vec<String> {
     let save_note = match write_mode {
-        MemoryWriteMode::SaveMemoryTool => "- If something should become durable, use the memory tool concisely; do not hand-edit memory files unless explicitly instructed.",
-        _ => "- If something looks like a durable memory candidate, note it for future memory-tool promotion; do not hand-edit memory files from coordinator mode.",
+        MemoryWriteMode::SaveMemoryTool => {
+            "- If something should become durable, use the memory tool concisely; do not hand-edit memory files unless explicitly instructed."
+        }
+        _ => {
+            "- If something looks like a durable memory candidate, note it for future memory-tool promotion; do not hand-edit memory files from coordinator mode."
+        }
     };
     vec![
         "## Memory recall rules".to_string(),
@@ -997,8 +1000,11 @@ mod tests {
             assert!(text.starts_with("# Memory\n"));
             assert!(text.contains("Never save task progress or what the repository"));
             assert!(text.contains("if told to ignore memory, act as if it were empty"));
-            assert!(text
-                .contains("## MEMORY.md \u{2014} user-scope\nPath: `/home/u/.rebon/memory/user/`"));
+            assert!(
+                text.contains(
+                    "## MEMORY.md \u{2014} user-scope\nPath: `/home/u/.rebon/memory/user/`"
+                )
+            );
             assert!(text.contains("- [a note](note.md)"));
             assert!(text.ends_with("## MEMORY.md \u{2014} repo-scope\nPath: `/home/u/.rebon/projects/p/memory/`\n(empty)"));
         }
