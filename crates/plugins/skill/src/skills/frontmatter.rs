@@ -228,11 +228,7 @@ pub fn parse_argument_names(value: &FrontmatterValue) -> Vec<String> {
 pub fn coerce_description(value: Option<&FrontmatterValue>) -> Option<String> {
     let v = value?;
     let s = v.to_string_lossy()?;
-    if s.trim().is_empty() {
-        None
-    } else {
-        Some(s)
-    }
+    if s.trim().is_empty() { None } else { Some(s) }
 }
 
 /// Extract a short description from markdown content by taking the
@@ -360,7 +356,9 @@ pub fn parse_skill_frontmatter_fields(
         Some(format!(
             "Skill {} has invalid effort '{}'. Valid options: max, xhigh, high, medium, low or an integer 1-10",
             resolved_name,
-            effort_raw.and_then(|v| v.to_string_lossy()).unwrap_or_default()
+            effort_raw
+                .and_then(|v| v.to_string_lossy())
+                .unwrap_or_default()
         ))
     } else {
         None

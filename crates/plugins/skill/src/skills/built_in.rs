@@ -205,9 +205,11 @@ mod tests {
         assert!(!simplify.disable_model_invocation);
         assert!(simplify.allowed_tools.is_empty());
         assert!(simplify.prompt_body.contains("Phase 1: Identify Changes"));
-        assert!(simplify
-            .prompt_body
-            .contains("Phase 2: Launch Three Review Agents"));
+        assert!(
+            simplify
+                .prompt_body
+                .contains("Phase 2: Launch Three Review Agents")
+        );
         assert!(simplify.prompt_body.contains("Phase 3: Fix Issues"));
     }
 
@@ -247,9 +249,11 @@ mod tests {
         assert!(skillify.user_invocable);
         assert_eq!(skillify.allowed_tools.len(), 7);
         assert!(skillify.allowed_tools.contains(&"Read".to_string()));
-        assert!(skillify
-            .allowed_tools
-            .contains(&"AskUserQuestion".to_string()));
+        assert!(
+            skillify
+                .allowed_tools
+                .contains(&"AskUserQuestion".to_string())
+        );
         assert!(skillify.prompt_body.contains("{{sessionMemory}}"));
     }
 
@@ -320,9 +324,11 @@ mod tests {
         assert!(install.allowed_tools.contains(&"Write".to_string()));
         assert!(install.allowed_tools.contains(&"Edit".to_string()));
         assert!(install.allowed_tools.contains(&"Glob".to_string()));
-        assert!(install
-            .prompt_body
-            .contains("~/.rebon/skills/<skill-name>/SKILL.md"));
+        assert!(
+            install
+                .prompt_body
+                .contains("~/.rebon/skills/<skill-name>/SKILL.md")
+        );
         assert!(install.prompt_body.contains(".claude/skills"));
         assert!(install.prompt_body.contains(".codex/skills"));
     }
@@ -337,9 +343,11 @@ mod tests {
             Some("[interval] <prompt>")
         );
         assert!(loop_skill.prompt_body.contains("CronCreate"));
-        assert!(loop_skill
-            .prompt_body
-            .contains("ToolSearch` with query `select:CronCreate"));
+        assert!(
+            loop_skill
+                .prompt_body
+                .contains("ToolSearch` with query `select:CronCreate")
+        );
         assert!(loop_skill.prompt_body.contains("immediately execute"));
     }
 

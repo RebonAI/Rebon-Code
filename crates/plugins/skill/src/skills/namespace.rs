@@ -4,61 +4,6 @@
 //! already-loaded directory and file path data.
 
 // ---------------------------------------------------------------------------
-// Skills path resolution
-// ---------------------------------------------------------------------------
-
-/// Returns the canonical skills (or commands) directory path for a
-/// given source.
-///
-/// `managed_base` = the managed file path root.
-/// `config_home`  = configuration home directory path.
-pub fn get_skills_path(
-    source: SkillPathSource,
-    dir: SkillPathDir,
-    managed_base: &str,
-    config_home: &str,
-) -> String {
-    let dir_name = match dir {
-        SkillPathDir::Skills => "skills",
-        SkillPathDir::Commands => "commands",
-    };
-    match source {
-        SkillPathSource::PolicySettings => {
-            format!("{managed_base}/.rebon/{dir_name}")
-        }
-        SkillPathSource::UserSettings => {
-            format!("{config_home}/{dir_name}")
-        }
-        SkillPathSource::ProjectSettings => {
-            format!(".rebon/{dir_name}")
-        }
-        SkillPathSource::Plugin => "plugin".to_string(),
-    }
-}
-
-/// Which source to resolve a skills path for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SkillPathSource {
-    /// Policy-managed.
-    PolicySettings,
-    /// User-level.
-    UserSettings,
-    /// Project-level.
-    ProjectSettings,
-    /// Plugin.
-    Plugin,
-}
-
-/// Which directory type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SkillPathDir {
-    /// Modern skills directory.
-    Skills,
-    /// Legacy commands directory.
-    Commands,
-}
-
-// ---------------------------------------------------------------------------
 // Skill file detection
 // ---------------------------------------------------------------------------
 
@@ -308,46 +253,6 @@ mod tests {
         ];
         let result = transform_skill_files(files);
         assert_eq!(result.len(), 2);
-    }
-
-    #[test]
-    fn get_skills_path_variants() {
-        assert_eq!(
-            get_skills_path(
-                SkillPathSource::PolicySettings,
-                SkillPathDir::Skills,
-                "/managed",
-                "/home/.rebon",
-            ),
-            "/managed/.rebon/skills",
-        );
-        assert_eq!(
-            get_skills_path(
-                SkillPathSource::UserSettings,
-                SkillPathDir::Skills,
-                "/managed",
-                "/home/.rebon",
-            ),
-            "/home/.rebon/skills",
-        );
-        assert_eq!(
-            get_skills_path(
-                SkillPathSource::ProjectSettings,
-                SkillPathDir::Commands,
-                "/managed",
-                "/home/.rebon",
-            ),
-            ".rebon/commands",
-        );
-        assert_eq!(
-            get_skills_path(
-                SkillPathSource::Plugin,
-                SkillPathDir::Skills,
-                "/managed",
-                "/home/.rebon",
-            ),
-            "plugin",
-        );
     }
 
     #[test]
