@@ -19,14 +19,6 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// The names `rebon`'s deprecated shells forward to, from `main.rs`'s
-/// `BROWSER_MCP_SIBLING` / `LSP_MCP_SIBLING` / `COMPUTER_USE_SIBLING`.
-///
-/// Repeated here rather than imported because `rebon-cli` is a binary crate
-/// with nothing to import from. A shell pointing at a name no plugin declares
-/// is a `rebon` that says "command not found" for a feature that shipped.
-const FORWARDED_SIBLINGS: [&str; 3] = ["rebon-browser-mcp", "rebon-lsp-mcp", "rebon-computer-use"];
-
 /// Plugin binaries whose names are frozen by a contract older than the
 /// `rebon-` rule, and so are exempt from it.
 ///
@@ -39,14 +31,6 @@ const FORWARDED_SIBLINGS: [&str; 3] = ["rebon-browser-mcp", "rebon-lsp-mcp", "re
 /// `src/bin/<name>.rs` path and the ban on depending on `rebon-cli`) apply to
 /// it unchanged.
 const FROZEN_NAMES: [&str; 1] = ["sandbox-win"];
-
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("the harness crate sits two levels under the workspace root")
-        .to_path_buf()
-}
 
 fn plugins_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -211,57 +195,5 @@ fn no_plugin_that_ships_a_binary_depends_on_the_cli() {
                 target.crate_dir
             );
         }
-    }
-}
-
-#[test]
-fn the_forwarding_shells_write_nothing_to_stdout() {
-    // Two of the three shells sit in front of an MCP server whose stdout *is*
-    // the protocol channel, so one stray byte breaks the client that spawned
-    // `rebon`. The deprecation notice and every error go to stderr.
-    //
-    // Read from disk rather than asserted by spawning: the shell replaces this
-    // process on Unix and the only way to observe it is a real install, which
-    // a unit test does not have. What can be checked cheaply is that the file
-    // contains no way to reach stdout at all.
-    let source = std::fs::read_to_string(
-        workspace_root()
-            .join("crates")
-            .join("rebon-cli")
-            .join("src")
-            .join("sibling_command.rs"),
-    )
-    .expect("the forwarding shells are readable");
-    for (line_number, line) in source.lines().enumerate() {
-        // `eprintln!` ends in `println!`, and it is the whole point of this
-        // file, so the stderr macros come out before the stdout ones go in.
-        let code = line
-            .split("//")
-            .next()
-            .unwrap_or_default()
-            .replace("eprintln!", "")
-            .replace("eprint!", "");
-        for forbidden in ["println!", "print!", "stdout"] {
-            assert!(
-                !code.contains(forbidden),
-                "sibling_command.rs:{}: `{forbidden}` writes to stdout, which is \
-                 the MCP protocol channel for two of the three shells",
-                line_number + 1
-            );
-        }
-    }
-}
-
-#[test]
-fn every_forwarded_subcommand_names_a_declared_binary() {
-    let declared: BTreeSet<String> = declared_targets()
-        .into_iter()
-        .map(|target| target.name)
-        .collect();
-    for sibling in FORWARDED_SIBLINGS {
-        assert!(
-            declared.contains(sibling),
-            "`rebon` forwards to `{sibling}`, which no plugin declares: {declared:?}"
-        );
     }
 }

@@ -41,14 +41,12 @@ mod session_agent_router;
 #[cfg(test)]
 mod session_command_tests;
 mod session_shell;
-mod sibling_command;
 mod steering_poller;
 mod thread_routing;
 mod tui;
 mod watchdog;
 mod work_host;
 
-use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -257,16 +255,6 @@ enum LspKind {
     Rust,
 }
 
-/// The binaries that ship beside `rebon` and now own three former subcommands.
-///
-/// Named here because the cli is what writes them down: two of the three are
-/// spawned by materializers below, and all three are what the deprecated
-/// shells in [`sibling_command`] hand over to. The binaries themselves are
-/// declared by the plugins that own them.
-const BROWSER_MCP_SIBLING: &str = "rebon-browser-mcp";
-
-const COMPUTER_USE_SIBLING: &str = "rebon-computer-use";
-
 // Both constants followed their writer into `rebon-session-runtime`
 // (`plugin::builtin` materializes the config that names them). Re-exported so
 // this crate's own `LSP_MCP_SIBLING` / `RUST_LSP_SERVER_NAME` keep resolving.
@@ -361,13 +349,6 @@ enum Command {
     /// session that needs it; see `rebon_plugin_mcp::shared_host`.
     #[command(name = "__mcp-host", hide = true)]
     McpHost,
-    /// Deprecated shell for `rebon-browser-mcp`. Removed in 0.26.
-    #[command(name = "browser-mcp", hide = true)]
-    BrowserMcp {
-        /// Passed to `rebon-browser-mcp` unchanged.
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0.., value_name = "ARGS")]
-        args: Vec<OsString>,
-    },
     /// Serve Rebon's background jobs to an MCP client (Claude Code and
     /// others): start a job, read its result, answer it, stop it — with the
     /// outcome pushed back over the MCP channel extension. Also lets the
@@ -428,28 +409,10 @@ enum Command {
     /// Sign out of a subscription account. The provider entry it created
     /// stays, so signing in again restores it.
     Logout(rebon_plugin_onboarding::cli::LogoutArgs),
-    /// Deprecated shell for `rebon-computer-use`. Removed in 0.26.
-    ///
-    /// The runtime drives a desktop window the user picks; the `ComputerUse`
-    /// tool connects to whichever one is published. It now ships as its own
-    /// executable beside `rebon` — run `rebon-computer-use --help`.
-    #[command(name = "computer-use")]
-    ComputerUse {
-        /// Passed to `rebon-computer-use` unchanged.
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0.., value_name = "ARGS")]
-        args: Vec<OsString>,
-    },
     /// Manage the embedded kernel's loop vendors.
     Kernel {
         #[command(subcommand)]
         command: KernelCommand,
-    },
-    /// Deprecated shell for `rebon-lsp-mcp`. Removed in 0.26.
-    #[command(name = "lsp-mcp", hide = true)]
-    LspMcp {
-        /// Passed to `rebon-lsp-mcp` unchanged.
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0.., value_name = "ARGS")]
-        args: Vec<OsString>,
     },
     /// Status-only update information. Does not check the network or install anything.
     Update {
@@ -1211,20 +1174,11 @@ async fn run_headless_command(command: Command) -> anyhow::Result<()> {
         Command::Group { command } => rebon_mcp_channel::cli::run_group(command),
         Command::Agent { command } => rebon_acp_registry::cli::run(command).await,
         Command::Permission { command } => rebon_mcp_channel::cli::run_permission(command),
-        Command::BrowserMcp { args } => {
-            sibling_command::forward_to_sibling("browser-mcp", BROWSER_MCP_SIBLING, args)
-        }
         Command::Plugin { command } => run_plugin_command(command).await,
         Command::Remote { command } => rebon_plugin_remote::cli::run_remote_command(command),
         Command::Login(args) => rebon_plugin_onboarding::cli::run_login(args).await,
         Command::Logout(args) => rebon_plugin_onboarding::cli::run_logout(args),
-        Command::ComputerUse { args } => {
-            sibling_command::forward_to_sibling("computer-use", COMPUTER_USE_SIBLING, args)
-        }
         Command::Kernel { command } => kernel_cmd::run(command).await,
-        Command::LspMcp { args } => {
-            sibling_command::forward_to_sibling("lsp-mcp", LSP_MCP_SIBLING, args)
-        }
         Command::Update { command } => {
             rebon_plugin_updater::cli::run_update_cli_command(command).await
         }
@@ -3242,35 +3196,6 @@ mod tests {
     }
 
     #[test]
-    fn hidden_browser_mcp_forwards_its_arguments_verbatim() {
-        // The shell does not interpret them: `rebon-browser-mcp` owns the flag
-        // definitions now, so anything typed here has to arrive unchanged.
-        let cli = Cli::parse_from([
-            "rebon",
-            "browser-mcp",
-            "--extension-dir",
-            "C:/plugins/rebon-browser/extension",
-            "--port",
-            "19001",
-        ]);
-        assert_eq!(
-            cli.command,
-            Some(Command::BrowserMcp {
-                args: vec![
-                    OsString::from("--extension-dir"),
-                    OsString::from("C:/plugins/rebon-browser/extension"),
-                    OsString::from("--port"),
-                    OsString::from("19001"),
-                ],
-            })
-        );
-        assert_eq!(
-            classify_cli_startup(&cli).unwrap(),
-            StartupRoute::HeadlessCommand { tui_tracing: false }
-        );
-    }
-
-    #[test]
     fn hidden_background_supervisor_parses() {
         let cli = Cli::parse_from(["rebon", "__background-supervisor"]);
         assert_eq!(cli.command, Some(Command::BackgroundSupervisor));
@@ -3420,48 +3345,6 @@ mod tests {
                     scope: plugin::PluginScope::Project,
                 }
             })
-        );
-    }
-
-    #[test]
-    fn hidden_lsp_mcp_forwards_its_arguments_verbatim() {
-        let cli = Cli::parse_from(["rebon", "lsp-mcp", "rust"]);
-        assert_eq!(
-            cli.command,
-            Some(Command::LspMcp {
-                args: vec![OsString::from("rust")],
-            })
-        );
-        assert_eq!(
-            classify_cli_startup(&cli).unwrap(),
-            StartupRoute::HeadlessCommand { tui_tracing: false }
-        );
-
-        let daemon = Cli::parse_from(["rebon", "lsp-mcp", "rust", "--daemon"]);
-        assert_eq!(
-            daemon.command,
-            Some(Command::LspMcp {
-                args: vec![OsString::from("rust"), OsString::from("--daemon")],
-            })
-        );
-    }
-
-    #[test]
-    fn computer_use_forwards_its_arguments_verbatim() {
-        let cli = Cli::parse_from(["rebon", "computer-use", "observe", "--at", "120,340"]);
-        assert_eq!(
-            cli.command,
-            Some(Command::ComputerUse {
-                args: vec![
-                    OsString::from("observe"),
-                    OsString::from("--at"),
-                    OsString::from("120,340"),
-                ],
-            })
-        );
-        assert_eq!(
-            classify_cli_startup(&cli).unwrap(),
-            StartupRoute::HeadlessCommand { tui_tracing: false }
         );
     }
 
