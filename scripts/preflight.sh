@@ -123,6 +123,9 @@ say "release scripts still parse"
 "$python_bin" -m py_compile scripts/build_npm_package.py scripts/publish_npm_package.py
 bash -n scripts/npm_publish_dist.sh
 
+say "architecture ratchet (crates/)"
+"$python_bin" scripts/architecture_ratchet.py
+
 say "cargo metadata"
 cargo metadata --format-version 1 --no-deps >/dev/null
 

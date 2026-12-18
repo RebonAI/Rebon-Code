@@ -1,0 +1,10 @@
+{
+  "note": "High-water marks for Rebon-Code crates/. They only go down. scripts/architecture_ratchet.py explains why; a raise needs a `ratchet-raise: <reason>` line in the commit that makes it.",
+  "counters": {
+    "tool_name_lists": 1,
+    "task_status_definitions": 2,
+    "long_functions": 11,
+    "silent_poison_locks": 6,
+    "cli_internal_use_sites": 2009
+  }
+}
