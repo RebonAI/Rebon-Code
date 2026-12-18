@@ -46,7 +46,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    is_false, CustomProvider, CustomProviderModels, ProviderOptions, RebonConfigRoundTrip,
+    CustomProvider, CustomProviderModels, ProviderOptions, RebonConfigRoundTrip, is_false,
 };
 use rebon_types::ModelProfileMap;
 
@@ -452,38 +452,18 @@ pub fn write_from_config_array(config_dir: &Path, array: &serde_json::Value) -> 
     save_all(config_dir, &providers)
 }
 
-/// Merge the store over `config.json`'s array for a read.
+/// Overlay the provider store on top of `config.json` for a read.
 ///
-/// The store wins where both have a provider; entries only in `config.json`
-/// come along behind it. That fallback is what makes the migration a
-/// one-release overlap rather than a flag day — and it warns, because a
-/// provider that never made it into the store is a migration that half
-/// happened.
+/// Once the store exists it is the sole authority for `customProviders`;
+/// `Ok(None)` leaves `config.json`'s array untouched until [`migrate`] runs.
 pub(crate) fn merge_for_read(config_dir: &Path, config: &mut RebonConfigRoundTrip) {
-    let stored = match load(config_dir) {
-        Ok(Some(stored)) => stored,
-        Ok(None) => return,
+    match load(config_dir) {
+        Ok(Some(stored)) => config.custom_providers = stored,
+        Ok(None) => {}
         Err(err) => {
-            tracing::warn!(error = %err, "provider store: falling back to config.json providers");
-            return;
+            tracing::warn!(error = %err, "provider store: failed to read store directory");
         }
-    };
-    let known: std::collections::BTreeSet<String> = stored
-        .iter()
-        .map(|provider| provider.name.to_ascii_lowercase())
-        .collect();
-    let mut merged = stored;
-    for from_config in config.custom_providers.drain(..) {
-        if known.contains(&from_config.name.to_ascii_lowercase()) {
-            continue;
-        }
-        tracing::warn!(
-            provider = %from_config.name,
-            "provider store: provider only exists in config.json; run the migration again"
-        );
-        merged.push(from_config);
     }
-    config.custom_providers = merged;
 }
 
 #[cfg(test)]
@@ -689,20 +669,15 @@ mod tests {
     }
 
     #[test]
-    fn a_provider_left_only_in_config_json_is_still_read() {
-        // The half-migrated shape: the store exists but is missing an entry
-        // that config.json still has. Losing it silently would be worse than
-        // reading it from the old place and warning.
+    fn active_store_is_authoritative_without_config_json_fallback() {
         let tmp = pre_store_dir();
         migrate(tmp.path()).unwrap();
         std::fs::remove_file(provider_file_path(tmp.path(), "deepseek")).unwrap();
         std::fs::write(crate::config_json_path(tmp.path()), PRE_STORE_CONFIG).unwrap();
 
         let listed = list_custom_providers_from(tmp.path());
-        assert_eq!(listed.len(), 2);
-        // Still resolvable, which is the point of the fallback.
-        let resolved = resolve_from_dir(tmp.path()).unwrap().unwrap();
-        assert_eq!(resolved.name, "DeepSeek");
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].name.eq_ignore_ascii_case("openai"));
     }
 
     #[test]
@@ -713,9 +688,11 @@ mod tests {
         // state — the store alone, no fallback to paper over a bad file.
         remove_custom_provider_in(tmp.path(), "nonexistent").ok();
         add_custom_provider_model_in(tmp.path(), "deepseek", "deepseek-v4-turbo").unwrap();
-        assert!(read_config_value(tmp.path())
-            .get("customProviders")
-            .is_none());
+        assert!(
+            read_config_value(tmp.path())
+                .get("customProviders")
+                .is_none()
+        );
 
         std::fs::write(provider_file_path(tmp.path(), "openai"), "{ not json").unwrap();
 
@@ -724,20 +701,6 @@ mod tests {
         let listed = list_custom_providers_from(tmp.path());
         assert_eq!(listed.len(), 1);
         assert!(listed[0].name.eq_ignore_ascii_case("deepseek"));
-    }
-
-    #[test]
-    fn the_config_json_array_still_rescues_a_broken_file_during_the_overlap() {
-        // Before the first write empties it, `config.json` is a live fallback:
-        // a provider whose store file went bad is read from the old place
-        // rather than vanishing.
-        let tmp = pre_store_dir();
-        migrate(tmp.path()).unwrap();
-        std::fs::write(provider_file_path(tmp.path(), "openai"), "{ not json").unwrap();
-
-        let listed = list_custom_providers_from(tmp.path());
-        assert_eq!(listed.len(), 2);
-        assert!(listed.iter().any(|p| p.name.eq_ignore_ascii_case("openai")));
     }
 
     #[test]
