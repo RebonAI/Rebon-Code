@@ -2,8 +2,7 @@
 
 use crate::lifecycle::{ManagedClient, ShutdownTasks};
 use crate::mcp::AggregateMcpClient;
-use crate::mcp_http::{HttpMcpClient, HttpServerConfig};
-use crate::mcp_sse::{SseMcpClient, SseServerConfig};
+use crate::mcp_remote::{HttpMcpClient, HttpServerConfig, SseMcpClient, SseServerConfig};
 use crate::mcp_stdio::{StdioMcpClient, StdioServerConfig};
 use rebon_agent_core::PromptExecutorError;
 use rebon_core::mcp_runtime::McpSessionRequest;

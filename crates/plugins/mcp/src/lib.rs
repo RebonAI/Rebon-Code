@@ -15,8 +15,7 @@ use rebon_kernel::{
 
 mod lifecycle;
 pub mod mcp;
-pub mod mcp_http;
-pub mod mcp_sse;
+pub mod mcp_remote;
 pub mod mcp_stdio;
 pub mod runtime;
 mod session;
@@ -24,8 +23,10 @@ pub mod shared_host;
 mod turn_tools;
 
 pub use mcp::{AggregateMcpClient, InMemoryMcpClient, McpProxyTool, McpTool};
-pub use mcp_http::{HttpMcpClient, HttpServerConfig};
-pub use mcp_sse::{SseMcpClient, SseServerConfig};
+pub use mcp_remote::{
+    HttpMcpClient, HttpServerConfig, RemoteMcpClient, RemoteServerConfig, SseMcpClient,
+    SseServerConfig,
+};
 pub use mcp_stdio::{StdioMcpClient, StdioServerConfig};
 
 /// Stable id: the config key `plugins.mcp.enabled`.
