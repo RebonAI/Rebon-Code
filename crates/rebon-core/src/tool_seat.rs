@@ -15,11 +15,11 @@
 //! engine holding a list of its own.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use rebon_kernel::{Context, Disposer, KernelError, Service};
+use rebon_kernel::{Context, KernelError, SeatRegistry, Service};
 use rebon_tool::{
     McpToolDefinition, PluginToolProvider, Tool, ToolContext, ToolFilter, ToolResolver,
 };
@@ -88,25 +88,22 @@ pub trait SeatToolProvider: Send + Sync {
     fn tools(&self) -> Vec<Arc<dyn Tool>>;
 }
 
+#[derive(Clone)]
 struct ProviderEntry {
-    id: String,
     priority: u16,
-    token: u64,
     active: Arc<AtomicBool>,
     provider: Arc<dyn SeatToolProvider>,
 }
 
 /// Provider registry behind the typed `tool-registry` service.
 pub struct ToolSeat {
-    entries: RwLock<Vec<ProviderEntry>>,
-    next_token: AtomicU64,
+    registry: Arc<SeatRegistry<ProviderEntry>>,
 }
 
 impl ToolSeat {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            entries: RwLock::new(Vec::new()),
-            next_token: AtomicU64::new(1),
+            registry: SeatRegistry::new(TOOL_SEAT_SERVICE),
         })
     }
 
@@ -154,58 +151,36 @@ impl ToolSeat {
         provider: Arc<dyn SeatToolProvider>,
     ) -> Result<(), KernelError> {
         let id = id.trim();
-        if id.is_empty() {
-            return Err(KernelError::Other(
-                "tool-registry provider id must be non-empty".into(),
-            ));
-        }
-        let token = self.next_token.fetch_add(1, Ordering::Relaxed);
         let active = Arc::new(AtomicBool::new(true));
-        {
-            let mut entries = self.entries.write().expect("tool seat poisoned");
-            if entries.iter().any(|entry| entry.id == id) {
-                return Err(KernelError::DuplicateProvider {
-                    plugin: String::new(),
-                    service: format!("{TOOL_SEAT_SERVICE}:{id}"),
-                });
-            }
-            entries.push(ProviderEntry {
-                id: id.to_string(),
+        let active_on_dispose = active.clone();
+        self.registry.register_scoped_sorted(
+            ctx,
+            &format!("tool provider({id})"),
+            id,
+            ProviderEntry {
                 priority,
-                token,
-                active: active.clone(),
+                active,
                 provider,
-            });
-            entries.sort_by(|left, right| {
-                left.priority
-                    .cmp(&right.priority)
-                    .then_with(|| left.id.cmp(&right.id))
-            });
-        }
-
-        let weak = Arc::downgrade(self);
-        let id_for_dispose = id.to_string();
-        ctx.effect_labeled(&format!("tool provider({id})"), move || {
-            Disposer::new(move || {
-                active.store(false, Ordering::Release);
-                if let Some(seat) = weak.upgrade() {
-                    seat.entries
-                        .write()
-                        .expect("tool seat poisoned")
-                        .retain(|entry| !(entry.id == id_for_dispose && entry.token == token));
-                }
-            })
-        });
-        Ok(())
+            },
+            |entries| {
+                entries.sort_by(|left, right| {
+                    left.provider()
+                        .priority
+                        .cmp(&right.provider().priority)
+                        .then_with(|| left.id().cmp(right.id()))
+                });
+            },
+            move || active_on_dispose.store(false, Ordering::Release),
+        )
     }
 
     fn entries(&self) -> Vec<(Arc<AtomicBool>, Arc<dyn SeatToolProvider>)> {
-        self.entries
-            .read()
-            .expect("tool seat poisoned")
-            .iter()
-            .map(|entry| (entry.active.clone(), entry.provider.clone()))
-            .collect()
+        self.registry.read(|entries| {
+            entries
+                .iter()
+                .map(|entry| (entry.provider().active.clone(), entry.provider().provider.clone()))
+                .collect()
+        })
     }
 }
 

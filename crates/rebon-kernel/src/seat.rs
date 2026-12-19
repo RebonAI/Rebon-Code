@@ -24,7 +24,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
-use crate::{Disposer, KernelError};
+use crate::{Context, Disposer, KernelError};
 
 /// Stable machine-readable codes for arbitration failures. They prefix the
 /// `Display` output so JSON-plane consumers can match on them.
@@ -63,10 +63,21 @@ impl SeatError {
     }
 }
 
-struct SeatEntry<P> {
+/// One registered provider inside a [`SeatRegistry`].
+pub struct SeatEntry<P> {
     id: String,
     token: u64,
     provider: P,
+}
+
+impl<P> SeatEntry<P> {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn provider(&self) -> &P {
+        &self.provider
+    }
 }
 
 /// Provider registry for one arbitrated single-slot seat.
@@ -99,6 +110,41 @@ impl<P: Clone + Send + Sync + 'static> SeatRegistry<P> {
     /// ctx.effect_labeled("web provider(exa)", || registry.register("exa", provider)?);
     /// ```
     pub fn register(self: &Arc<Self>, id: &str, provider: P) -> Result<Disposer, KernelError> {
+        let seat = self.seat;
+        let trimmed = id.trim();
+        self.register_with(
+            id,
+            provider,
+            |entries| {
+                if entries.iter().any(|e| e.id == trimmed) {
+                    return Err(KernelError::DuplicateProvider {
+                        plugin: String::new(),
+                        service: format!("{seat}:{trimmed}"),
+                    });
+                }
+                Ok(())
+            },
+            |_| {},
+            || {},
+        )
+    }
+
+    /// Register a provider with custom conflict validation, ordering, and
+    /// disposal hook. The returned [`Disposer`] removes only this exact
+    /// token-guarded registration after invoking `on_dispose`.
+    pub fn register_with<C, S, D>(
+        self: &Arc<Self>,
+        id: &str,
+        provider: P,
+        check_conflict: C,
+        sort_entries: S,
+        on_dispose: D,
+    ) -> Result<Disposer, KernelError>
+    where
+        C: FnOnce(&[SeatEntry<P>]) -> Result<(), KernelError>,
+        S: FnOnce(&mut Vec<SeatEntry<P>>),
+        D: FnOnce() + Send + 'static,
+    {
         let id = id.trim();
         if id.is_empty() {
             return Err(KernelError::Other(format!(
@@ -109,21 +155,18 @@ impl<P: Clone + Send + Sync + 'static> SeatRegistry<P> {
         let token = self.next_token.fetch_add(1, Ordering::Relaxed);
         {
             let mut entries = self.entries.write().unwrap();
-            if entries.iter().any(|e| e.id == id) {
-                return Err(KernelError::DuplicateProvider {
-                    plugin: String::new(),
-                    service: format!("{}:{id}", self.seat),
-                });
-            }
+            check_conflict(&entries)?;
             entries.push(SeatEntry {
                 id: id.to_string(),
                 token,
                 provider,
             });
+            sort_entries(&mut entries);
         }
         let weak = Arc::downgrade(self);
         let id = id.to_string();
         Ok(Disposer::new(move || {
+            on_dispose();
             if let Some(registry) = weak.upgrade() {
                 registry
                     .entries
@@ -132,6 +175,74 @@ impl<P: Clone + Send + Sync + 'static> SeatRegistry<P> {
                     .retain(|e| !(e.id == id && e.token == token));
             }
         }))
+    }
+
+    /// Register a provider and attach its [`Disposer`] to `ctx` under `effect_label`.
+    pub fn register_scoped_with<C, S, D>(
+        self: &Arc<Self>,
+        ctx: &Context,
+        effect_label: &str,
+        id: &str,
+        provider: P,
+        check_conflict: C,
+        sort_entries: S,
+        on_dispose: D,
+    ) -> Result<(), KernelError>
+    where
+        C: FnOnce(&[SeatEntry<P>]) -> Result<(), KernelError>,
+        S: FnOnce(&mut Vec<SeatEntry<P>>),
+        D: FnOnce() + Send + 'static,
+    {
+        let disposer = self.register_with(id, provider, check_conflict, sort_entries, on_dispose)?;
+        ctx.effect_labeled(effect_label, || disposer);
+        Ok(())
+    }
+
+    /// Register a provider with standard unique-id checking and attach its
+    /// [`Disposer`] to `ctx`.
+    pub fn register_scoped_sorted<S, D>(
+        self: &Arc<Self>,
+        ctx: &Context,
+        effect_label: &str,
+        id: &str,
+        provider: P,
+        sort_entries: S,
+        on_dispose: D,
+    ) -> Result<(), KernelError>
+    where
+        S: FnOnce(&mut Vec<SeatEntry<P>>),
+        D: FnOnce() + Send + 'static,
+    {
+        let seat = self.seat;
+        let trimmed = id.trim();
+        self.register_scoped_with(
+            ctx,
+            effect_label,
+            id,
+            provider,
+            |entries| {
+                if entries.iter().any(|e| e.id == trimmed) {
+                    return Err(KernelError::DuplicateProvider {
+                        plugin: String::new(),
+                        service: format!("{seat}:{trimmed}"),
+                    });
+                }
+                Ok(())
+            },
+            sort_entries,
+            on_dispose,
+        )
+    }
+
+    /// Run `f` under a shared read lock over the registered entries.
+    pub fn read<R>(&self, f: impl FnOnce(&[SeatEntry<P>]) -> R) -> R {
+        let entries = self.entries.read().unwrap();
+        f(&entries)
+    }
+
+    /// Whether a provider with `id` is currently registered.
+    pub fn has(&self, id: &str) -> bool {
+        self.read(|entries| entries.iter().any(|e| e.id == id))
     }
 
     /// Registered provider ids, in registration order.

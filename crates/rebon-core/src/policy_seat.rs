@@ -55,12 +55,12 @@ use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::FutureExt;
 use rebon_hooks::{HookEffect, HookEvent, HookInvocationContext};
-use rebon_kernel::{Context, Disposer, KernelError, Service};
+use rebon_kernel::{Context, Disposer, KernelError, SeatRegistry, Service};
 
 use crate::turn_hook::Order;
 
@@ -277,9 +277,16 @@ impl Service for PolicyEventSeatService {
 /// settings hook runtime, whose configuration is a session's cwd —
 /// belong in [`PolicySources::local`] instead, so two sessions sharing a
 /// process never answer each other's events.
-#[derive(Default)]
 pub struct PolicyEventSeat {
-    entries: RwLock<Vec<PolicyEntry>>,
+    registry: Arc<SeatRegistry<PolicyEntry>>,
+}
+
+impl Default for PolicyEventSeat {
+    fn default() -> Self {
+        Self {
+            registry: SeatRegistry::new(POLICY_EVENT_SEAT_SERVICE),
+        }
+    }
 }
 
 impl PolicyEventSeat {
@@ -296,47 +303,35 @@ impl PolicyEventSeat {
         subscriber: Arc<dyn PolicySubscriber>,
     ) -> Result<Disposer, KernelError> {
         let id = id.trim();
-        if id.is_empty() {
-            return Err(KernelError::Other(
-                "policy-events subscriber id must be non-empty".into(),
-            ));
-        }
         let active = Arc::new(AtomicBool::new(true));
-        {
-            let mut entries = self.entries.write().expect("policy event seat poisoned");
-            if entries.iter().any(|entry| entry.id == id) {
-                return Err(KernelError::DuplicateProvider {
-                    plugin: String::new(),
-                    service: format!("{POLICY_EVENT_SEAT_SERVICE}:{id}"),
-                });
-            }
-            entries.push(PolicyEntry {
+        let active_on_dispose = active.clone();
+        self.registry.register_with(
+            id,
+            PolicyEntry {
                 id: id.to_string(),
                 order,
-                active: active.clone(),
+                active,
                 subscriber,
-            });
-            entries.sort_by(|left, right| {
-                left.order
-                    .cmp(&right.order)
-                    .then_with(|| left.id.cmp(&right.id))
-            });
-        }
-
-        let weak = Arc::downgrade(self);
-        let id_for_dispose = id.to_string();
-        let registered = active.clone();
-        Ok(Disposer::new(move || {
-            active.store(false, Ordering::Release);
-            if let Some(seat) = weak.upgrade() {
-                seat.entries
-                    .write()
-                    .expect("policy event seat poisoned")
-                    .retain(|entry| {
-                        entry.id != id_for_dispose || !Arc::ptr_eq(&entry.active, &registered)
+            },
+            |entries| {
+                if entries.iter().any(|entry| entry.id() == id) {
+                    return Err(KernelError::DuplicateProvider {
+                        plugin: String::new(),
+                        service: format!("{POLICY_EVENT_SEAT_SERVICE}:{id}"),
                     });
-            }
-        }))
+                }
+                Ok(())
+            },
+            |entries| {
+                entries.sort_by(|left, right| {
+                    left.provider()
+                        .order
+                        .cmp(&right.provider().order)
+                        .then_with(|| left.id().cmp(right.id()))
+                });
+            },
+            move || active_on_dispose.store(false, Ordering::Release),
+        )
     }
 
     /// Register a subscriber as an effect of `ctx`, so unloading the
@@ -354,20 +349,18 @@ impl PolicyEventSeat {
     }
 
     pub fn subscriber_ids(&self) -> Vec<String> {
-        self.entries
-            .read()
-            .expect("policy event seat poisoned")
-            .iter()
-            .filter(|entry| entry.active.load(Ordering::Acquire))
-            .map(|entry| entry.id.clone())
-            .collect()
+        self.registry.read(|entries| {
+            entries
+                .iter()
+                .filter(|entry| entry.provider().active.load(Ordering::Acquire))
+                .map(|entry| entry.id().to_string())
+                .collect()
+        })
     }
 
     fn snapshot(&self) -> Vec<PolicyEntry> {
-        self.entries
-            .read()
-            .expect("policy event seat poisoned")
-            .clone()
+        self.registry
+            .read(|entries| entries.iter().map(|entry| entry.provider().clone()).collect())
     }
 }
 

@@ -19,10 +19,9 @@
 #![forbid(unsafe_code)]
 
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
-use rebon_kernel::{Context, Disposer, KernelError, Service};
+use rebon_kernel::{Context, KernelError, SeatRegistry, Service};
 pub use rebon_slash_commands::{Category, CommandKind, CommandSpec, Surface, Surfaces};
 
 /// The seat's service name, for the `provides` / `inject` lists a
@@ -128,22 +127,15 @@ pub struct RegisteredCommand {
     pub owner: String,
 }
 
-struct Entry {
-    token: u64,
-    command: RegisteredCommand,
-}
-
 /// The registry behind the `command-registry` service.
 pub struct CommandSeat {
-    entries: RwLock<Vec<Entry>>,
-    next_token: AtomicU64,
+    registry: Arc<SeatRegistry<RegisteredCommand>>,
 }
 
 impl Default for CommandSeat {
     fn default() -> Self {
         Self {
-            entries: RwLock::new(Vec::new()),
-            next_token: AtomicU64::new(0),
+            registry: SeatRegistry::new(Self::NAME),
         }
     }
 }
@@ -158,8 +150,6 @@ impl CommandSeat {
     ///
     /// Refused with [`KernelError::DuplicateProvider`] when any spelling of
     /// `spec` — its name or an alias — already names a registered command.
-    /// Two commands answering to one token would mean whichever registered
-    /// first wins, silently, and that is the drift the seat exists to end.
     pub fn register(
         self: &Arc<Self>,
         ctx: &Context,
@@ -172,42 +162,41 @@ impl CommandSeat {
                 "command-registry: a command needs a name".to_string(),
             ));
         }
-        let token = self.next_token.fetch_add(1, Ordering::Relaxed);
         let owner = ctx.label().to_string();
-        {
-            let mut entries = self.entries.write().unwrap();
-            let clash = entries.iter().find_map(|entry| {
-                spec.spellings()
-                    .find(|spelling| entry.command.spec.matches(spelling))
-                    .map(|spelling| (spelling.to_string(), entry.command.spec.name.to_string()))
-            });
-            if let Some((spelling, taken_by)) = clash {
-                return Err(KernelError::DuplicateProvider {
-                    plugin: owner,
-                    service: format!("{}:/{spelling} (already /{taken_by})", Self::NAME),
+        let command = RegisteredCommand {
+            spec,
+            handler,
+            owner: owner.clone(),
+        };
+        let check_spec = command.spec.clone();
+        self.registry.register_scoped_with(
+            ctx,
+            &format!("command(/{name})"),
+            &name,
+            command,
+            |entries| {
+                let clash = entries.iter().find_map(|entry| {
+                    check_spec
+                        .spellings()
+                        .find(|spelling| entry.provider().spec.matches(spelling))
+                        .map(|spelling| {
+                            (
+                                spelling.to_string(),
+                                entry.provider().spec.name.to_string(),
+                            )
+                        })
                 });
-            }
-            entries.push(Entry {
-                token,
-                command: RegisteredCommand {
-                    spec,
-                    handler,
-                    owner,
-                },
-            });
-        }
-        let weak = Arc::downgrade(self);
-        ctx.effect_labeled(&format!("command(/{name})"), || {
-            Disposer::new(move || {
-                if let Some(seat) = weak.upgrade() {
-                    seat.entries
-                        .write()
-                        .unwrap()
-                        .retain(|entry| entry.token != token);
+                if let Some((spelling, taken_by)) = clash {
+                    return Err(KernelError::DuplicateProvider {
+                        plugin: owner,
+                        service: format!("{}:/{spelling} (already /{taken_by})", Self::NAME),
+                    });
                 }
-            })
-        });
-        Ok(())
+                Ok(())
+            },
+            |_| {},
+            || {},
+        )
     }
 
     /// The seat's service name.
@@ -216,37 +205,37 @@ impl CommandSeat {
     /// The command a typed token names, by name or alias. Case-insensitive,
     /// like [`CommandSpec::matches`].
     pub fn find(&self, token: &str) -> Option<RegisteredCommand> {
-        self.entries
-            .read()
-            .unwrap()
-            .iter()
-            .find(|entry| entry.command.spec.matches(token))
-            .map(|entry| entry.command.clone())
+        self.registry.read(|entries| {
+            entries
+                .iter()
+                .find(|entry| entry.provider().spec.matches(token))
+                .map(|entry| entry.provider().clone())
+        })
     }
 
     /// The commands one surface offers, in registration order.
     pub fn for_surface(&self, surface: Surface) -> Vec<RegisteredCommand> {
-        self.entries
-            .read()
-            .unwrap()
-            .iter()
-            .filter(|entry| entry.command.spec.available_on(surface))
-            .map(|entry| entry.command.clone())
-            .collect()
+        self.registry.read(|entries| {
+            entries
+                .iter()
+                .filter(|entry| entry.provider().spec.available_on(surface))
+                .map(|entry| entry.provider().clone())
+                .collect()
+        })
     }
 
     /// Every registered command, in registration order.
     pub fn all(&self) -> Vec<RegisteredCommand> {
-        self.entries
-            .read()
-            .unwrap()
-            .iter()
-            .map(|entry| entry.command.clone())
-            .collect()
+        self.registry.read(|entries| {
+            entries
+                .iter()
+                .map(|entry| entry.provider().clone())
+                .collect()
+        })
     }
 
     pub fn len(&self) -> usize {
-        self.entries.read().unwrap().len()
+        self.registry.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -354,6 +343,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use rebon_kernel::Kernel;
 
     fn explain(spec: CommandSpec) -> (CommandSpec, CommandHandler) {

@@ -34,10 +34,9 @@
 //! sections themselves (`query::session_prompt`), so a register or unregister
 //! mid-session re-renders the frozen planes rather than serving stale bytes.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
-use rebon_kernel::{Context, Disposer, KernelError, Service};
+use rebon_kernel::{Context, KernelError, SeatRegistry, Service};
 
 use crate::system_prompt::PromptPlane;
 
@@ -315,12 +314,6 @@ where
     }
 }
 
-struct ProviderEntry {
-    id: String,
-    token: u64,
-    provider: Arc<dyn PromptSectionProvider>,
-}
-
 /// Typed definition for the kernel's `prompt-sections` seat.
 ///
 /// Like the attachment seat, the interface is the seat itself: a plugin
@@ -335,15 +328,13 @@ impl Service for PromptSeatService {
 
 /// Provider registry behind the typed `prompt-sections` service.
 pub struct PromptSeat {
-    entries: RwLock<Vec<ProviderEntry>>,
-    next_token: AtomicU64,
+    registry: Arc<SeatRegistry<Arc<dyn PromptSectionProvider>>>,
 }
 
 impl PromptSeat {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            entries: RwLock::new(Vec::new()),
-            next_token: AtomicU64::new(1),
+            registry: SeatRegistry::new(PROMPT_SEAT_SERVICE),
         })
     }
 
@@ -357,51 +348,19 @@ impl PromptSeat {
         provider: Arc<dyn PromptSectionProvider>,
     ) -> Result<(), KernelError> {
         let id = id.trim();
-        if id.is_empty() {
-            return Err(KernelError::Other(
-                "prompt-sections provider id must be non-empty".into(),
-            ));
-        }
-        let token = self.next_token.fetch_add(1, Ordering::Relaxed);
-        {
-            let mut entries = self.entries.write().expect("prompt seat poisoned");
-            if entries.iter().any(|entry| entry.id == id) {
-                return Err(KernelError::DuplicateProvider {
-                    plugin: String::new(),
-                    service: format!("{PROMPT_SEAT_SERVICE}:{id}"),
-                });
-            }
-            entries.push(ProviderEntry {
-                id: id.to_string(),
-                token,
-                provider,
-            });
-            entries.sort_by(|left, right| left.id.cmp(&right.id));
-        }
-
-        let weak = Arc::downgrade(self);
-        let id_for_dispose = id.to_string();
-        ctx.effect_labeled(&format!("prompt sections({id})"), move || {
-            Disposer::new(move || {
-                if let Some(seat) = weak.upgrade() {
-                    seat.entries
-                        .write()
-                        .expect("prompt seat poisoned")
-                        .retain(|entry| !(entry.id == id_for_dispose && entry.token == token));
-                }
-            })
-        });
-        Ok(())
+        self.registry.register_scoped_sorted(
+            ctx,
+            &format!("prompt sections({id})"),
+            id,
+            provider,
+            |entries| entries.sort_by(|left, right| left.id().cmp(right.id())),
+            || {},
+        )
     }
 
     /// Provider ids currently on the seat, in id order.
     pub fn provider_ids(&self) -> Vec<String> {
-        self.entries
-            .read()
-            .expect("prompt seat poisoned")
-            .iter()
-            .map(|entry| entry.id.clone())
-            .collect()
+        self.registry.ids()
     }
 
     /// Every section the providers contribute for `subject`, in render
@@ -409,12 +368,8 @@ impl PromptSeat {
     /// register or unregister while another answers.
     pub fn sections_for(&self, subject: &PromptSubject) -> Vec<PluginPromptSection> {
         let providers: Vec<Arc<dyn PromptSectionProvider>> = self
-            .entries
-            .read()
-            .expect("prompt seat poisoned")
-            .iter()
-            .map(|entry| entry.provider.clone())
-            .collect();
+            .registry
+            .read(|entries| entries.iter().map(|entry| entry.provider().clone()).collect());
         let mut sections: Vec<PluginPromptSection> = providers
             .iter()
             .flat_map(|provider| provider.sections_for(subject))
@@ -428,12 +383,8 @@ impl PromptSeat {
     /// [`Self::sections_for`].
     pub fn injected_files(&self, cwd: &str) -> Vec<InjectedPromptFile> {
         let providers: Vec<Arc<dyn PromptSectionProvider>> = self
-            .entries
-            .read()
-            .expect("prompt seat poisoned")
-            .iter()
-            .map(|entry| entry.provider.clone())
-            .collect();
+            .registry
+            .read(|entries| entries.iter().map(|entry| entry.provider().clone()).collect());
         providers
             .iter()
             .flat_map(|provider| provider.injected_files(cwd))

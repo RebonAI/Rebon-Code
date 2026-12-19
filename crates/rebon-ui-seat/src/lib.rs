@@ -24,11 +24,10 @@ pub mod ids;
 pub mod input;
 
 use std::any::Any;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use rebon_dialog::model::DialogModel;
-use rebon_kernel::{Context, Disposer, KernelError, Service};
+use rebon_kernel::{Context, KernelError, SeatRegistry, Service};
 
 /// Service definition of the seat. `Interface` is the seat itself:
 /// consumers look the seat service up on the kernel context and get the
@@ -136,23 +135,21 @@ impl std::fmt::Debug for DialogDef {
     }
 }
 
+#[derive(Clone)]
 struct Entry {
-    token: u64,
     def: DialogDef,
     owner: String,
 }
 
 /// The registry behind the `ui-registry` service.
 pub struct UiSeat {
-    entries: RwLock<Vec<Entry>>,
-    next_token: AtomicU64,
+    registry: Arc<SeatRegistry<Entry>>,
 }
 
 impl Default for UiSeat {
     fn default() -> Self {
         Self {
-            entries: RwLock::new(Vec::new()),
-            next_token: AtomicU64::new(0),
+            registry: SeatRegistry::new(Self::NAME),
         }
     }
 }
@@ -167,10 +164,6 @@ impl UiSeat {
 
     /// Register a dialog on `ctx`. The registration is an effect of the
     /// context: disposing it unregisters the dialog.
-    ///
-    /// Refused with [`KernelError::DuplicateProvider`] when the id is
-    /// already registered. Two panels answering to one id would mean
-    /// whichever registered first wins, silently.
     pub fn register_dialog(
         self: &Arc<Self>,
         ctx: &Context,
@@ -183,69 +176,61 @@ impl UiSeat {
             ));
         }
         let owner = ctx.label().to_string();
-        let token = self.next_token.fetch_add(1, Ordering::Relaxed);
-        {
-            let mut entries = self.entries.write().unwrap();
-            if let Some(taken) = entries.iter().find(|entry| entry.def.id == id) {
-                return Err(KernelError::DuplicateProvider {
-                    plugin: owner,
-                    service: format!("{}:{id} (already owned by {})", Self::NAME, taken.owner),
-                });
-            }
-            entries.push(Entry { token, def, owner });
-        }
-        let weak = Arc::downgrade(self);
-        ctx.effect_labeled(&format!("dialog({id})"), || {
-            Disposer::new(move || {
-                if let Some(seat) = weak.upgrade() {
-                    seat.entries
-                        .write()
-                        .unwrap()
-                        .retain(|entry| entry.token != token);
+        let entry = Entry {
+            def,
+            owner: owner.clone(),
+        };
+        self.registry.register_scoped_with(
+            ctx,
+            &format!("dialog({id})"),
+            id,
+            entry,
+            |entries| {
+                if let Some(taken) = entries.iter().find(|entry| entry.id() == id) {
+                    return Err(KernelError::DuplicateProvider {
+                        plugin: owner,
+                        service: format!(
+                            "{}:{id} (already owned by {})",
+                            Self::NAME,
+                            taken.provider().owner
+                        ),
+                    });
                 }
-            })
-        });
-        Ok(())
+                Ok(())
+            },
+            |_| {},
+            || {},
+        )
     }
 
     /// Build the dialog registered as `id`. `None` when nothing is
     /// registered under that id, or when the factory declined.
     pub fn open(&self, id: &str, args: DialogArgs) -> Option<Box<dyn DialogModel>> {
-        let factory = {
-            let entries = self.entries.read().unwrap();
-            entries
-                .iter()
-                .find(|entry| entry.def.id == id)
-                .map(|entry| entry.def.factory.clone())?
-        };
+        let factory = self.registry.get(id)?.def.factory;
         factory(args)
     }
 
     /// Whether a dialog is registered under `id`.
     pub fn has(&self, id: &str) -> bool {
-        self.entries
-            .read()
-            .unwrap()
-            .iter()
-            .any(|entry| entry.def.id == id)
+        self.registry.has(id)
     }
 
     /// Every registered dialog id, in registration order.
     pub fn ids(&self) -> Vec<&'static str> {
-        self.entries
-            .read()
-            .unwrap()
-            .iter()
-            .map(|entry| entry.def.id)
-            .collect()
+        self.registry.read(|entries| {
+            entries
+                .iter()
+                .map(|entry| entry.provider().def.id)
+                .collect()
+        })
     }
 
     pub fn len(&self) -> usize {
-        self.entries.read().unwrap().len()
+        self.registry.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.registry.is_empty()
     }
 }
 

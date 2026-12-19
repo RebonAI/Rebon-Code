@@ -33,11 +33,11 @@
 //! the plugin and the producer leaves the seat, and a poller already handed to
 //! a turn in flight goes quiet rather than outliving its provider.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use rebon_api::Message as ApiMessage;
-use rebon_kernel::{Context, Disposer, KernelError, Service};
+use rebon_kernel::{Context, KernelError, SeatRegistry, Service};
 use rebon_session_state::ServerState;
 
 #[cfg(test)]
@@ -367,10 +367,9 @@ pub trait SeatAttachmentProducer: Send + Sync {
     ) -> Option<Arc<dyn AttachmentPoller>>;
 }
 
+#[derive(Clone)]
 struct ProducerEntry {
-    id: String,
     order: u16,
-    token: u64,
     active: Arc<AtomicBool>,
     producer: Arc<dyn SeatAttachmentProducer>,
 }
@@ -390,15 +389,13 @@ impl Service for AttachmentSeatService {
 
 /// Producer registry behind the typed `attachment-producers` service.
 pub struct AttachmentSeat {
-    entries: RwLock<Vec<ProducerEntry>>,
-    next_token: AtomicU64,
+    registry: Arc<SeatRegistry<ProducerEntry>>,
 }
 
 impl AttachmentSeat {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            entries: RwLock::new(Vec::new()),
-            next_token: AtomicU64::new(1),
+            registry: SeatRegistry::new(ATTACHMENT_SEAT_SERVICE),
         })
     }
 
@@ -414,61 +411,39 @@ impl AttachmentSeat {
         producer: Arc<dyn SeatAttachmentProducer>,
     ) -> Result<(), KernelError> {
         let id = id.trim();
-        if id.is_empty() {
-            return Err(KernelError::Other(
-                "attachment-producers provider id must be non-empty".into(),
-            ));
-        }
         let order = order.as_u16();
-        let token = self.next_token.fetch_add(1, Ordering::Relaxed);
         let active = Arc::new(AtomicBool::new(true));
-        {
-            let mut entries = self.entries.write().expect("attachment seat poisoned");
-            if entries.iter().any(|entry| entry.id == id) {
-                return Err(KernelError::DuplicateProvider {
-                    plugin: String::new(),
-                    service: format!("{ATTACHMENT_SEAT_SERVICE}:{id}"),
-                });
-            }
-            entries.push(ProducerEntry {
-                id: id.to_string(),
+        let active_on_dispose = active.clone();
+        self.registry.register_scoped_sorted(
+            ctx,
+            &format!("attachment producer({id})"),
+            id,
+            ProducerEntry {
                 order,
-                token,
-                active: active.clone(),
+                active,
                 producer,
-            });
-            entries.sort_by(|left, right| {
-                left.order
-                    .cmp(&right.order)
-                    .then_with(|| left.id.cmp(&right.id))
-            });
-        }
-
-        let weak = Arc::downgrade(self);
-        let id_for_dispose = id.to_string();
-        ctx.effect_labeled(&format!("attachment producer({id})"), move || {
-            Disposer::new(move || {
-                active.store(false, Ordering::Release);
-                if let Some(seat) = weak.upgrade() {
-                    seat.entries
-                        .write()
-                        .expect("attachment seat poisoned")
-                        .retain(|entry| !(entry.id == id_for_dispose && entry.token == token));
-                }
-            })
-        });
-        Ok(())
+            },
+            |entries| {
+                entries.sort_by(|left, right| {
+                    left.provider()
+                        .order
+                        .cmp(&right.provider().order)
+                        .then_with(|| left.id().cmp(right.id()))
+                });
+            },
+            move || active_on_dispose.store(false, Ordering::Release),
+        )
     }
 
     /// Provider ids currently on the seat, in poll order.
     pub fn provider_ids(&self) -> Vec<String> {
-        self.entries
-            .read()
-            .expect("attachment seat poisoned")
-            .iter()
-            .filter(|entry| entry.active.load(Ordering::Acquire))
-            .map(|entry| entry.id.clone())
-            .collect()
+        self.registry.read(|entries| {
+            entries
+                .iter()
+                .filter(|entry| entry.provider().active.load(Ordering::Acquire))
+                .map(|entry| entry.id().to_string())
+                .collect()
+        })
     }
 
     /// The pollers this session's turn should run, in poll order. Each is
@@ -478,13 +453,13 @@ impl AttachmentSeat {
         &self,
         binding: &SessionAttachmentBinding,
     ) -> Vec<Arc<dyn AttachmentPoller>> {
-        let entries: Vec<(Arc<AtomicBool>, Arc<dyn SeatAttachmentProducer>)> = self
-            .entries
-            .read()
-            .expect("attachment seat poisoned")
-            .iter()
-            .map(|entry| (entry.active.clone(), entry.producer.clone()))
-            .collect();
+        let entries: Vec<(Arc<AtomicBool>, Arc<dyn SeatAttachmentProducer>)> =
+            self.registry.read(|entries| {
+                entries
+                    .iter()
+                    .map(|entry| (entry.provider().active.clone(), entry.provider().producer.clone()))
+                    .collect()
+            });
         entries
             .into_iter()
             .filter(|(active, _)| active.load(Ordering::Acquire))

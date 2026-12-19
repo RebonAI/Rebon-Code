@@ -63,5 +63,5 @@ pub use kernel::{Kernel, UnloadError, UnloadOptions, UnloadReport};
 pub use plugin::{Plugin, PluginMeta, SettingKey, SettingType, SETTINGS_SERVICE};
 pub use process::{install_process_registry, process_kernel, process_registry, AlreadyInstalled};
 pub use registry::{DesiredSet, PluginRegistry, PluginStatus, ReconcileReport, RegistryError};
-pub use seat::{SeatError, SeatRegistry};
+pub use seat::{SeatEntry, SeatError, SeatRegistry};
 pub use service::{JsonService, Service, ServiceLease};

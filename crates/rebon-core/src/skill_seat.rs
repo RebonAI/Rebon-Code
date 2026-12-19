@@ -17,10 +17,9 @@
 //! skill whose `required-tools` left with the plugin stops being listed and
 //! refuses to run, which is the half that matters.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
-use rebon_kernel::{Context, Disposer, KernelError, Service};
+use rebon_kernel::{Context, KernelError, SeatRegistry, Service};
 
 pub const SKILL_SEAT_SERVICE: &str = "skill-bundles";
 
@@ -73,29 +72,20 @@ impl Service for SkillSeatService {
     const NAME: &'static str = SKILL_SEAT_SERVICE;
 }
 
-struct BundleEntry {
-    token: u64,
-    bundle: SkillBundle,
-}
-
 /// Registry behind the typed `skill-bundles` service.
 pub struct SkillSeat {
-    entries: RwLock<Vec<BundleEntry>>,
-    next_token: AtomicU64,
+    registry: Arc<SeatRegistry<SkillBundle>>,
 }
 
 impl SkillSeat {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            entries: RwLock::new(Vec::new()),
-            next_token: AtomicU64::new(1),
+            registry: SeatRegistry::new(SKILL_SEAT_SERVICE),
         })
     }
 
     /// Register `bundle` for `provider` on `ctx`. The registration is an
-    /// effect of the context and leaves the seat when `ctx` is disposed. A
-    /// second bundle with the same name is a conflict: two plugins would be
-    /// writing one directory.
+    /// effect of the context and leaves the seat when `ctx` is disposed.
     pub fn register(
         self: &Arc<Self>,
         ctx: &Context,
@@ -103,41 +93,30 @@ impl SkillSeat {
         bundle: SkillBundle,
     ) -> Result<(), KernelError> {
         bundle.validate().map_err(KernelError::Other)?;
-        let token = self.next_token.fetch_add(1, Ordering::Relaxed);
-        {
-            let mut entries = self.entries.write().expect("skill seat poisoned");
-            if entries.iter().any(|entry| entry.bundle.name == bundle.name) {
-                return Err(KernelError::DuplicateProvider {
-                    plugin: provider.to_string(),
-                    service: format!("{SKILL_SEAT_SERVICE}:{}", bundle.name),
-                });
-            }
-            entries.push(BundleEntry { token, bundle });
-        }
-
-        let weak = Arc::downgrade(self);
-        ctx.effect_labeled(&format!("skill bundle({})", bundle.name), move || {
-            Disposer::new(move || {
-                if let Some(seat) = weak.upgrade() {
-                    seat.entries
-                        .write()
-                        .expect("skill seat poisoned")
-                        .retain(|entry| entry.token != token);
+        self.registry.register_scoped_with(
+            ctx,
+            &format!("skill bundle({})", bundle.name),
+            bundle.name,
+            bundle,
+            |entries| {
+                if entries.iter().any(|entry| entry.id() == bundle.name) {
+                    return Err(KernelError::DuplicateProvider {
+                        plugin: provider.to_string(),
+                        service: format!("{SKILL_SEAT_SERVICE}:{}", bundle.name),
+                    });
                 }
-            })
-        });
-        Ok(())
+                Ok(())
+            },
+            |_| {},
+            || {},
+        )
     }
 
     /// Every registered bundle, ordered by name.
     pub fn bundles(&self) -> Vec<SkillBundle> {
         let mut bundles: Vec<SkillBundle> = self
-            .entries
-            .read()
-            .expect("skill seat poisoned")
-            .iter()
-            .map(|entry| entry.bundle)
-            .collect();
+            .registry
+            .read(|entries| entries.iter().map(|entry| *entry.provider()).collect());
         bundles.sort_by(|left, right| left.name.cmp(right.name));
         bundles
     }

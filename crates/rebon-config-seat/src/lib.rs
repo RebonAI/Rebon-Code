@@ -28,10 +28,9 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
-use rebon_kernel::{Context, Disposer, KernelError, Service};
+use rebon_kernel::{Context, KernelError, SeatRegistry, Service};
 pub use rebon_types::{ConfigOption, ConfigOptionType, ConfigOptionValue};
 
 /// The seat's service name, for the `provides` / `inject` lists a
@@ -175,18 +174,24 @@ where
     }
 }
 
+#[derive(Clone)]
 struct Entry {
-    token: u64,
     spec: ConfigOptionSpec,
     provider: Arc<dyn ConfigOptionProvider>,
     owner: String,
 }
 
 /// The registry behind the settings panel's Config tab.
-#[derive(Default)]
 pub struct ConfigSeat {
-    entries: RwLock<Vec<Entry>>,
-    next_token: AtomicU64,
+    registry: Arc<SeatRegistry<Entry>>,
+}
+
+impl Default for ConfigSeat {
+    fn default() -> Self {
+        Self {
+            registry: SeatRegistry::new(Self::NAME),
+        }
+    }
 }
 
 impl ConfigSeat {
@@ -199,10 +204,6 @@ impl ConfigSeat {
 
     /// Register an option on `ctx`. The registration is an effect of the
     /// context: disposing it removes the row.
-    ///
-    /// Refused with [`KernelError::DuplicateProvider`] when the id is already
-    /// registered. Two rows under one id would mean whichever registered first
-    /// wins an apply, silently, and the front ends dispatch by id.
     pub fn register(
         self: &Arc<Self>,
         ctx: &Context,
@@ -215,88 +216,67 @@ impl ConfigSeat {
                 "config-options: an option needs an id".to_string(),
             ));
         }
-        let token = self.next_token.fetch_add(1, Ordering::Relaxed);
         let owner = ctx.label().to_string();
-        {
-            let mut entries = self.entries.write().unwrap();
-            if let Some(taken) = entries.iter().find(|entry| entry.spec.id == id) {
-                return Err(KernelError::DuplicateProvider {
-                    plugin: owner,
-                    service: format!("{}:{id} (already held by {})", Self::NAME, taken.owner),
-                });
-            }
-            entries.push(Entry {
-                token,
-                spec: ConfigOptionSpec {
-                    id: id.clone(),
-                    ..spec
-                },
-                provider,
-                owner,
-            });
-        }
-        let weak = Arc::downgrade(self);
-        ctx.effect_labeled(&format!("config-option({id})"), || {
-            Disposer::new(move || {
-                if let Some(seat) = weak.upgrade() {
-                    seat.entries
-                        .write()
-                        .unwrap()
-                        .retain(|entry| entry.token != token);
+        let entry = Entry {
+            spec: ConfigOptionSpec {
+                id: id.clone(),
+                ..spec
+            },
+            provider,
+            owner: owner.clone(),
+        };
+        self.registry.register_scoped_with(
+            ctx,
+            &format!("config-option({id})"),
+            &id,
+            entry,
+            |entries| {
+                if let Some(taken) = entries.iter().find(|entry| entry.id() == id) {
+                    return Err(KernelError::DuplicateProvider {
+                        plugin: owner,
+                        service: format!(
+                            "{}:{id} (already held by {})",
+                            Self::NAME,
+                            taken.provider().owner
+                        ),
+                    });
                 }
-            })
-        });
-        Ok(())
+                Ok(())
+            },
+            |_| {},
+            || {},
+        )
     }
 
     /// Every registered row, with its value and choices read now.
-    ///
-    /// Registration order, which is the order the panel shows: whoever
-    /// registered first is first, so the built-in rows keep their order and a
-    /// plugin's rows arrive under them.
     pub fn options(&self, session: Option<&str>) -> Vec<ConfigOption> {
-        self.entries
-            .read()
-            .unwrap()
-            .iter()
-            .map(|entry| ConfigOption {
-                id: entry.spec.id.clone(),
-                name: entry.spec.name.clone(),
-                description: entry.spec.description.clone(),
-                category: entry.spec.category.clone(),
-                option_type: entry.spec.option_type,
-                current_value: entry.provider.current(session),
-                options: entry.provider.choices(session),
-            })
-            .collect()
+        self.registry.read(|entries| {
+            entries
+                .iter()
+                .map(|entry| {
+                    let item = entry.provider();
+                    ConfigOption {
+                        id: item.spec.id.clone(),
+                        name: item.spec.name.clone(),
+                        description: item.spec.description.clone(),
+                        category: item.spec.category.clone(),
+                        option_type: item.spec.option_type,
+                        current_value: item.provider.current(session),
+                        options: item.provider.choices(session),
+                    }
+                })
+                .collect()
+        })
     }
 
     /// Whether an id is registered at all.
     pub fn has(&self, id: &str) -> bool {
-        self.entries
-            .read()
-            .unwrap()
-            .iter()
-            .any(|entry| entry.spec.id == id)
+        self.registry.has(id)
     }
 
     /// Apply a value to one row.
-    ///
-    /// An unregistered id is an `Err` rather than a silent no-op: it means a
-    /// front end dispatched on an id nothing owns, which the user would
-    /// otherwise see as a setting that refuses to change for no reason.
-    ///
-    /// The provider is called without the lock held. Applying persists, and a
-    /// persist that decided to re-read the seat under a held write lock would
-    /// deadlock a settings write against the panel drawing behind it.
     pub fn apply(&self, session: Option<&str>, id: &str, value: &str) -> Result<(), String> {
-        let provider = {
-            let entries = self.entries.read().unwrap();
-            entries
-                .iter()
-                .find(|entry| entry.spec.id == id)
-                .map(|entry| Arc::clone(&entry.provider))
-        };
+        let provider = self.registry.get(id).map(|entry| entry.provider);
         match provider {
             Some(provider) => provider.apply(session, value),
             None => Err(format!("no setting is registered under `{id}`")),
@@ -305,11 +285,11 @@ impl ConfigSeat {
 
     /// How many rows are registered.
     pub fn len(&self) -> usize {
-        self.entries.read().unwrap().len()
+        self.registry.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.registry.is_empty()
     }
 }
 

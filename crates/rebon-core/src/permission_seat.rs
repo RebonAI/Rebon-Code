@@ -26,10 +26,10 @@
 //! denies everything that would prompt, and a rule claiming a tool "must reach
 //! a human" is another reason it prompts, so `dontAsk` still refuses it.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
-use rebon_kernel::{Context, Disposer, KernelError, Service};
+use rebon_kernel::{Context, KernelError, SeatRegistry, Service};
 use rebon_tool::ToolContext;
 use serde_json::Value;
 
@@ -204,9 +204,8 @@ impl PermissionRules {
     }
 }
 
+#[derive(Clone)]
 struct RuleEntry {
-    id: String,
-    token: u64,
     active: Arc<AtomicBool>,
     rule: Arc<dyn PermissionRule>,
 }
@@ -221,15 +220,13 @@ impl Service for PermissionRuleSeatService {
 
 /// Rule registry behind the typed `permission-rules` service.
 pub struct PermissionRuleSeat {
-    entries: RwLock<Vec<RuleEntry>>,
-    next_token: AtomicU64,
+    registry: Arc<SeatRegistry<RuleEntry>>,
 }
 
 impl PermissionRuleSeat {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            entries: RwLock::new(Vec::new()),
-            next_token: AtomicU64::new(1),
+            registry: SeatRegistry::new(PERMISSION_RULE_SEAT_SERVICE),
         })
     }
 
@@ -242,68 +239,39 @@ impl PermissionRuleSeat {
         rule: Arc<dyn PermissionRule>,
     ) -> Result<(), KernelError> {
         let id = id.trim();
-        if id.is_empty() {
-            return Err(KernelError::Other(
-                "permission-rules provider id must be non-empty".into(),
-            ));
-        }
-        let token = self.next_token.fetch_add(1, Ordering::Relaxed);
         let active = Arc::new(AtomicBool::new(true));
-        {
-            let mut entries = self.entries.write().expect("permission rule seat poisoned");
-            if entries.iter().any(|entry| entry.id == id) {
-                return Err(KernelError::DuplicateProvider {
-                    plugin: String::new(),
-                    service: format!("{PERMISSION_RULE_SEAT_SERVICE}:{id}"),
-                });
-            }
-            entries.push(RuleEntry {
-                id: id.to_string(),
-                token,
-                active: active.clone(),
-                rule,
-            });
-            entries.sort_by(|left, right| left.id.cmp(&right.id));
-        }
-
-        let weak = Arc::downgrade(self);
-        let id_for_dispose = id.to_string();
-        ctx.effect_labeled(&format!("permission rule({id})"), move || {
-            Disposer::new(move || {
-                active.store(false, Ordering::Release);
-                if let Some(seat) = weak.upgrade() {
-                    seat.entries
-                        .write()
-                        .expect("permission rule seat poisoned")
-                        .retain(|entry| !(entry.id == id_for_dispose && entry.token == token));
-                }
-            })
-        });
-        Ok(())
+        let active_on_dispose = active.clone();
+        self.registry.register_scoped_sorted(
+            ctx,
+            &format!("permission rule({id})"),
+            id,
+            RuleEntry { active, rule },
+            |entries| entries.sort_by(|left, right| left.id().cmp(right.id())),
+            move || active_on_dispose.store(false, Ordering::Release),
+        )
     }
 
     /// Provider ids currently on the seat, in read order.
     pub fn provider_ids(&self) -> Vec<String> {
-        self.entries
-            .read()
-            .expect("permission rule seat poisoned")
-            .iter()
-            .filter(|entry| entry.active.load(Ordering::Acquire))
-            .map(|entry| entry.id.clone())
-            .collect()
+        self.registry.read(|entries| {
+            entries
+                .iter()
+                .filter(|entry| entry.provider().active.load(Ordering::Acquire))
+                .map(|entry| entry.id().to_string())
+                .collect()
+        })
     }
 
     /// The rules in force right now.
     pub fn rules(&self) -> PermissionRules {
         PermissionRules {
-            rules: self
-                .entries
-                .read()
-                .expect("permission rule seat poisoned")
-                .iter()
-                .filter(|entry| entry.active.load(Ordering::Acquire))
-                .map(|entry| entry.rule.clone())
-                .collect(),
+            rules: self.registry.read(|entries| {
+                entries
+                    .iter()
+                    .filter(|entry| entry.provider().active.load(Ordering::Acquire))
+                    .map(|entry| entry.provider().rule.clone())
+                    .collect()
+            }),
         }
     }
 }
