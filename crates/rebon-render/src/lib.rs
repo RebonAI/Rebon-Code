@@ -172,6 +172,7 @@ pub use peer_message::{session_message_detail_lines, session_message_display};
 #[deny(missing_docs)]
 pub mod project;
 mod rate_limit;
+pub mod session_plan;
 pub mod shell_output;
 #[deny(missing_docs)]
 pub mod simple_messages;

@@ -2016,7 +2016,8 @@ pub struct BackgroundTaskDescriptor {
     pub result: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BackgroundTaskSnapshot {
     pub task: BackgroundTaskDescriptor,
     pub updated_at_ms: u64,
@@ -2373,14 +2374,31 @@ fn apply_background_task_transcript_event(
             tool_use_id,
             name,
             message,
-        } => snapshot
-            .transcript
-            .push(BackgroundTaskTranscriptEntry::ToolProgress {
-                tool_use_id: tool_use_id.clone(),
-                name: name.clone(),
-                message: truncate_background_task_tool_field(message),
-                timestamp_ms,
-            }),
+        } => {
+            let truncated = truncate_background_task_tool_field(message);
+            if let Some(BackgroundTaskTranscriptEntry::ToolProgress {
+                tool_use_id: last_id,
+                name: last_name,
+                message: last_message,
+                timestamp_ms: last_timestamp,
+            }) = snapshot.transcript.last_mut()
+            {
+                if last_id == tool_use_id {
+                    last_name.clone_from(name);
+                    *last_message = truncated;
+                    *last_timestamp = timestamp_ms;
+                    return;
+                }
+            }
+            snapshot
+                .transcript
+                .push(BackgroundTaskTranscriptEntry::ToolProgress {
+                    tool_use_id: tool_use_id.clone(),
+                    name: name.clone(),
+                    message: truncated,
+                    timestamp_ms,
+                });
+        }
         BackgroundTaskEventKind::ToolFinish {
             tool_use_id,
             name,
@@ -2419,34 +2437,68 @@ fn initial_background_task_transcript(
         .unwrap_or_default()
 }
 
-pub fn project_background_task_snapshots(
-    events: &[BackgroundJobEvent],
-) -> Vec<BackgroundTaskSnapshot> {
-    const LOG_CAP: usize = 200;
-    const TRANSCRIPT_CAP: usize = LOG_CAP * 3;
+/// Stateful incremental reducer for `task_live_batch` background job events.
+///
+/// Retains only the current per-task snapshots plus the streaming-tail bits
+/// required to fold appended event suffixes without replaying the full log.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundTaskProjector {
+    tasks: HashMap<String, BackgroundTaskSnapshot>,
+    #[serde(default)]
+    assistant_streaming_tail: HashSet<String>,
+    #[serde(default)]
+    thinking_streaming_tail: HashSet<String>,
+}
 
-    let mut tasks = HashMap::<String, BackgroundTaskSnapshot>::new();
-    let mut assistant_streaming_tail = HashSet::<String>::new();
-    let mut thinking_streaming_tail = HashSet::<String>::new();
-    for outer in events
-        .iter()
-        .filter(|event| event.kind == "task_live_batch")
-    {
-        let Ok(batch) = serde_json::from_value::<BackgroundTaskEventBatch>(outer.data.clone())
-        else {
-            continue;
-        };
+impl BackgroundTaskProjector {
+    pub const LOG_CAP: usize = 200;
+    pub const TRANSCRIPT_CAP: usize = Self::LOG_CAP * 3;
+
+    /// Apply a slice of outer job events, returning the `task_id`s touched by
+    /// `task_live_batch` event entries in order.
+    pub fn apply_events(&mut self, events: &[BackgroundJobEvent]) -> Vec<String> {
+        let mut touched = Vec::new();
+        for outer in events
+            .iter()
+            .filter(|event| event.kind == "task_live_batch")
+        {
+            let Ok(batch) = serde_json::from_value::<BackgroundTaskEventBatch>(outer.data.clone())
+            else {
+                continue;
+            };
+            touched.extend(self.apply_batch(outer.timestamp_ms, batch));
+        }
+        touched
+    }
+
+    /// Apply one decoded `BackgroundTaskEventBatch`, returning the `task_id`s
+    /// touched by event items in this batch.
+    pub fn apply_batch(
+        &mut self,
+        outer_timestamp_ms: u64,
+        batch: BackgroundTaskEventBatch,
+    ) -> Vec<String> {
+        let mut touched = Vec::new();
         for descriptor in batch.reset_tasks {
             let key = descriptor.task_id.clone();
-            let (log_preview, transcript) = tasks
+            let (log_preview, transcript) = self
+                .tasks
                 .get(&key)
-                .map(|snapshot| (snapshot.log_preview.clone(), snapshot.transcript.clone()))
+                .map(|snapshot| {
+                    let transcript = if snapshot.transcript.is_empty() {
+                        initial_background_task_transcript(&descriptor)
+                    } else {
+                        snapshot.transcript.clone()
+                    };
+                    (snapshot.log_preview.clone(), transcript)
+                })
                 .unwrap_or_else(|| (Vec::new(), initial_background_task_transcript(&descriptor)));
-            tasks.insert(
+            self.tasks.insert(
                 key,
                 BackgroundTaskSnapshot {
                     task: descriptor,
-                    updated_at_ms: outer.timestamp_ms,
+                    updated_at_ms: outer_timestamp_ms,
                     log_preview,
                     transcript,
                 },
@@ -2454,14 +2506,23 @@ pub fn project_background_task_snapshots(
         }
         for event in batch.events {
             let key = event.task_id.clone();
+            touched.push(key.clone());
             if let Some(descriptor) = event.task.clone() {
-                let (log_preview, transcript) = tasks
+                let (log_preview, transcript) = self
+                    .tasks
                     .get(&key)
-                    .map(|snapshot| (snapshot.log_preview.clone(), snapshot.transcript.clone()))
+                    .map(|snapshot| {
+                        let transcript = if snapshot.transcript.is_empty() {
+                            initial_background_task_transcript(&descriptor)
+                        } else {
+                            snapshot.transcript.clone()
+                        };
+                        (snapshot.log_preview.clone(), transcript)
+                    })
                     .unwrap_or_else(|| {
                         (Vec::new(), initial_background_task_transcript(&descriptor))
                     });
-                tasks.insert(
+                self.tasks.insert(
                     key.clone(),
                     BackgroundTaskSnapshot {
                         task: descriptor,
@@ -2471,7 +2532,8 @@ pub fn project_background_task_snapshots(
                     },
                 );
             }
-            let snapshot = tasks
+            let snapshot = self
+                .tasks
                 .entry(key.clone())
                 .or_insert_with(|| BackgroundTaskSnapshot {
                     task: BackgroundTaskDescriptor {
@@ -2508,9 +2570,9 @@ pub fn project_background_task_snapshots(
             let is_thinking_stream =
                 matches!(&event.event, BackgroundTaskEventKind::ThinkingDelta { .. });
             let continues_assistant_text =
-                is_assistant_stream && assistant_streaming_tail.contains(&event.task_id);
+                is_assistant_stream && self.assistant_streaming_tail.contains(&event.task_id);
             let continues_thinking =
-                is_thinking_stream && thinking_streaming_tail.contains(&event.task_id);
+                is_thinking_stream && self.thinking_streaming_tail.contains(&event.task_id);
             let continues_log_stream = continues_assistant_text || continues_thinking;
             let has_summary = !summary.trim().is_empty();
             apply_background_task_transcript_event(
@@ -2521,12 +2583,8 @@ pub fn project_background_task_snapshots(
                 &summary,
                 event.timestamp_ms,
             );
-            trim_background_task_transcript(&mut snapshot.transcript, TRANSCRIPT_CAP);
+            trim_background_task_transcript(&mut snapshot.transcript, Self::TRANSCRIPT_CAP);
             if has_summary {
-                // A user message belongs in the live log but is not
-                // agent progress: letting it land in `last_progress`
-                // would replace the last thing the agent itself
-                // reported with the text the user just typed.
                 if !matches!(&event.event, BackgroundTaskEventKind::UserMessage { .. }) {
                     snapshot.task.last_progress = Some(summary.clone());
                 }
@@ -2536,8 +2594,8 @@ pub fn project_background_task_snapshots(
                     }
                 } else {
                     snapshot.log_preview.push(summary);
-                    if snapshot.log_preview.len() > LOG_CAP {
-                        let remove = snapshot.log_preview.len() - LOG_CAP;
+                    if snapshot.log_preview.len() > Self::LOG_CAP {
+                        let remove = snapshot.log_preview.len() - Self::LOG_CAP;
                         snapshot.log_preview.drain(..remove);
                     }
                 }
@@ -2548,14 +2606,14 @@ pub fn project_background_task_snapshots(
                     BackgroundTaskEventKind::AssistantTextDelta { .. }
                 )
             {
-                assistant_streaming_tail.insert(event.task_id.clone());
-                thinking_streaming_tail.remove(&event.task_id);
+                self.assistant_streaming_tail.insert(event.task_id.clone());
+                self.thinking_streaming_tail.remove(&event.task_id);
             } else if has_summary && is_thinking_stream {
-                thinking_streaming_tail.insert(event.task_id.clone());
-                assistant_streaming_tail.remove(&event.task_id);
+                self.thinking_streaming_tail.insert(event.task_id.clone());
+                self.assistant_streaming_tail.remove(&event.task_id);
             } else {
-                assistant_streaming_tail.remove(&event.task_id);
-                thinking_streaming_tail.remove(&event.task_id);
+                self.assistant_streaming_tail.remove(&event.task_id);
+                self.thinking_streaming_tail.remove(&event.task_id);
             }
             match event.event {
                 BackgroundTaskEventKind::Started => {
@@ -2563,11 +2621,6 @@ pub fn project_background_task_snapshots(
                 }
                 BackgroundTaskEventKind::Finished { status, error } => {
                     let is_running = status == "running";
-                    // A resumable worker's Finished event says "running" — the
-                    // task is not terminal. The descriptor riding with the
-                    // event carries the post-turn state and says "idle" for a
-                    // worker parked at its turn boundary; keep that instead of
-                    // flattening it back to "running".
                     if !(is_running && snapshot.task.status == "idle") {
                         snapshot.task.status = status;
                     }
@@ -2585,15 +2638,43 @@ pub fn project_background_task_snapshots(
                 | BackgroundTaskEventKind::TerminalOutput { .. } => {}
             }
         }
+        touched
     }
-    let mut snapshots = tasks.into_values().collect::<Vec<_>>();
-    snapshots.sort_by(|left, right| {
-        left.task
-            .start_time_ms
-            .cmp(&right.task.start_time_ms)
-            .then_with(|| left.task.task_id.cmp(&right.task.task_id))
-    });
-    snapshots
+
+    pub fn tasks(&self) -> &HashMap<String, BackgroundTaskSnapshot> {
+        &self.tasks
+    }
+
+    pub fn tasks_mut(&mut self) -> &mut HashMap<String, BackgroundTaskSnapshot> {
+        &mut self.tasks
+    }
+
+    /// Release transcript and log bodies while keeping task headers/statuses.
+    pub fn shed_transcripts(&mut self) {
+        for snapshot in self.tasks.values_mut() {
+            snapshot.transcript.clear();
+            snapshot.log_preview.clear();
+        }
+    }
+
+    pub fn snapshots(&self) -> Vec<BackgroundTaskSnapshot> {
+        let mut snapshots = self.tasks.values().cloned().collect::<Vec<_>>();
+        snapshots.sort_by(|left, right| {
+            left.task
+                .start_time_ms
+                .cmp(&right.task.start_time_ms)
+                .then_with(|| left.task.task_id.cmp(&right.task.task_id))
+        });
+        snapshots
+    }
+}
+
+pub fn project_background_task_snapshots(
+    events: &[BackgroundJobEvent],
+) -> Vec<BackgroundTaskSnapshot> {
+    let mut projector = BackgroundTaskProjector::default();
+    projector.apply_events(events);
+    projector.snapshots()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
