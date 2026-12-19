@@ -81,13 +81,8 @@ pub static ASYNC_AGENT_ALLOWED_TOOLS: LazyLock<Vec<&'static str>> = LazyLock::ne
     tools
 });
 
-/// Tools available only to a session attached to an Agent Queue.
-///
-/// Queue supervisors otherwise run with the ordinary coding tool set so they
-/// can inspect worker worktrees. Normal sessions must neither advertise nor
-/// dispatch these control-plane tools.
-pub const QUEUE_SESSION_TOOLS: &[&str] =
-    &["QueuePlan", "QueueDispatch", "QueueVerdict", "QueueBlock"];
+/// Retained as empty after Agent Queue was merged into Router tasks.
+pub const QUEUE_SESSION_TOOLS: &[&str] = &[];
 
 /// Tools reserved for the two sides of CEO/coordinator question escalation.
 /// The coordinator receives `ResolveEscalation`; its workers receive
@@ -1478,29 +1473,6 @@ mod tests {
     }
 
     #[test]
-    fn queue_tools_require_a_queue_session() {
-        let normal = normal_session_filter();
-        let queue = queue_session_filter();
-        let coordinator = coordinator_session_filter();
-        let queue_coordinator = coordinator_session_filter_for_queue(true);
-
-        for tool in QUEUE_SESSION_TOOLS {
-            assert!(!normal.allows(tool, &[]), "normal session exposed `{tool}`");
-            assert!(queue.allows(tool, &[]), "queue session denied `{tool}`");
-            assert!(
-                !coordinator.allows(tool, &[]),
-                "non-queue coordinator exposed `{tool}`"
-            );
-            assert!(
-                queue_coordinator.allows(tool, &[]),
-                "queue coordinator denied `{tool}`"
-            );
-        }
-        assert!(queue.allows("Bash", &[]));
-        assert!(!queue_coordinator.allows("Bash", &[]));
-    }
-
-    #[test]
     fn escalation_tools_require_coordinator_roles() {
         let normal = normal_session_filter();
         let queue = queue_session_filter();
@@ -1975,8 +1947,8 @@ mod tests {
     }
 
     #[test]
-    fn validate_worker_report_file_for_implementation_requires_commit_section_when_worktree_enabled(
-    ) {
+    fn validate_worker_report_file_for_implementation_requires_commit_section_when_worktree_enabled()
+     {
         let (_report_dir, path) =
             write_temp_report("implementation-missing", &valid_report_with("Final Status"));
         let validation = validate_worker_report_file_for_task_kind_with_options(
@@ -1994,8 +1966,8 @@ mod tests {
     }
 
     #[test]
-    fn validate_worker_report_file_for_implementation_rejects_empty_commit_section_when_worktree_enabled(
-    ) {
+    fn validate_worker_report_file_for_implementation_rejects_empty_commit_section_when_worktree_enabled()
+     {
         let mut report = valid_report_with("Final Status");
         report.push_str("\n## Implementation Commit\n\n");
         let (_report_dir, path) = write_temp_report("implementation-empty", &report);
@@ -2005,9 +1977,11 @@ mod tests {
             true,
         );
         assert!(!validation.ok);
-        assert!(validation
-            .failure_summary()
-            .contains("Implementation Commit"));
+        assert!(
+            validation
+                .failure_summary()
+                .contains("Implementation Commit")
+        );
     }
 
     #[test]
@@ -2113,9 +2087,11 @@ mod tests {
         );
         let validation = validate_worker_report_file(&path);
         assert!(!validation.ok);
-        assert!(validation
-            .missing_sections
-            .contains(&"Final Status".to_string()));
+        assert!(
+            validation
+                .missing_sections
+                .contains(&"Final Status".to_string())
+        );
     }
 
     #[test]
@@ -2126,21 +2102,31 @@ mod tests {
         );
         let validation = validate_worker_report_file(&path);
         assert!(!validation.ok);
-        assert!(validation
-            .missing_sections
-            .contains(&"Files Changed / Inspected".to_string()));
-        assert!(validation
-            .missing_sections
-            .contains(&"Evidence".to_string()));
-        assert!(validation
-            .missing_sections
-            .contains(&"Verification / Tests".to_string()));
-        assert!(validation
-            .missing_sections
-            .contains(&"Blockers / Assumptions".to_string()));
-        assert!(validation
-            .missing_sections
-            .contains(&"Final Status".to_string()));
+        assert!(
+            validation
+                .missing_sections
+                .contains(&"Files Changed / Inspected".to_string())
+        );
+        assert!(
+            validation
+                .missing_sections
+                .contains(&"Evidence".to_string())
+        );
+        assert!(
+            validation
+                .missing_sections
+                .contains(&"Verification / Tests".to_string())
+        );
+        assert!(
+            validation
+                .missing_sections
+                .contains(&"Blockers / Assumptions".to_string())
+        );
+        assert!(
+            validation
+                .missing_sections
+                .contains(&"Final Status".to_string())
+        );
     }
 
     #[test]
@@ -2173,9 +2159,11 @@ mod tests {
         );
         let validation = validate_worker_report_file(&path);
         assert!(!validation.ok);
-        assert!(validation
-            .missing_sections
-            .contains(&"Files Changed / Inspected".to_string()));
+        assert!(
+            validation
+                .missing_sections
+                .contains(&"Files Changed / Inspected".to_string())
+        );
         assert!(validation.failure_summary().contains("empty bodies"));
     }
 
@@ -2219,9 +2207,11 @@ mod tests {
         );
         let validation = validate_worker_report_file(&path);
         assert!(!validation.ok, "{validation:?}");
-        assert!(validation
-            .missing_sections
-            .contains(&"Evidence".to_string()));
+        assert!(
+            validation
+                .missing_sections
+                .contains(&"Evidence".to_string())
+        );
     }
 
     /// Reports quote shell output and Markdown samples constantly. A
@@ -2251,8 +2241,10 @@ mod tests {
         let validation = validate_worker_report_file("/nonexistent/path/report.md");
         assert!(!validation.ok);
         assert_eq!(validation.size, 0);
-        assert!(validation
-            .missing_sections
-            .contains(&"Final Status".to_string()));
+        assert!(
+            validation
+                .missing_sections
+                .contains(&"Final Status".to_string())
+        );
     }
 }

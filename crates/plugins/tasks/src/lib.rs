@@ -7,8 +7,7 @@
 //! - the task list (`TaskCreate`, `TaskGet`, `TaskList`, `TaskUpdate`,
 //!   `TaskStop`) and its pre-Task predecessor `TodoWrite`;
 //! - the team (`TeamCreate`, `TeamDelete`, `SendMessage`, `ListPeers`);
-//! - the Agent Queue a coordinator drives (`QueuePlan`, `QueueVerdict`,
-//!   `QueueDispatch`, `QueueBlock`).
+//! - the router's task ledger and worker control tools.
 //!
 //! The periodic nudge to use them came with the tools — see [`attachments`] —
 //! and reaches a turn through the kernel's `attachment-producers` seat rather
@@ -25,9 +24,8 @@
 //! | `tasks` (the task files, `TaskContext`) | `ToolContext` carries the list id; [`runtime::TaskRegistry`] mirrors execution into those files |
 //! | `team_files` / `team_mailbox` / `team_manager` (`TeamContext`) | the spawner, the mailbox poller and the TUI read them without this plugin |
 //! | `todo_write` (the todo store) | the TUI's task pane renders it directly |
-//! | `queue` (`QueueContext`) | `ToolContext` hands out the controller the coordinator sets |
 //!
-//! Turning the plugin off takes all twenty-five tools and three attachment
+//! Turning the plugin off takes its tools and three attachment
 //! producers off their process seats. Task runtime state and stores already
 //! created by the session are untouched: the model just loses the plugin
 //! surfaces that read and write them.
@@ -50,9 +48,6 @@ use rebon_ui_seat::{DialogDef, UiSeatService};
 pub mod attachments;
 pub mod list_peers;
 pub mod mailbox;
-pub mod queue_dispatch;
-pub mod queue_plan;
-pub mod queue_verdict;
 pub mod roster;
 pub mod router_tools;
 pub mod runtime;
@@ -77,11 +72,6 @@ pub use mailbox::{
     MailboxAttachmentPoller, MailboxAttachmentProducer, TeammateMailboxMessage,
     TeammateMailboxPoller, drain_teammate_mailbox_for,
 };
-pub use queue_dispatch::{
-    QUEUE_BLOCK_TOOL_NAME, QUEUE_DISPATCH_TOOL_NAME, QueueBlockTool, QueueDispatchTool,
-};
-pub use queue_plan::{QUEUE_PLAN_TOOL_NAME, QueuePlanTool};
-pub use queue_verdict::{QUEUE_VERDICT_TOOL_NAME, QueueVerdictTool};
 pub use roster::{
     RosterAttachmentPoller, RosterAttachmentProducer, render_teammate_roster_context,
 };
@@ -138,10 +128,6 @@ pub fn tools() -> Vec<Arc<dyn rebon_tool::Tool>> {
         Arc::new(TeamDeleteTool),
         Arc::new(SendMessageTool),
         Arc::new(ListPeersTool),
-        Arc::new(QueuePlanTool),
-        Arc::new(QueueVerdictTool),
-        Arc::new(QueueDispatchTool),
-        Arc::new(QueueBlockTool),
         Arc::new(PlanTasksTool),
         Arc::new(CancelTaskTool),
         Arc::new(DispatchWorkerTool),
@@ -168,10 +154,6 @@ pub const TOOL_NAMES: &[&str] = &[
     TEAM_DELETE_TOOL_NAME,
     SEND_MESSAGE_TOOL_NAME,
     LIST_PEERS_TOOL_NAME,
-    QUEUE_PLAN_TOOL_NAME,
-    QUEUE_VERDICT_TOOL_NAME,
-    QUEUE_DISPATCH_TOOL_NAME,
-    QUEUE_BLOCK_TOOL_NAME,
     PLAN_TASKS_TOOL_NAME,
     CANCEL_TASK_TOOL_NAME,
     DISPATCH_WORKER_TOOL_NAME,
@@ -381,10 +363,6 @@ mod tests {
         TEAM_DELETE_TOOL_NAME,
         SEND_MESSAGE_TOOL_NAME,
         LIST_PEERS_TOOL_NAME,
-        QUEUE_PLAN_TOOL_NAME,
-        QUEUE_VERDICT_TOOL_NAME,
-        QUEUE_DISPATCH_TOOL_NAME,
-        QUEUE_BLOCK_TOOL_NAME,
         PLAN_TASKS_TOOL_NAME,
         CANCEL_TASK_TOOL_NAME,
         DISPATCH_WORKER_TOOL_NAME,
@@ -525,8 +503,8 @@ mod tests {
         let (kernel, registry) = boot();
         let seat = seat(&kernel);
 
-        assert_eq!(TOOL_NAMES.len(), 25);
-        assert_eq!(DEFAULT_ON.len(), 24);
+        assert_eq!(TOOL_NAMES.len(), 21);
+        assert_eq!(DEFAULT_ON.len(), 20);
         for name in DEFAULT_ON {
             assert!(
                 seat.resolve(name, None).unwrap().is_some(),

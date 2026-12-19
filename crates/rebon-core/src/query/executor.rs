@@ -494,7 +494,6 @@ pub struct EngineQueryExecutor {
     /// Reaches the other sessions running on this machine. Supplied by the
     /// surface that owns the session host; `None` on a surface with no peers.
     peer_messenger: Option<Arc<dyn rebon_tool::PeerMessenger>>,
-    queue_controller: Option<Arc<dyn rebon_tool::QueueController>>,
     /// How a router session's tools reach its workers.
     worker_control: Option<Arc<dyn rebon_tool::WorkerControl>>,
     escalation_resolver: Option<rebon_tool::EscalationResolver>,
@@ -858,7 +857,6 @@ impl EngineQueryExecutor {
             team_manager: self.team_manager.clone(),
             task_runtime_controller: self.task_runtime_controller.clone(),
             peer_messenger: self.peer_messenger.clone(),
-            queue_controller: self.queue_controller.clone(),
             worker_control: self.worker_control.clone(),
             escalation_resolver: self.escalation_resolver.clone(),
             policy_store: self.policy_store.clone(),
@@ -919,7 +917,6 @@ impl EngineQueryExecutor {
             team_manager: self.team_manager.clone(),
             task_runtime_controller: self.task_runtime_controller.clone(),
             peer_messenger: self.peer_messenger.clone(),
-            queue_controller: self.queue_controller.clone(),
             worker_control: self.worker_control.clone(),
             escalation_resolver: self.escalation_resolver.clone(),
             policy_store: self.policy_store.clone(),
@@ -985,7 +982,6 @@ impl EngineQueryExecutor {
             team_manager: None,
             task_runtime_controller: None,
             peer_messenger: None,
-            queue_controller: None,
             worker_control: None,
             escalation_resolver: None,
             policy_store: None,
@@ -1413,16 +1409,6 @@ impl EngineQueryExecutor {
         self
     }
 
-    /// Attach a [`rebon_tool::QueueController`] so a queue coordinator session
-    /// can read the outline it steers.
-    pub fn with_queue_controller(
-        mut self,
-        controller: Arc<dyn rebon_tool::QueueController>,
-    ) -> Self {
-        self.queue_controller = Some(controller);
-        self
-    }
-
     /// Attach the [`rebon_tool::WorkerControl`] a router session's tools use.
     pub fn with_worker_control(mut self, control: Arc<dyn rebon_tool::WorkerControl>) -> Self {
         self.worker_control = Some(control);
@@ -1599,9 +1585,6 @@ impl EngineQueryExecutor {
             rebon_session::load_session_handle(&self.projects_root, cwd, session_id)
         {
             ctx = ctx.with_peer_handle(handle);
-        }
-        if let Some(controller) = &self.queue_controller {
-            ctx = ctx.with_queue_controller(controller.clone());
         }
         if let Some(control) = &self.worker_control {
             ctx = ctx.with_worker_control(control.clone());
@@ -2189,8 +2172,8 @@ impl EngineQueryExecutor {
                     }
                     rebon_session::TranscriptPromptUuidState::Conflict => {
                         return Err(PromptExecutorError::Execution(format!(
-                        "mobile prompt UUID `{user_uuid}` was already used for different content"
-                    )));
+                            "mobile prompt UUID `{user_uuid}` was already used for different content"
+                        )));
                     }
                 }
             }
@@ -2284,7 +2267,7 @@ impl TurnEventLoop<'_> {
                 .await;
             }
             QueryEvent::IterationComplete { iteration, message } => {
-                return self.on_iteration_complete(iteration, message).await
+                return self.on_iteration_complete(iteration, message).await;
             }
             ref ev @ QueryEvent::ToolDispatchStart {
                 ref tool_use_id,
@@ -2316,7 +2299,7 @@ impl TurnEventLoop<'_> {
             } => {
                 return self
                     .on_tool_dispatch_result(&tool_use_id, name, outcome, error_presentation)
-                    .await
+                    .await;
             }
             QueryEvent::Done {
                 stop_reason,
@@ -2425,7 +2408,7 @@ impl TurnEventLoop<'_> {
                 }
             }
             QueryEvent::AttachmentInjected { iteration, message } => {
-                return self.on_attachment_injected(iteration, message).await
+                return self.on_attachment_injected(iteration, message).await;
             }
             QueryEvent::ContextReset { plan, .. } => {
                 // Context was cleared — TurnControlPlugin will abandon the

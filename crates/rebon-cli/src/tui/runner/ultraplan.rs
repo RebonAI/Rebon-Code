@@ -14,17 +14,17 @@ use rebon_types::{
 
 use crate::session::submit_payload::SubmitPayload;
 use crate::session::ultraplan_run::{
-    detect_manifest_drift_warning, load_ultraplan_manifest_snapshot, parse_execution_cards,
-    persist_ultraplan_run, prepare_execution_context_from_state, status_phase_from_run_phase,
-    ultraplan_context_for_phase, UltraplanPhase, UltraplanStatus,
+    UltraplanPhase, UltraplanStatus, detect_manifest_drift_warning,
+    load_ultraplan_manifest_snapshot, parse_execution_cards, persist_ultraplan_run,
+    prepare_execution_context_from_state, status_phase_from_run_phase, ultraplan_context_for_phase,
 };
 use crate::tui::app::AppState;
 use crate::tui::wiring::TuiEngineSession;
 
 use super::{inject_system_message, repin_transcript_to_bottom};
 use crate::session::commands::ultraplan_prompt::{
-    build_ultraplan_prompt, build_ultraplan_prompt_with_grill_authorization,
-    replace_triggerable_ultraplan_keyword, ultraplan_manifest_path_is_markdown, UltraplanTaskSpec,
+    UltraplanTaskSpec, build_ultraplan_prompt, build_ultraplan_prompt_with_grill_authorization,
+    replace_triggerable_ultraplan_keyword, ultraplan_manifest_path_is_markdown,
 };
 
 pub(super) fn enter_plan_mode_for_ultraplan(app: &mut AppState, session: &TuiEngineSession) {
@@ -808,7 +808,7 @@ pub(super) fn schedule_ultraplan_ceo_submit(
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::{make_test_tui_session, RuntimeModeEnvGuard};
+    use super::super::test_support::{RuntimeModeEnvGuard, make_test_tui_session};
     use super::*;
     use crate::session::ultraplan_run::{capture_execution_artifacts, compare_hash_drift};
     use crate::tui::app::AppState;
@@ -1061,14 +1061,18 @@ mod tests {
         let outcome = restore_ultraplan_run_for_runtime(&mut app, &mut state);
 
         assert!(outcome.restored);
-        assert!(outcome
-            .reconcile_prompt
-            .as_deref()
-            .is_some_and(|text| text.contains("RECONCILE FIRST")));
-        assert!(outcome
-            .reconcile_prompt
-            .as_deref()
-            .is_some_and(|text| text.contains("manifest/custom plan file drift detected")));
+        assert!(
+            outcome
+                .reconcile_prompt
+                .as_deref()
+                .is_some_and(|text| text.contains("RECONCILE FIRST"))
+        );
+        assert!(
+            outcome
+                .reconcile_prompt
+                .as_deref()
+                .is_some_and(|text| text.contains("manifest/custom plan file drift detected"))
+        );
     }
 
     #[test]
@@ -1109,10 +1113,12 @@ mod tests {
         // reconcile and decides what the changed file means.
         assert_eq!(state.phase, RunPhase::AwaitingPlanApproval);
         assert!(state.plan_hash.is_some());
-        assert!(outcome
-            .reconcile_prompt
-            .as_deref()
-            .is_some_and(|text| text.contains("RECONCILE FIRST")));
+        assert!(
+            outcome
+                .reconcile_prompt
+                .as_deref()
+                .is_some_and(|text| text.contains("RECONCILE FIRST"))
+        );
         assert_eq!(
             app.ultraplan_status.as_ref().map(|status| status.phase),
             Some(UltraplanPhase::AwaitingPlanApproval)
@@ -1135,10 +1141,12 @@ mod tests {
         let outcome = restore_ultraplan_run_for_runtime(&mut app, &mut state);
 
         assert!(outcome.restored);
-        assert!(outcome
-            .reconcile_prompt
-            .as_deref()
-            .is_some_and(|text| text.contains("could not be read")));
+        assert!(
+            outcome
+                .reconcile_prompt
+                .as_deref()
+                .is_some_and(|text| text.contains("could not be read"))
+        );
     }
 
     #[test]
@@ -1205,11 +1213,13 @@ mod tests {
 
         maybe_prepare_implicit_ultraplan_submit(&mut app, &session, &mut submit);
 
-        assert!(submit
-            .execution_policy
-            .as_ref()
-            .and_then(|policy| policy.ultraplan.as_ref())
-            .is_some_and(|ctx| ctx.run_id == state.run_id));
+        assert!(
+            submit
+                .execution_policy
+                .as_ref()
+                .and_then(|policy| policy.ultraplan.as_ref())
+                .is_some_and(|ctx| ctx.run_id == state.run_id)
+        );
     }
 
     #[test]
@@ -1278,11 +1288,13 @@ mod tests {
 
         maybe_prepare_implicit_ultraplan_submit(&mut app, &session, &mut submit);
 
-        assert!(submit
-            .execution_policy
-            .as_ref()
-            .and_then(|policy| policy.ultraplan.as_ref())
-            .is_some_and(|ctx| ctx.run_id == "ultraplan-1-sessiona-0"));
+        assert!(
+            submit
+                .execution_policy
+                .as_ref()
+                .and_then(|policy| policy.ultraplan.as_ref())
+                .is_some_and(|ctx| ctx.run_id == "ultraplan-1-sessiona-0")
+        );
         assert!(submit.model_text.is_none());
     }
 
@@ -1331,10 +1343,12 @@ mod tests {
         capture_execution_artifacts(&session.cwd, plan, &mut state);
 
         assert_eq!(state.execution_cards.len(), 1);
-        assert!(state
-            .file_hashes
-            .keys()
-            .any(|key| key.ends_with("card-target.rs")));
+        assert!(
+            state
+                .file_hashes
+                .keys()
+                .any(|key| key.ends_with("card-target.rs"))
+        );
     }
 
     #[test]
@@ -1387,16 +1401,20 @@ mod tests {
         let drift = compare_hash_drift(&state.file_hashes);
 
         assert_eq!(drift.len(), 2);
-        assert!(drift
-            .iter()
-            .any(|record| record.path.ends_with("changed.rs")
-                && matches!(record.kind, HashDriftKind::Changed)
-                && record.current_sha256.is_some()));
-        assert!(drift
-            .iter()
-            .any(|record| record.path.ends_with("missing.rs")
-                && matches!(record.kind, HashDriftKind::Missing)
-                && record.current_sha256.is_none()));
+        assert!(
+            drift
+                .iter()
+                .any(|record| record.path.ends_with("changed.rs")
+                    && matches!(record.kind, HashDriftKind::Changed)
+                    && record.current_sha256.is_some())
+        );
+        assert!(
+            drift
+                .iter()
+                .any(|record| record.path.ends_with("missing.rs")
+                    && matches!(record.kind, HashDriftKind::Missing)
+                    && record.current_sha256.is_none())
+        );
     }
 
     #[test]
@@ -1500,10 +1518,12 @@ mod tests {
         assert!(ctx.allowed_tools.iter().any(|tool| tool == "Workflow"));
         assert!(ctx.allowed_tools.iter().any(|tool| tool == "RunWorkflow"));
         assert!(ctx.denied_tools.iter().any(|tool| tool == "Agent"));
-        assert!(policy
-            .eager_promotions
-            .iter()
-            .any(|tool| tool == "Workflow"));
+        assert!(
+            policy
+                .eager_promotions
+                .iter()
+                .any(|tool| tool == "Workflow")
+        );
     }
 
     #[test]
@@ -1544,10 +1564,12 @@ mod tests {
         let context = UltraplanContext::planning_turn("run", "phase", PolicyMode::Enforce);
 
         assert!(!context.allowed_tools.iter().any(|tool| tool == "Workflow"));
-        assert!(!context
-            .allowed_tools
-            .iter()
-            .any(|tool| tool == "RunWorkflow"));
+        assert!(
+            !context
+                .allowed_tools
+                .iter()
+                .any(|tool| tool == "RunWorkflow")
+        );
         assert!(!context.eager_promotions().contains("Workflow"));
         assert!(!context.eager_promotions().contains("RunWorkflow"));
     }
@@ -1579,9 +1601,11 @@ mod tests {
 
         let warning = match_runtime_resume_session_mode(&mut app, &session, Some("coordinator"));
 
-        assert!(warning
-            .as_deref()
-            .is_some_and(|text| text.contains("Entered coordinator mode")));
+        assert!(
+            warning
+                .as_deref()
+                .is_some_and(|text| text.contains("Entered coordinator mode"))
+        );
         assert!(app.coordinator_mode);
         assert!(session.engine_half.coordinator_mode_handle.get());
 
@@ -1613,18 +1637,18 @@ mod tests {
 
         let warning = match_runtime_resume_session_mode(&mut app, &session, Some("normal"));
 
-        assert!(warning
-            .as_deref()
-            .is_some_and(|text| text.contains("Exited coordinator mode")));
+        assert!(
+            warning
+                .as_deref()
+                .is_some_and(|text| text.contains("Exited coordinator mode"))
+        );
         assert!(!app.coordinator_mode);
         assert!(!session.engine_half.coordinator_mode_handle.get());
         let session_filter = session.engine_half.session_filter_handle.current();
         assert!(session_filter.allows("Read", &[]));
-        assert!(!session_filter.allows("QueuePlan", &[]));
         assert!(!session_filter.allows("ResolveEscalation", &[]));
         let subagent_filter = session.engine_half.subagent_filter_handle.current();
         assert!(subagent_filter.allows("Read", &[]));
-        assert!(!subagent_filter.allows("QueuePlan", &[]));
         assert!(!subagent_filter.allows("EscalateQuestion", &[]));
     }
 
@@ -1651,12 +1675,10 @@ mod tests {
         assert!(!session.engine_half.coordinator_mode_handle.get());
         let session_filter = session.engine_half.session_filter_handle.current();
         assert!(session_filter.allows("Bash", &[]));
-        assert!(session_filter.allows("QueuePlan", &[]));
         assert!(!session_filter.allows("ResolveEscalation", &[]));
         assert!(!session_filter.allows("EscalateQuestion", &[]));
         let subagent_filter = session.engine_half.subagent_filter_handle.current();
         assert!(subagent_filter.allows("Read", &[]));
-        assert!(!subagent_filter.allows("QueuePlan", &[]));
         assert!(!subagent_filter.allows("EscalateQuestion", &[]));
     }
 }

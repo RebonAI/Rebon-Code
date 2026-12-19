@@ -22,14 +22,14 @@ use rebon_core::permission::{
     ChannelPermissionBroker, OutboundPermissionQuery, SharedChannelPermissionBroker,
 };
 use rebon_core::{
+    Engine,
     auto_mode_classifier::ModelAutoModeClassifier,
     policy::PolicyStore,
     query::{EngineQueryExecutor, SharedRuntimeModel},
-    Engine,
 };
 use rebon_harness::{
-    kernel_bootstrap::process_kernel, resolve_command_sandbox, sub_agent_spawner_for_session,
-    RuntimeModel,
+    RuntimeModel, kernel_bootstrap::process_kernel, resolve_command_sandbox,
+    sub_agent_spawner_for_session,
 };
 use rebon_permissions::{
     auto_mode_denials::AutoModeDenialStore,
@@ -37,10 +37,10 @@ use rebon_permissions::{
     types::PermissionMode,
 };
 use rebon_plugin_skill::{
-    load_startup_skills, RegistrySkillCatalog, SkillContext, SkillLoaderConfig, SkillRegistry,
-    SkillState,
+    RegistrySkillCatalog, SkillContext, SkillLoaderConfig, SkillRegistry, SkillState,
+    load_startup_skills,
 };
-use rebon_plugin_tasks::{runtime::TaskRegistry, TaskRegistryResolver};
+use rebon_plugin_tasks::{TaskRegistryResolver, runtime::TaskRegistry};
 use rebon_provider::provider_runtime_cache::ProviderRuntimeCache;
 use rebon_tool::{
     AgentRegistry, Extensions, McpClient, SubAgentRuntimeHandle, SubAgentSpawner,
@@ -351,7 +351,7 @@ impl SessionRuntimeFactory {
         .with_config_error(self.acp_config_error.clone());
         let config_dir = rebon_config::config_home_dir();
         use rebon_plugin_host::kernel_loop_backend::{KernelLoopBackend, KernelLoopConfig};
-        use rebon_plugin_host::loop_host::{loop_backend_id, KNOWN_LOOP_VENDORS};
+        use rebon_plugin_host::loop_host::{KNOWN_LOOP_VENDORS, loop_backend_id};
         for vendor in KNOWN_LOOP_VENDORS {
             let Some(loop_config) = KernelLoopConfig::for_vendor(&config_dir, vendor.id) else {
                 continue;
@@ -681,9 +681,6 @@ fn build_engine_core(inputs: EngineCoreInputs) -> EngineCore {
         .with_turn_skill_catalog(Arc::new(RegistrySkillCatalog::new(skill_registry.clone())))
         .with_task_runtime_controller(task_runtime_controller)
         .with_peer_messenger(peer_messenger)
-        .with_queue_controller(std::sync::Arc::new(
-            crate::queue_controller::PublishedQueueController,
-        ))
         .with_worker_control(std::sync::Arc::new(
             crate::worker_control::HostWorkerControl::new(
                 crate::host::cli_default_store(),

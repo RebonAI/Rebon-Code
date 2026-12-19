@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use tokio::sync::{mpsc, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, mpsc};
 
 /// The process-wide lock every test that swaps an environment variable
 /// takes. Public under `test-support` so a feature plugin's tests can join
@@ -122,7 +122,7 @@ fn existing_file_identity(path: &Path) -> Option<String> {
 fn existing_file_identity(path: &Path) -> Option<String> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
     };
 
     let file = std::fs::File::open(path).ok()?;
@@ -173,7 +173,6 @@ pub mod path_scope;
 pub mod peer;
 pub mod plan_mode;
 pub mod powershell;
-pub mod queue;
 pub mod read;
 mod read_outline;
 mod response_changes;
@@ -181,10 +180,10 @@ pub use response_changes::{changed_earlier_in_response, record_file_change};
 mod search_walk;
 mod shell_failure_marker;
 mod shell_foreground;
-mod shell_result_text;
 pub mod shell_management;
 pub mod shell_preference;
 pub mod shell_process;
+mod shell_result_text;
 pub mod sleep;
 pub mod str_replace_editor;
 pub mod structured_output;
@@ -211,18 +210,17 @@ pub mod write;
 pub use agent::SubAgentContext;
 pub use command_sandbox::{
     BinShell, CommandSandbox, DoctorLevel, DoctorLine, PreparedCommand, RefusingSandbox,
-    SandboxDoctor, SessionSandboxService, SessionSandboxSource, SESSION_SANDBOX_SERVICE,
+    SESSION_SANDBOX_SERVICE, SandboxDoctor, SessionSandboxService, SessionSandboxSource,
 };
 pub use container_sandbox::{
-    ConfineRequest, ConfinedLauncher, ContainerConfinement, ContainerSandboxService,
-    ContainerSandboxSource, CONTAINER_SANDBOX_SERVICE,
+    CONTAINER_SANDBOX_SERVICE, ConfineRequest, ConfinedLauncher, ContainerConfinement,
+    ContainerSandboxService, ContainerSandboxSource,
 };
 pub use cron::CronContext;
 pub use escalation::EscalationContext;
 pub use mcp::McpContext;
 pub use monitor::MonitorContext;
 pub use plan_mode::PlanModeContext;
-pub use queue::QueueContext;
 pub use structured_output::StructuredOutputContext;
 pub use tasks::TaskContext;
 pub use team_manager::TeamContext;
@@ -237,21 +235,20 @@ pub use workflow::WorkflowContext;
 
 pub use agent::workflow_agent_shared_worktree_prompt;
 pub use agent::{
-    agent_call_is_concurrency_safe, agent_input_may_write, agent_registry_selection,
-    append_workflow_agent_shared_worktree_prompt, ensure_agent_id, set_agent_registry_selection,
-    set_sub_agents_enabled, sub_agents_enabled, AgentRegistrySelection, CacheStrategy,
-    ContextRequest, ContextShareMode, FileContextMode, FrozenParentContextCapsule,
+    AGENT_EXTERNAL_PATH_AUTHORIZATION_KIND, AGENT_TOOL_NAME, AgentRegistrySelection, CacheStrategy,
+    ContextRequest, ContextShareMode, DEFAULT_SUB_AGENT_MAX_ITERATIONS, DEFAULT_SUB_AGENT_TYPE,
+    FileContextMode, FrozenParentContextCapsule, SUB_AGENT_SPAWNER_SERVICE, SUB_AGENTS_UNAVAILABLE,
     SubAgentGitMetadata, SubAgentProgressSender, SubAgentResult, SubAgentRuntimeHandle,
     SubAgentSpawner, SubAgentSpawnerRequest, SubAgentSpawnerService, SubAgentSpawnerSource,
     SubAgentSpec, SubAgentTaskKind, ToolResultMode, UnavailableSubAgentSpawner,
-    AGENT_EXTERNAL_PATH_AUTHORIZATION_KIND, AGENT_TOOL_NAME, DEFAULT_SUB_AGENT_MAX_ITERATIONS,
-    DEFAULT_SUB_AGENT_TYPE, SUB_AGENTS_UNAVAILABLE, SUB_AGENT_SPAWNER_SERVICE,
-    WORKFLOW_AGENT_SHARED_WORKTREE_PROMPT,
+    WORKFLOW_AGENT_SHARED_WORKTREE_PROMPT, agent_call_is_concurrency_safe, agent_input_may_write,
+    agent_registry_selection, append_workflow_agent_shared_worktree_prompt, ensure_agent_id,
+    set_agent_registry_selection, set_sub_agents_enabled, sub_agents_enabled,
 };
 pub use external_agent::{
-    compose_external_first_prompt, external_route_for_spec, parse_external_model_spec,
     ExternalRoute, ExternalSubAgentRunner, ExternalTaskEvent, ExternalTaskOutcome,
-    ExternalTaskRequest, ExternalTaskStatus,
+    ExternalTaskRequest, ExternalTaskStatus, compose_external_first_prompt,
+    external_route_for_spec, parse_external_model_spec,
 };
 
 pub use agent_registry::{
@@ -260,94 +257,94 @@ pub use agent_registry::{
 };
 pub use bash::BashTool;
 pub use builtin_agents::{
-    all_builtin_agents, format_agent_line, format_all_agent_lines, resolve_builtin_agent,
-    BuiltInAgentDef, EXPLORE_AGENT_MIN_QUERIES,
+    BuiltInAgentDef, EXPLORE_AGENT_MIN_QUERIES, all_builtin_agents, format_agent_line,
+    format_all_agent_lines, resolve_builtin_agent,
 };
 // PermissionBroker + DenyAskPermissionBroker are defined later in this file.
 pub use core_tools::{
-    builtin_tool_facts, core_tool_set, facts_for_name, file_target_field_for_name,
-    render_tool_kind, render_tool_kind_for_name, tool_kind_for_name, tool_names_of_kind, ToolFacts,
-    CORE_TOOL_COUNT,
+    CORE_TOOL_COUNT, ToolFacts, builtin_tool_facts, core_tool_set, facts_for_name,
+    file_target_field_for_name, render_tool_kind, render_tool_kind_for_name, tool_kind_for_name,
+    tool_names_of_kind,
 };
 pub use cron::tasks::SessionCronStore;
 pub use edit::{EditTool, FILE_EDIT_TOOL_NAME};
 pub use escalation::{
-    format_question_escalation_xml, EscalationAnswer, EscalationId, EscalationRegistry,
-    EscalationResolver, EscalationSource, QuestionEscalation, QuestionEscalationNotification,
-    WorkerEscalationClient,
+    EscalationAnswer, EscalationId, EscalationRegistry, EscalationResolver, EscalationSource,
+    QuestionEscalation, QuestionEscalationNotification, WorkerEscalationClient,
+    format_question_escalation_xml,
 };
 pub use execution_surface::{
-    escalation_preauthorized, execution_surface, is_unattended, set_escalation_preauthorized,
-    set_execution_surface, ExecutionSurface, EXECUTION_SURFACE_ENV_VAR,
+    EXECUTION_SURFACE_ENV_VAR, ExecutionSurface, escalation_preauthorized, execution_surface,
+    is_unattended, set_escalation_preauthorized, set_execution_surface,
 };
 pub use filter::{SharedToolFilter, ToolFilter};
 pub use glob::GlobTool;
 pub use grep::GrepTool;
 pub use invoke_deferred_tool::{
-    InvokeDeferredTool, InvokeDeferredToolInput, INVOKE_DEFERRED_TOOL_NAME,
+    INVOKE_DEFERRED_TOOL_NAME, InvokeDeferredTool, InvokeDeferredToolInput,
 };
 pub use mcp::{
-    build_mcp_tool_name, default_mcp_input_schema, join_closed_servers, normalize_name_for_mcp,
     McpClient, McpClientError, McpShutdownReport, McpToolCall, McpToolDefinition, McpToolResult,
+    build_mcp_tool_name, default_mcp_input_schema, join_closed_servers, normalize_name_for_mcp,
 };
-pub use monitor::{MonitorRegistry, MONITOR_TOOL_NAME};
-pub use multi_edit::{MultiEditTool, FILE_MULTI_EDIT_TOOL_NAME};
+pub use monitor::{MONITOR_TOOL_NAME, MonitorRegistry};
+pub use multi_edit::{FILE_MULTI_EDIT_TOOL_NAME, MultiEditTool};
 /// Notebook tool identity used by lower-layer exposure and permission contracts.
 pub const NOTEBOOK_EDIT_TOOL_NAME: &str = "NotebookEdit";
 pub use plan_mode::{ENTER_PLAN_MODE_TOOL_NAME, EXIT_PLAN_MODE_TOOL_NAME, PLAN_LEDGER_TOOL_NAME};
-pub use powershell::{PowerShellEdition, PowerShellTool, POWERSHELL_TOOL_NAME};
+pub use powershell::{POWERSHELL_TOOL_NAME, PowerShellEdition, PowerShellTool};
 pub use read::ReadTool;
-pub use rebon_types::prompt_profile::{legacy_prompt_profile, PromptProfile, PROMPT_PROFILE_ENV};
-pub use toolset::{shell_toolset, Toolset, TOOLSET_ENV};
+pub use rebon_types::prompt_profile::{PROMPT_PROFILE_ENV, PromptProfile, legacy_prompt_profile};
 pub use rebon_types::{
     CapabilityContext, ExecutionPolicy, PolicyMode, ShellPolicy, UltraplanContext,
 };
 pub use shell_management::{
-    ShellOutputTool, ShellStopTool, SHELL_OUTPUT_TOOL_NAME, SHELL_STOP_TOOL_NAME,
+    SHELL_OUTPUT_TOOL_NAME, SHELL_STOP_TOOL_NAME, ShellOutputTool, ShellStopTool,
 };
 pub use shell_preference::{
-    bash_tool_enabled, powershell_tool_enabled, set_shell_tool_preference, shell_tool_preference,
-    ShellToolPreference, SHELL_TOOL_ENV_VAR,
+    SHELL_TOOL_ENV_VAR, ShellToolPreference, bash_tool_enabled, powershell_tool_enabled,
+    set_shell_tool_preference, shell_tool_preference,
 };
 pub use shell_process::ShellProcessRegistry;
 pub use sleep::SleepTool;
 pub use str_replace_editor::{
-    str_replace_editor_input_schema, StrReplaceEditorTool, STR_REPLACE_EDITOR_DESCRIPTION,
-    STR_REPLACE_EDITOR_TOOL_NAME,
+    STR_REPLACE_EDITOR_DESCRIPTION, STR_REPLACE_EDITOR_TOOL_NAME, StrReplaceEditorTool,
+    str_replace_editor_input_schema,
 };
 pub use structured_output::{
-    validate_structured_output, StructuredOutputChannel, STRUCTURED_OUTPUT_TOOL_NAME,
+    STRUCTURED_OUTPUT_TOOL_NAME, StructuredOutputChannel, validate_structured_output,
 };
 pub use team_files::{
-    add_hidden_pane_id, append_team_member, bind_session_team, clear_current_team_name,
-    clear_session_team_bindings, current_team_name, default_team_name, ensure_session_default_team,
-    format_agent_id, is_session_default_team_name, list_team_files, read_team_file,
-    remove_hidden_pane_id, remove_member_by_agent_id, remove_member_by_pane_id,
+    TeamFile, TeamMember, add_hidden_pane_id, append_team_member, bind_session_team,
+    clear_current_team_name, clear_session_team_bindings, current_team_name, default_team_name,
+    ensure_session_default_team, format_agent_id, is_session_default_team_name, list_team_files,
+    read_team_file, remove_hidden_pane_id, remove_member_by_agent_id, remove_member_by_pane_id,
     remove_session_default_team, sanitize_agent_name, sanitize_team_name, set_current_team_name,
     set_team_member_active, set_team_member_mode, team_file_path, team_name_for_session,
-    write_team_file, TeamFile, TeamMember,
+    write_team_file,
 };
 pub use team_mailbox::{
-    drain_unread_mailbox, drain_unread_mailbox_matching, mailbox_notification, read_mailbox,
-    write_mailbox_message, TeamMailboxMessage,
+    TeamMailboxMessage, drain_unread_mailbox, drain_unread_mailbox_matching, mailbox_notification,
+    read_mailbox, write_mailbox_message,
 };
 pub use team_manager::{
-    MessageDeliveryState, TeamManager, TeamManagerRequest, TeamManagerService, TeamManagerSource,
-    TeammateHandoff, TeammateRosterEntry, TeammateSpawnResult, TeammateSpawnSpec,
-    TEAM_MANAGER_SERVICE,
+    MessageDeliveryState, TEAM_MANAGER_SERVICE, TeamManager, TeamManagerRequest,
+    TeamManagerService, TeamManagerSource, TeammateHandoff, TeammateRosterEntry,
+    TeammateSpawnResult, TeammateSpawnSpec,
 };
 pub use tool_search::{
-    is_tool_search_enabled, ToolSearchIndex, ToolSearchTool, TOOL_SEARCH_TOOL_NAME,
+    TOOL_SEARCH_TOOL_NAME, ToolSearchIndex, ToolSearchTool, is_tool_search_enabled,
 };
-pub use web::{WebSearchDelegate, WEB_FETCH_TOOL_NAME, WEB_SEARCH_TOOL_NAME};
+pub use toolset::{TOOLSET_ENV, Toolset, shell_toolset};
+pub use web::{WEB_FETCH_TOOL_NAME, WEB_SEARCH_TOOL_NAME, WebSearchDelegate};
 pub use workflow::{
-    WorkflowLaunchSpec, WorkflowLaunchStatus, WorkflowLauncher, WorkflowLauncherRequest,
-    WorkflowLauncherService, WorkflowLauncherSource, WorkflowNesting, WorkflowPermissionPreview,
-    WorkflowPermissionReviewCall, WorkflowPermissionReviewPhase, WorkflowTaskRuntimeHandle,
     RUN_WORKFLOW_ALIAS, WORKFLOW_LAUNCHER_SERVICE, WORKFLOW_STRUCTURED_OUTPUT_SCHEMA_KEY,
-    WORKFLOW_TOOL_NAME,
+    WORKFLOW_TOOL_NAME, WorkflowLaunchSpec, WorkflowLaunchStatus, WorkflowLauncher,
+    WorkflowLauncherRequest, WorkflowLauncherService, WorkflowLauncherSource, WorkflowNesting,
+    WorkflowPermissionPreview, WorkflowPermissionReviewCall, WorkflowPermissionReviewPhase,
+    WorkflowTaskRuntimeHandle,
 };
-pub use write::{WriteTool, FILE_WRITE_TOOL_NAME};
+pub use write::{FILE_WRITE_TOOL_NAME, WriteTool};
 
 /// Identity of the teammate that issued a tool call.
 ///
@@ -486,89 +483,6 @@ pub enum MonitorEventDisposition {
     Queued,
     Suppressed,
     AutoStop,
-}
-
-/// Read access to the Agent Queue that owns the calling session.
-///
-/// The queue store has exactly one writer — the app that hosts the queue UI.
-/// It keeps the whole store in memory and persists by overwriting the file
-/// wholesale, so a second process writing `queues.json` would be invisible to
-/// the app and erased by its next save (which runs about once a second while
-/// any row is active). Every mutation therefore has to travel to that single
-/// writer as a request; this trait deliberately exposes reads only, and the
-/// write side will arrive as submitted intents rather than direct stores.
-#[async_trait]
-pub trait QueueController: Send + Sync {
-    /// The queue owned by `session_id`, as a JSON document: rows with their
-    /// status, dependencies, worktree, review boundary and gates.
-    ///
-    /// Takes the session explicitly because a session id is minted after the
-    /// runtime that would hold this controller is built.
-    ///
-    /// `Ok(None)` means that session is not a queue coordinator.
-    async fn queue_plan(&self, session_id: &str) -> Result<Option<serde_json::Value>, String>;
-
-    /// Record a review outcome for one row.
-    ///
-    /// A request, not a store: the single writer applies it. `generation` is
-    /// the row's execution generation as read from the plan — a verdict for a
-    /// round that has already been superseded is rejected rather than applied
-    /// to whatever is running now.
-    async fn submit_verdict(
-        &self,
-        verdict: QueueVerdict<'_>,
-    ) -> Result<QueueVerdictOutcome, String>;
-
-    /// Ask the queue to start one row.
-    ///
-    /// A request, and one the writer is free to refuse: dependencies, the
-    /// concurrency limit and worktree conflicts are the queue's to enforce, not
-    /// the coordinator's to assert. A refusal names the reason.
-    ///
-    /// `worktree` is the coordinator's proposal for where the row should run —
-    /// `auto`, `inherit` or `isolate` — and the writer refuses one it cannot
-    /// honour rather than quietly substituting another.
-    async fn dispatch_row(
-        &self,
-        session_id: &str,
-        row_id: &str,
-        worktree: &str,
-    ) -> Result<QueueVerdictOutcome, String>;
-
-    /// Suspend a row nobody can currently judge.
-    ///
-    /// Frees its concurrency slot without ever satisfying a dependency: rows
-    /// downstream keep waiting, unrelated rows carry on.
-    async fn block_row(
-        &self,
-        session_id: &str,
-        row_id: &str,
-        reason: &str,
-    ) -> Result<QueueVerdictOutcome, String>;
-}
-
-/// A review outcome addressed to one execution of one row.
-#[derive(Debug, Clone, Copy)]
-pub struct QueueVerdict<'a> {
-    pub session_id: &'a str,
-    pub row_id: &'a str,
-    pub generation: u64,
-    pub pass: bool,
-    pub reason: &'a str,
-}
-
-/// What the queue's writer did with a submitted verdict.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum QueueVerdictOutcome {
-    /// Applied to the row.
-    Applied { status: String },
-    /// Refused, with the reason the coordinator needs in order to react —
-    /// a stale generation, an unknown row, a row not awaiting review.
-    Rejected { reason: String },
-    /// Submitted, but the writer did not answer in time. The verdict may still
-    /// land; it is never silently dropped, so this is reported rather than
-    /// presented as success.
-    Unconfirmed,
 }
 
 #[async_trait]
@@ -829,7 +743,7 @@ pub trait UltraplanRunRepository: Send + Sync {
     fn load_current(&self) -> Result<UltraplanRunState, UltraplanRepositoryError>;
 
     fn load_run(&self, run_id: &str)
-        -> Result<Option<UltraplanRunState>, UltraplanRepositoryError>;
+    -> Result<Option<UltraplanRunState>, UltraplanRepositoryError>;
 
     fn compare_and_swap(
         &self,
@@ -865,7 +779,7 @@ pub trait PluginToolProvider: Send + Sync {
 pub trait ToolResolver: Send + Sync {
     /// Resolve the highest-precedence provider for `name`.
     fn resolve(&self, name: &str, filter: Option<&ToolFilter>)
-        -> ToolResult<Option<Arc<dyn Tool>>>;
+    -> ToolResult<Option<Arc<dyn Tool>>>;
 
     /// Enumerate the effective, precedence-deduplicated catalog.
     fn tools(&self, filter: Option<&ToolFilter>) -> ToolResult<Vec<Arc<dyn Tool>>>;
@@ -1121,7 +1035,6 @@ impl std::fmt::Debug for ToolContext {
                 &self.task_runtime_controller().is_some(),
             )
             .field("has_peer_messenger", &self.peer_messenger().is_some())
-            .field("has_queue_controller", &self.queue_controller().is_some())
             .field("team_identity", &self.team_identity())
             .field(
                 "has_permission_mode_provider",
@@ -1542,13 +1455,6 @@ impl ToolContext {
             .as_ref()
     }
 
-    /// Attach a [`QueueController`] so a queue coordinator session can read the
-    /// outline it is steering without depending on the app that owns it.
-    pub fn with_queue_controller(mut self, controller: Arc<dyn QueueController>) -> Self {
-        self.update_extension::<QueueContext>(|queue| queue.controller = Some(controller));
-        self
-    }
-
     pub fn with_team_identity(mut self, identity: TeamIdentityContext) -> Self {
         if self.agent_id.is_none() {
             self.agent_id = Some(identity.agent_id.clone());
@@ -1715,11 +1621,6 @@ impl ToolContext {
     /// Borrow the injected peer messenger, if any.
     pub fn peer_messenger(&self) -> Option<&Arc<dyn PeerMessenger>> {
         self.extension::<PeerContext>()?.messenger.as_ref()
-    }
-
-    /// Borrow the injected queue controller, if any.
-    pub fn queue_controller(&self) -> Option<&Arc<dyn QueueController>> {
-        self.extension::<QueueContext>()?.controller.as_ref()
     }
 
     pub fn team_identity(&self) -> Option<&TeamIdentityContext> {
@@ -2888,11 +2789,11 @@ impl Tool for EchoTool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use rebon_tools_core::file_state::FileState;
     use rebon_tools_core::PermissionRequest;
+    use rebon_tools_core::file_state::FileState;
 
     use super::*;
 
@@ -3427,10 +3328,12 @@ mod tests {
         release_tx.send(()).unwrap();
         writer.await.unwrap().expect("writer");
         let read = reader.await.unwrap().expect("reader");
-        assert!(read["results"][0]["file"]["content"]
-            .as_str()
-            .expect("text content")
-            .contains("after"));
+        assert!(
+            read["results"][0]["file"]["content"]
+                .as_str()
+                .expect("text content")
+                .contains("after")
+        );
     }
 
     #[tokio::test]
@@ -4785,40 +4688,6 @@ mod tests {
         }
     }
 
-    struct StubQueueController;
-
-    #[async_trait]
-    impl QueueController for StubQueueController {
-        async fn queue_plan(&self, _session_id: &str) -> Result<Option<Value>, String> {
-            Ok(None)
-        }
-
-        async fn submit_verdict(
-            &self,
-            _verdict: QueueVerdict<'_>,
-        ) -> Result<QueueVerdictOutcome, String> {
-            Err("stub".to_string())
-        }
-
-        async fn dispatch_row(
-            &self,
-            _session_id: &str,
-            _row_id: &str,
-            _worktree: &str,
-        ) -> Result<QueueVerdictOutcome, String> {
-            Err("stub".to_string())
-        }
-
-        async fn block_row(
-            &self,
-            _session_id: &str,
-            _row_id: &str,
-            _reason: &str,
-        ) -> Result<QueueVerdictOutcome, String> {
-            Err("stub".to_string())
-        }
-    }
-
     /// The cap on direct fields on [`ToolContext`].
     ///
     /// The destructuring is exhaustive on purpose. A new direct field stops
@@ -4889,9 +4758,11 @@ mod tests {
 
     #[test]
     fn auto_mode_extension_round_trips() {
-        assert!(ToolContext::new()
-            .auto_mode_classifier_transcript()
-            .is_none());
+        assert!(
+            ToolContext::new()
+                .auto_mode_classifier_transcript()
+                .is_none()
+        );
 
         let context = ToolContext::new().with_auto_mode_classifier_transcript("recent turns");
         assert_eq!(
@@ -4928,9 +4799,11 @@ mod tests {
                 .map(|capsule| capsule.token_estimate),
             Some(7)
         );
-        assert!(context
-            .with_tool_use_id("tool-use-1")
-            .parallel_agent_write_batch());
+        assert!(
+            context
+                .with_tool_use_id("tool-use-1")
+                .parallel_agent_write_batch()
+        );
     }
 
     #[test]
@@ -4944,10 +4817,12 @@ mod tests {
             context.mcp_tool_definitions().map(|defs| defs.len()),
             Some(0)
         );
-        assert!(context
-            .with_tool_use_id("tool-use-1")
-            .mcp_tool_definitions()
-            .is_some());
+        assert!(
+            context
+                .with_tool_use_id("tool-use-1")
+                .mcp_tool_definitions()
+                .is_some()
+        );
     }
 
     #[test]
@@ -4962,10 +4837,12 @@ mod tests {
 
         assert!(context.web_search_delegate().is_some());
         assert!(context.web_provider_router().is_some());
-        assert!(context
-            .with_tool_use_id("tool-use-1")
-            .web_provider_router()
-            .is_some());
+        assert!(
+            context
+                .with_tool_use_id("tool-use-1")
+                .web_provider_router()
+                .is_some()
+        );
     }
 
     #[test]
@@ -5047,22 +4924,12 @@ mod tests {
 
         let context = ToolContext::new().with_peer_messenger(Arc::new(StubPeerMessenger));
         assert!(context.peer_messenger().is_some());
-        assert!(context
-            .with_tool_use_id("tool-use-1")
-            .peer_messenger()
-            .is_some());
-    }
-
-    #[test]
-    fn queue_extension_round_trips() {
-        assert!(ToolContext::new().queue_controller().is_none());
-
-        let context = ToolContext::new().with_queue_controller(Arc::new(StubQueueController));
-        assert!(context.queue_controller().is_some());
-        assert!(context
-            .with_tool_use_id("tool-use-1")
-            .queue_controller()
-            .is_some());
+        assert!(
+            context
+                .with_tool_use_id("tool-use-1")
+                .peer_messenger()
+                .is_some()
+        );
     }
 
     #[test]
@@ -5106,10 +4973,12 @@ mod tests {
 
         let context = ToolContext::new().with_session_cron_store(SessionCronStore::new());
         assert!(context.session_cron_store().is_some());
-        assert!(context
-            .with_tool_use_id("tool-use-1")
-            .session_cron_store()
-            .is_some());
+        assert!(
+            context
+                .with_tool_use_id("tool-use-1")
+                .session_cron_store()
+                .is_some()
+        );
     }
 
     #[test]
@@ -5165,9 +5034,11 @@ mod tests {
 
         let approved = context.with_exit_plan_mode_approval();
         assert!(approved.exit_plan_mode_approved());
-        assert!(approved
-            .with_tool_use_id("tool-use-1")
-            .exit_plan_mode_approved());
+        assert!(
+            approved
+                .with_tool_use_id("tool-use-1")
+                .exit_plan_mode_approved()
+        );
         assert!(!context.exit_plan_mode_approved());
     }
 
@@ -5178,10 +5049,12 @@ mod tests {
         let context = ToolContext::new()
             .with_structured_output_channel(Arc::new(StructuredOutputChannel::new(None)));
         assert!(context.structured_output_channel().is_some());
-        assert!(context
-            .with_tool_use_id("tool-use-1")
-            .structured_output_channel()
-            .is_some());
+        assert!(
+            context
+                .with_tool_use_id("tool-use-1")
+                .structured_output_channel()
+                .is_some()
+        );
     }
 
     #[test]

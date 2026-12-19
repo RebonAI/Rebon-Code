@@ -43,7 +43,6 @@ pub mod mcp_config;
 pub mod mcp_status;
 pub mod plugin;
 pub mod project_settings;
-pub mod queue_controller;
 pub mod rebon_config;
 pub mod ripgrep;
 pub mod router_group;
