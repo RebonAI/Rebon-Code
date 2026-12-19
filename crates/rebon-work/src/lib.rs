@@ -92,13 +92,17 @@ pub fn requests_dir(home: &Path) -> PathBuf {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskStatus {
-    /// Waiting to be dispatched: for the tasks it depends on, or for room.
+    /// Waiting to be dispatched: for the tasks it depends on, for room, or for
+    /// a person to dispatch it.
     Planned,
     /// A worker is on it.
     Running,
     /// Its worker says it finished; the acceptance check is looking.
     Verifying,
-    /// It passed its acceptance check.
+    /// It passed its acceptance check and waits for a person to approve it or
+    /// send it back for rework.
+    AwaitingApproval,
+    /// It passed its acceptance check (and any required human approval).
     Done,
     /// It cannot go on without a decision: its worker failed or is gone, it
     /// kept failing its acceptance check, or it could not be dispatched.
@@ -112,6 +116,7 @@ impl TaskStatus {
             Self::Planned => "planned",
             Self::Running => "running",
             Self::Verifying => "verifying",
+            Self::AwaitingApproval => "awaiting_approval",
             Self::Done => "done",
             Self::Stuck => "stuck",
             Self::Cancelled => "cancelled",
@@ -122,6 +127,10 @@ impl TaskStatus {
     pub fn is_settled(self) -> bool {
         matches!(self, Self::Done | Self::Stuck | Self::Cancelled)
     }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +166,12 @@ pub struct Task {
     pub depends_on: Vec<String>,
     #[serde(default)]
     pub isolate: bool,
+    /// Wait for a person to approve the finished work before marking it done.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub require_human_approval: bool,
+    /// Hold in `Planned` until a person explicitly dispatches it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub manual_dispatch: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_profile: Option<String>,
     /// The router that planned it; its workers are that router's.
@@ -327,6 +342,10 @@ pub struct NewTask {
     pub depends_on: Vec<String>,
     #[serde(default)]
     pub isolate: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub require_human_approval: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub manual_dispatch: bool,
     #[serde(default)]
     pub model_profile: Option<String>,
     /// An existing worker to take it as its next turn, because its session
@@ -345,6 +364,8 @@ impl NewTask {
             done_when: self.done_when,
             depends_on: self.depends_on,
             isolate: self.isolate,
+            require_human_approval: self.require_human_approval,
+            manual_dispatch: self.manual_dispatch,
             model_profile: self.model_profile,
             router_job_id,
             status: TaskStatus::Planned,
@@ -396,6 +417,58 @@ pub enum WorkRequest {
         reason: Option<String>,
         requested_at_ms: u64,
     },
+    /// Approve a task waiting at a human approval gate, marking it done and
+    /// unblocking downstream tasks.
+    Approve {
+        task_id: String,
+        #[serde(default)]
+        note: Option<String>,
+        requested_at_ms: u64,
+    },
+    /// Send a task awaiting approval (or stuck) back for rework with human
+    /// feedback. Handled by [`apply_rework`] because it talks to the worker.
+    Rework {
+        task_id: String,
+        feedback: String,
+        requested_at_ms: u64,
+    },
+    /// Manually dispatch a held `Planned` (or `Stuck`) task, optionally
+    /// updating its worker, worktree isolation, or model profile.
+    Dispatch {
+        task_id: String,
+        #[serde(default)]
+        worker: Option<String>,
+        #[serde(default)]
+        isolate: Option<bool>,
+        #[serde(default)]
+        model_profile: Option<String>,
+        requested_at_ms: u64,
+    },
+    /// Put a `Stuck` or `Cancelled` task back into `Planned` so the supervisor
+    /// dispatches a fresh worker for it.
+    Retry {
+        task_id: String,
+        requested_at_ms: u64,
+    },
+    /// Edit a `Planned` task before it starts running.
+    Update {
+        task_id: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        goal: Option<String>,
+        #[serde(default)]
+        done_when: Option<String>,
+        #[serde(default)]
+        depends_on: Option<Vec<String>>,
+        #[serde(default)]
+        isolate: Option<bool>,
+        #[serde(default)]
+        require_human_approval: Option<bool>,
+        #[serde(default)]
+        manual_dispatch: Option<bool>,
+        requested_at_ms: u64,
+    },
     /// Give a thread's events to a job from now on.
     Subscribe {
         thread: String,
@@ -423,6 +496,21 @@ impl WorkRequest {
                 requested_at_ms, ..
             }
             | Self::Cancel {
+                requested_at_ms, ..
+            }
+            | Self::Approve {
+                requested_at_ms, ..
+            }
+            | Self::Rework {
+                requested_at_ms, ..
+            }
+            | Self::Dispatch {
+                requested_at_ms, ..
+            }
+            | Self::Retry {
+                requested_at_ms, ..
+            }
+            | Self::Update {
                 requested_at_ms, ..
             }
             | Self::Subscribe {
@@ -574,8 +662,8 @@ pub fn apply_request(ledger: &mut Ledger, request: WorkRequest, now_ms: u64) -> 
             };
             ledger.subscriptions.insert(thread, job_id.clone()) != Some(job_id)
         }
-        // Events need hands; see `route_event`.
-        WorkRequest::Event { .. } => false,
+        // Events and human rework need hands; see `route_event` and `apply_rework`.
+        WorkRequest::Event { .. } | WorkRequest::Rework { .. } => false,
         WorkRequest::Cancel {
             task_id, reason, ..
         } => match ledger.tasks.get_mut(&task_id) {
@@ -585,7 +673,157 @@ pub fn apply_request(ledger: &mut Ledger, request: WorkRequest, now_ms: u64) -> 
             }
             _ => false,
         },
+        WorkRequest::Approve { task_id, note, .. } => match ledger.tasks.get_mut(&task_id) {
+            Some(task) if task.status == TaskStatus::AwaitingApproval => {
+                task.set(TaskStatus::Done, note, now_ms);
+                true
+            }
+            _ => false,
+        },
+        WorkRequest::Dispatch {
+            task_id,
+            worker,
+            isolate,
+            model_profile,
+            ..
+        } => match ledger.tasks.get_mut(&task_id) {
+            Some(task) if matches!(task.status, TaskStatus::Planned | TaskStatus::Stuck) => {
+                let was_stuck = task.status == TaskStatus::Stuck;
+                task.manual_dispatch = false;
+                if let Some(worker) = worker {
+                    task.requested_worker = (!worker.trim().is_empty()).then_some(worker);
+                }
+                if let Some(isolate) = isolate {
+                    task.isolate = isolate;
+                }
+                if let Some(model_profile) = model_profile {
+                    task.model_profile =
+                        (!model_profile.trim().is_empty()).then_some(model_profile);
+                }
+                if was_stuck {
+                    task.worker_job_id = None;
+                    task.verifier_job_id = None;
+                    task.verifier_attempts = 0;
+                    task.rework_rounds = 0;
+                    task.set(TaskStatus::Planned, None, now_ms);
+                } else if task.note.as_deref() == Some(MANUAL_DISPATCH_NOTE) {
+                    task.note = None;
+                }
+                task.record(now_ms, "dispatched manually");
+                true
+            }
+            _ => false,
+        },
+        WorkRequest::Retry { task_id, .. } => match ledger.tasks.get_mut(&task_id) {
+            Some(task) if matches!(task.status, TaskStatus::Stuck | TaskStatus::Cancelled) => {
+                task.manual_dispatch = false;
+                task.worker_job_id = None;
+                task.verifier_job_id = None;
+                task.verifier_attempts = 0;
+                task.rework_rounds = 0;
+                task.set(TaskStatus::Planned, None, now_ms);
+                task.record(now_ms, "retried");
+                true
+            }
+            _ => false,
+        },
+        WorkRequest::Update {
+            task_id,
+            title,
+            goal,
+            done_when,
+            depends_on,
+            isolate,
+            require_human_approval,
+            manual_dispatch,
+            ..
+        } => match ledger.tasks.get_mut(&task_id) {
+            Some(task) if task.status == TaskStatus::Planned => {
+                if let Some(title) = title {
+                    task.title = title;
+                }
+                if let Some(goal) = goal {
+                    task.goal = goal;
+                }
+                if let Some(done_when) = done_when {
+                    task.done_when = done_when;
+                }
+                if let Some(depends_on) = depends_on {
+                    task.depends_on = depends_on;
+                }
+                if let Some(isolate) = isolate {
+                    task.isolate = isolate;
+                }
+                if let Some(require_human_approval) = require_human_approval {
+                    task.require_human_approval = require_human_approval;
+                }
+                if let Some(manual_dispatch) = manual_dispatch {
+                    task.manual_dispatch = manual_dispatch;
+                    if !manual_dispatch && task.note.as_deref() == Some(MANUAL_DISPATCH_NOTE) {
+                        task.note = None;
+                    }
+                }
+                task.record(now_ms, "updated");
+                true
+            }
+            _ => false,
+        },
     }
+}
+
+const MANUAL_DISPATCH_NOTE: &str = "waiting for manual dispatch";
+
+/// Send a task waiting for approval (or stuck) back for rework with human
+/// feedback. If its original worker can take another turn, the feedback goes
+/// straight to that worker; otherwise the task is re-queued into `Planned`
+/// with the feedback appended to its goal so a fresh worker picks it up.
+pub fn apply_rework(
+    ledger: &mut Ledger,
+    request: WorkRequest,
+    now_ms: u64,
+    hands: &mut dyn Hands,
+) -> bool {
+    let WorkRequest::Rework {
+        task_id, feedback, ..
+    } = request
+    else {
+        return false;
+    };
+    let feedback = feedback.trim();
+    if feedback.is_empty() {
+        return false;
+    }
+    let Some(task) = ledger.tasks.get_mut(&task_id) else {
+        return false;
+    };
+    if !matches!(
+        task.status,
+        TaskStatus::AwaitingApproval | TaskStatus::Stuck
+    ) {
+        return false;
+    }
+    let next_round = task.rework_rounds + 1;
+    if task.worker_job_id.is_some() && hands.rework(task, next_round, feedback).is_ok() {
+        task.rework_rounds = next_round;
+        task.verifier_job_id = None;
+        task.set(
+            TaskStatus::Running,
+            Some(format!("human rework: {feedback}")),
+            now_ms,
+        );
+        return true;
+    }
+    task.goal = format!("{}\n\n[Human feedback]\n{feedback}", task.goal.trim_end());
+    task.worker_job_id = None;
+    task.verifier_job_id = None;
+    task.verifier_attempts = 0;
+    task.manual_dispatch = false;
+    task.set(
+        TaskStatus::Planned,
+        Some(format!("re-queued with feedback: {feedback}")),
+        now_ms,
+    );
+    true
 }
 
 /// Where a task's worker stands, as the caller reads its job.
@@ -974,13 +1212,27 @@ fn follow_check(
                 }
             }
         }
-        task.set(TaskStatus::Done, note, now_ms);
-        outcome.changed = true;
         let evidence = if verdict.reason.is_empty() {
             String::new()
         } else {
             format!(": {}", verdict.reason)
         };
+        if task.require_human_approval {
+            let approval_note =
+                note.or_else(|| (!verdict.reason.is_empty()).then(|| verdict.reason.clone()));
+            task.set(TaskStatus::AwaitingApproval, approval_note, now_ms);
+            outcome.changed = true;
+            notice(
+                outcome,
+                task,
+                format!(
+                    "passed its acceptance check and is awaiting human approval{evidence}{kept}"
+                ),
+            );
+            return;
+        }
+        task.set(TaskStatus::Done, note, now_ms);
+        outcome.changed = true;
         notice(
             outcome,
             task,
@@ -1055,19 +1307,30 @@ fn dispatch_ready(
             ))
         })
         .collect();
-    // Worktrees a task is working in or being checked in: nobody else may
-    // carry on there meanwhile.
+    // Worktrees a task is working in, being checked in, or awaiting human
+    // approval in: nobody else may carry on there meanwhile.
     let mut busy: BTreeSet<String> = ledger
         .tasks
         .values()
-        .filter(|task| matches!(task.status, TaskStatus::Running | TaskStatus::Verifying))
+        .filter(|task| {
+            matches!(
+                task.status,
+                TaskStatus::Running | TaskStatus::Verifying | TaskStatus::AwaitingApproval
+            )
+        })
         .filter_map(|task| task.worktree.clone())
         .collect();
-    // Workers an open task is using: none of them takes another meanwhile.
+    // Workers an open task is using (or holding for human approval): none of
+    // them takes another meanwhile.
     let mut engaged: BTreeSet<String> = ledger
         .tasks
         .values()
-        .filter(|task| matches!(task.status, TaskStatus::Running | TaskStatus::Verifying))
+        .filter(|task| {
+            matches!(
+                task.status,
+                TaskStatus::Running | TaskStatus::Verifying | TaskStatus::AwaitingApproval
+            )
+        })
         .filter(|task| task.handed_on_to.is_none())
         .filter_map(|task| task.worker_job_id.clone())
         .collect();
@@ -1110,6 +1373,13 @@ fn dispatch_ready(
             let note = format!("waiting for {}", waiting.join(", "));
             if task.note.as_deref() != Some(note.as_str()) {
                 task.note = Some(note);
+                outcome.changed = true;
+            }
+            continue;
+        }
+        if task.manual_dispatch {
+            if task.note.as_deref() != Some(MANUAL_DISPATCH_NOTE) {
+                task.note = Some(MANUAL_DISPATCH_NOTE.to_string());
                 outcome.changed = true;
             }
             continue;
@@ -1375,14 +1645,14 @@ pub fn rework_message(round: u32, findings: &str) -> String {
     )
 }
 
-/// Whether any task still needs the supervisor: one waiting to be
-/// dispatched, being worked on, or being checked.
+/// Whether any task still needs the supervisor right now: one automatically
+/// waiting to be dispatched, being worked on, or being checked. Tasks held for
+/// manual dispatch or human approval wait for a request (which wakes the
+/// supervisor) rather than keeping it resident idle.
 pub fn has_open_tasks(ledger: &Ledger) -> bool {
     ledger.tasks.values().any(|task| {
-        matches!(
-            task.status,
-            TaskStatus::Planned | TaskStatus::Running | TaskStatus::Verifying
-        )
+        matches!(task.status, TaskStatus::Running | TaskStatus::Verifying)
+            || (task.status == TaskStatus::Planned && !task.manual_dispatch)
     })
 }
 
@@ -1399,6 +1669,8 @@ mod tests {
             done_when: "it is done".into(),
             depends_on: deps.iter().map(|dep| dep.to_string()).collect(),
             isolate: false,
+            require_human_approval: false,
+            manual_dispatch: false,
             model_profile: None,
             worker: None,
         }
@@ -1792,9 +2064,11 @@ mod tests {
                 );
             } else {
                 assert_eq!(ledger.tasks["a"].status, TaskStatus::Stuck);
-                assert!(outcome.notices[0]
-                    .text
-                    .contains("failed its acceptance check 4 times"));
+                assert!(
+                    outcome.notices[0]
+                        .text
+                        .contains("failed its acceptance check 4 times")
+                );
             }
             now += 10;
         }
@@ -1966,10 +2240,12 @@ mod tests {
             hands.carried_on.last().unwrap(),
             &("b".to_string(), Some("/wt/a".to_string()))
         );
-        assert!(ledger.tasks["b"]
-            .history
-            .iter()
-            .any(|event| event.what.contains("context has grown long")));
+        assert!(
+            ledger.tasks["b"]
+                .history
+                .iter()
+                .any(|event| event.what.contains("context has grown long"))
+        );
         assert_eq!(ledger.tasks["a"].handed_on_to, None);
     }
 
@@ -2014,10 +2290,12 @@ mod tests {
             &mut hands,
         );
         assert_eq!(ledger.tasks["b"].status, TaskStatus::Planned);
-        assert!(ledger.tasks["b"]
-            .note
-            .as_deref()
-            .is_some_and(|note| note.contains("w-a")));
+        assert!(
+            ledger.tasks["b"]
+                .note
+                .as_deref()
+                .is_some_and(|note| note.contains("w-a"))
+        );
         assert_eq!(hands.launched, ["a"]);
 
         pass_check(&mut ledger, &mut hands, "a", None, 5);
@@ -2115,5 +2393,151 @@ mod tests {
         let ids: std::collections::BTreeSet<_> = (0..100).map(|_| new_task_id(42)).collect();
         assert_eq!(ids.len(), 100);
         assert!(ids.iter().all(|id| id.starts_with("t-")));
+    }
+
+    #[test]
+    fn human_approval_gate_holds_downstream_until_approved_or_reworked() {
+        let mut ledger = Ledger::default();
+        let mut a = new("a", &[]);
+        a.require_human_approval = true;
+        plan(&mut ledger, vec![a, new("b", &["a"])], 1);
+        let mut hands = Fake::default();
+        run_pass(&mut ledger, &[], 2, 1, &mut hands);
+        assert_eq!(hands.launched, ["a"]);
+
+        // a passes its acceptance check, freezes its worktree, and stops at the human gate.
+        pass_check(&mut ledger, &mut hands, "a", Some("/wt/a"), 3);
+        assert_eq!(ledger.tasks["a"].status, TaskStatus::AwaitingApproval);
+        assert_eq!(
+            ledger.tasks["a"].worktree_commit.as_deref(),
+            Some("c0ffee1")
+        );
+        assert_eq!(ledger.tasks["b"].status, TaskStatus::Planned);
+        assert_eq!(ledger.tasks["b"].note.as_deref(), Some("waiting for a"));
+        assert_eq!(hands.launched, ["a"]);
+
+        // Human sends it back for rework: original worker takes the feedback.
+        assert!(apply_rework(
+            &mut ledger,
+            WorkRequest::Rework {
+                task_id: "a".into(),
+                feedback: "handle empty input".into(),
+                requested_at_ms: 10,
+            },
+            10,
+            &mut hands,
+        ));
+        assert_eq!(ledger.tasks["a"].status, TaskStatus::Running);
+        assert_eq!(hands.reworked.len(), 1);
+        assert_eq!(
+            hands.reworked[0],
+            ("a".into(), 1, "handle empty input".into())
+        );
+
+        // Second pass hits the human gate again, then human approves -> Done & unblocks b.
+        pass_check(&mut ledger, &mut hands, "a", Some("/wt/a"), 20);
+        assert_eq!(ledger.tasks["a"].status, TaskStatus::AwaitingApproval);
+        assert!(apply_request(
+            &mut ledger,
+            WorkRequest::Approve {
+                task_id: "a".into(),
+                note: Some("looks good".into()),
+                requested_at_ms: 30,
+            },
+            30,
+        ));
+        assert_eq!(ledger.tasks["a"].status, TaskStatus::Done);
+        run_pass(
+            &mut ledger,
+            &[worker("w-a", WorkerPhase::Finished)],
+            31,
+            1,
+            &mut hands,
+        );
+        assert_eq!(ledger.tasks["b"].status, TaskStatus::Running);
+    }
+
+    #[test]
+    fn manual_dispatch_waits_for_request_and_supports_update_and_retry() {
+        let mut ledger = Ledger::default();
+        let mut task = new("m", &[]);
+        task.manual_dispatch = true;
+        apply_request(
+            &mut ledger,
+            WorkRequest::Plan {
+                router_job_id: None,
+                tasks: vec![task],
+                requested_at_ms: 1,
+            },
+            1,
+        );
+        let mut hands = Fake::default();
+        run_pass(&mut ledger, &[], 2, 2, &mut hands);
+        assert!(hands.launched.is_empty(), "held until dispatched");
+        assert_eq!(
+            ledger.tasks["m"].note.as_deref(),
+            Some("waiting for manual dispatch")
+        );
+        assert!(
+            !has_open_tasks(&ledger),
+            "held task does not keep supervisor idle"
+        );
+
+        // Update before dispatch.
+        assert!(apply_request(
+            &mut ledger,
+            WorkRequest::Update {
+                task_id: "m".into(),
+                title: Some("refined title".into()),
+                goal: None,
+                done_when: None,
+                depends_on: None,
+                isolate: Some(true),
+                require_human_approval: Some(true),
+                manual_dispatch: None,
+                requested_at_ms: 3,
+            },
+            3,
+        ));
+        assert_eq!(ledger.tasks["m"].title, "refined title");
+        assert!(ledger.tasks["m"].isolate);
+        assert!(ledger.tasks["m"].require_human_approval);
+
+        // Manual dispatch releases it into the next pass.
+        assert!(apply_request(
+            &mut ledger,
+            WorkRequest::Dispatch {
+                task_id: "m".into(),
+                worker: None,
+                isolate: None,
+                model_profile: Some("sonnet".into()),
+                requested_at_ms: 4,
+            },
+            4,
+        ));
+        assert!(has_open_tasks(&ledger));
+        assert_eq!(ledger.tasks["m"].model_profile.as_deref(), Some("sonnet"));
+        run_pass(&mut ledger, &[], 5, 2, &mut hands);
+        assert_eq!(hands.launched, ["m"]);
+
+        // Stuck task can be retried back into Planned.
+        run_pass(
+            &mut ledger,
+            &[worker("w-m", WorkerPhase::Failed("boom".into()))],
+            6,
+            2,
+            &mut hands,
+        );
+        assert_eq!(ledger.tasks["m"].status, TaskStatus::Stuck);
+        assert!(apply_request(
+            &mut ledger,
+            WorkRequest::Retry {
+                task_id: "m".into(),
+                requested_at_ms: 7,
+            },
+            7,
+        ));
+        assert_eq!(ledger.tasks["m"].status, TaskStatus::Planned);
+        assert_eq!(ledger.tasks["m"].worker_job_id, None);
     }
 }

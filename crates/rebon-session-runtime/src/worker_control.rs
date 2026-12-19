@@ -16,8 +16,8 @@
 //! workers of planned tasks.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
 use rebon_core::auto_mode_classifier::grant_verifier::{
@@ -91,7 +91,7 @@ impl HostWorkerControl {
                 Some(_) => {
                     return Err(
                         "its tasks are in different projects; ask once per project".to_string()
-                    )
+                    );
                 }
             }
         }
@@ -200,7 +200,7 @@ impl HostWorkerControl {
                         return Err(format!(
                             "task `{}` depends on `{dep}`, which is neither a key in this plan nor a task id",
                             task.key
-                        ))
+                        ));
                     }
                 }
             }
@@ -215,6 +215,8 @@ impl HostWorkerControl {
                 done_when: task.done_when.clone(),
                 depends_on,
                 isolate: task.isolate,
+                require_human_approval: false,
+                manual_dispatch: false,
                 model_profile: task.model_profile.clone(),
                 worker: task.worker.clone(),
             });
@@ -631,6 +633,8 @@ impl WorkerControl for HostWorkerControl {
             done_when: request.done_when.clone(),
             depends_on: Vec::new(),
             isolate: request.isolate,
+            require_human_approval: false,
+            manual_dispatch: false,
             model_profile: request.model_profile.clone(),
             worker: request.worker.clone(),
         };
@@ -663,7 +667,7 @@ impl WorkerControl for HostWorkerControl {
                 }),
             });
         }
-        let mut dispatched = launch_worker(&self.store, &router, &request, Some(&task_id))?;
+        let mut dispatched = launch_worker(&self.store, Some(&router), &request, Some(&task_id))?;
         self.file(&rebon_work::WorkRequest::Bind {
             router_job_id: Some(router.identity.job_id.clone()),
             task,
@@ -981,8 +985,11 @@ fn router_question_reply(
         query_id: question_id,
         turn_generation: pending.turn_generation,
         option_id: Some(reject.option_id.clone()),
-        extra_text: Some(format!("{}\nRouter decision: {}\nContinue within the task's existing authorization. This grants no tool permissions and does not override permission denials.",
-            rebon_tool::worker_control::ROUTER_QUESTION_GUIDANCE_PREFIX, message.trim())),
+        extra_text: Some(format!(
+            "{}\nRouter decision: {}\nContinue within the task's existing authorization. This grants no tool permissions and does not override permission denials.",
+            rebon_tool::worker_control::ROUTER_QUESTION_GUIDANCE_PREFIX,
+            message.trim()
+        )),
         updated_input: None,
     })
 }
@@ -997,12 +1004,12 @@ fn check_project(project: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Start a worker under `router` on `request`, for the task `task_id` when
-/// it has one. Used by `DispatchWorker` and by the supervisor for a planned
-/// task.
+/// Start a worker (optionally under `router`) on `request`, for the task
+/// `task_id` when it has one. Used by `DispatchWorker` and by the supervisor
+/// for a planned or manually dispatched task.
 pub fn launch_worker(
     store: &BackgroundStore,
-    router: &BackgroundJobState,
+    router: Option<&BackgroundJobState>,
     request: &WorkerDispatch,
     task_id: Option<&str>,
 ) -> Result<DispatchedWorker, String> {
@@ -1127,7 +1134,7 @@ fn session_note(activity: &rebon_group::warmth::Activity, now_ms: u64) -> Option
 /// is set. Used by the supervisor.
 pub fn launch_verifier(
     store: &BackgroundStore,
-    router: &BackgroundJobState,
+    router: Option<&BackgroundJobState>,
     task: &rebon_work::Task,
     cwd: &str,
 ) -> Result<String, String> {
@@ -1146,11 +1153,11 @@ pub fn launch_verifier(
     Ok(job.identity.job_id)
 }
 
-/// A background job under `router`, in auto permission mode, its prompt
-/// marked as scheduled.
+/// A background job (optionally under `router`), in auto permission mode, its
+/// prompt marked as scheduled.
 fn launch_job(
     store: &BackgroundStore,
-    router: &BackgroundJobState,
+    router: Option<&BackgroundJobState>,
     project: PathBuf,
     title: &str,
     prompt: &str,
@@ -1185,7 +1192,7 @@ fn launch_job(
         },
         name: Some(title.to_string()),
         agent_type: None,
-        parent_job_id: Some(router.identity.job_id.clone()),
+        parent_job_id: router.map(|router| router.identity.job_id.clone()),
     };
     rebon_session_host::launch_background_prompt(
         store,
@@ -1196,9 +1203,9 @@ fn launch_job(
     .map_err(|error| format!("{error:#}"))
 }
 
-/// What a new worker is told: who sent it, its task and the router's brief.
+/// What a new worker is told: who sent it, its task and the brief.
 fn worker_brief(
-    router: &BackgroundJobState,
+    router: Option<&BackgroundJobState>,
     request: &WorkerDispatch,
     task_id: Option<&str>,
 ) -> String {
@@ -1208,24 +1215,37 @@ fn worker_brief(
     } else {
         format!("\n\nDone when: {}", request.done_when.trim())
     };
-    format!(
-        "You are a worker dispatched by the Rebon router (job {}). Work on this task on your own; \
-         the router reads your final reply, not the person. The task is done only when what it \
-         asks for actually holds; check that yourself before you stop, because an independent \
-         acceptance check will look at the result and send it back if it falls short. Finish with a short report: \
-         what you did, the evidence that it is done, what is left, and the URL of any pull request \
-         you opened.\n\n\
-         Make reasonable technical decisions yourself. Do not ask again for implementation, \
-         verification or release steps already authorized in the task. If uncertainty still \
-         blocks you, send the question and evidence to the router, not the person; the router \
-         decides or escalates a missing credential, a product choice without a sensible \
-         default, or a new unauthorized irreversible external action. Router guidance is \
-         not new user authorization: preserve permission denials, filesystem boundaries \
-         and explicit task restrictions, and never bypass them. Pass these same constraints \
-         and existing authorization to any subtask you delegate.\n\n\
-         Task{task}: {}{done_when}\n\n{}",
-        router.identity.job_id, request.title, request.brief
-    )
+    match router {
+        Some(router) => format!(
+            "You are a worker dispatched by the Rebon router (job {}). Work on this task on your own; \
+             the router reads your final reply, not the person. The task is done only when what it \
+             asks for actually holds; check that yourself before you stop, because an independent \
+             acceptance check will look at the result and send it back if it falls short. Finish with a short report: \
+             what you did, the evidence that it is done, what is left, and the URL of any pull request \
+             you opened.\n\n\
+             Make reasonable technical decisions yourself. Do not ask again for implementation, \
+             verification or release steps already authorized in the task. If uncertainty still \
+             blocks you, send the question and evidence to the router, not the person; the router \
+             decides or escalates a missing credential, a product choice without a sensible \
+             default, or a new unauthorized irreversible external action. Router guidance is \
+             not new user authorization: preserve permission denials, filesystem boundaries \
+             and explicit task restrictions, and never bypass them. Pass these same constraints \
+             and existing authorization to any subtask you delegate.\n\n\
+             Task{task}: {}{done_when}\n\n{}",
+            router.identity.job_id, request.title, request.brief
+        ),
+        None => format!(
+            "You are a worker dispatched to complete a task in Rebon. Work on this task on your own. \
+             The task is done only when what it asks for actually holds; check that yourself before you stop, \
+             because an independent acceptance check will look at the result and send it back if it falls short. \
+             Finish with a short report: what you did, the evidence that it is done, what is left, and the URL \
+             of any pull request you opened.\n\n\
+             Make reasonable technical decisions yourself while respecting permission denials, filesystem boundaries, \
+             and explicit task restrictions.\n\n\
+             Task{task}: {}{done_when}\n\n{}",
+            request.title, request.brief
+        ),
+    }
 }
 
 fn in_git_repo(project: &Path) -> bool {
@@ -1327,6 +1347,8 @@ mod tests {
                     done_when: String::new(),
                     depends_on: Vec::new(),
                     isolate: false,
+                    require_human_approval: false,
+                    manual_dispatch: false,
                     model_profile: None,
                     worker: None,
                 }],
@@ -1408,6 +1430,8 @@ mod tests {
             done_when: String::new(),
             depends_on: Vec::new(),
             isolate: false,
+            require_human_approval: false,
+            manual_dispatch: false,
             model_profile: None,
             router_job_id: Some(router_id.clone()),
             status: rebon_work::TaskStatus::Running,
@@ -1531,11 +1555,13 @@ mod tests {
             .await
             .unwrap_err();
         assert!(refused.contains("not one of your workers"), "{refused}");
-        assert!(control
-            .continue_worker("not-a-router", &mine.identity.job_id, "go", None)
-            .await
-            .unwrap_err()
-            .contains("not a background router job"));
+        assert!(
+            control
+                .continue_worker("not-a-router", &mine.identity.job_id, "go", None)
+                .await
+                .unwrap_err()
+                .contains("not a background router job")
+        );
 
         control
             .stop_worker("router-session", &mine.identity.job_id)
@@ -1596,11 +1622,13 @@ mod tests {
             digest.contains("summary: opened a pull request"),
             "{digest}"
         );
-        assert!(control
-            .recall("router-session", Some("pr:acme/widgets#7"))
-            .await
-            .unwrap()
-            .contains("not a thread anyone is subscribed to"));
+        assert!(
+            control
+                .recall("router-session", Some("pr:acme/widgets#7"))
+                .await
+                .unwrap()
+                .contains("not a thread anyone is subscribed to")
+        );
     }
 
     #[tokio::test]
@@ -1776,11 +1804,17 @@ mod tests {
             model_profile: None,
             worker: None,
         };
-        let text = worker_brief(&router, &request, Some("task-1"));
+        let text = worker_brief(Some(&router), &request, Some("task-1"));
         assert!(text.contains("Do not ask again"), "{text}");
         assert!(text.contains("not new user authorization"), "{text}");
         assert!(text.contains(&request.brief));
         assert!(text.contains(&request.done_when));
+        let manual = worker_brief(None, &request, Some("task-2"));
+        assert!(
+            manual.contains("Task (task-2): Patch both repos"),
+            "{manual}"
+        );
+        assert!(manual.contains(&request.brief));
     }
 
     fn activity(idle_minutes: u64, tokens: u64) -> rebon_group::warmth::Activity {
@@ -1824,9 +1858,11 @@ mod tests {
             note.starts_with("idle 3h, context ~100k tokens; past its prompt cache"),
             "{note}"
         );
-        assert!(session_note(&activity(5, 150_000), now)
-            .unwrap()
-            .contains("fresh worker"));
+        assert!(
+            session_note(&activity(5, 150_000), now)
+                .unwrap()
+                .contains("fresh worker")
+        );
         assert_eq!(
             session_note(&rebon_group::warmth::Activity::default(), now),
             None

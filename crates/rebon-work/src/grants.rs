@@ -25,7 +25,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 
-use crate::{work_dir, Ledger, Task};
+use crate::{Ledger, Task, work_dir};
 
 pub const GRANTS_FILE_NAME: &str = "grants.json";
 const GRANTS_LOCK_FILE_NAME: &str = "grants.lock";
@@ -368,6 +368,8 @@ mod tests {
                 done_when: String::new(),
                 depends_on: Vec::new(),
                 isolate: false,
+                require_human_approval: false,
+                manual_dispatch: false,
                 model_profile: None,
                 worker: None,
             }

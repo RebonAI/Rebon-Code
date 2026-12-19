@@ -13,7 +13,10 @@ use std::path::PathBuf;
 use rebon_session_host::{
     BackgroundJobState, BackgroundJobStatus, BackgroundStore, STALE_PID_EXIT_ERROR,
 };
-use rebon_work::{Hands, Ledger, Task, TaskNotice, WorkerPhase, WorkerView};
+use rebon_work::{
+    Hands, Ledger, Task, TaskNotice, WorkRequest, WorkerPhase, WorkerView, apply_request,
+    apply_rework, route_event,
+};
 
 const PASS_INTERVAL_MS: u64 = 2_000;
 
@@ -123,10 +126,13 @@ impl WorkHost {
         let mut hands = HostHands { store, jobs };
         for request in rebon_work::take_requests(&self.home) {
             changed |= match request {
-                event @ rebon_work::WorkRequest::Event { .. } => {
-                    rebon_work::route_event(ledger, event, &workers, now_ms, &mut hands)
+                event @ WorkRequest::Event { .. } => {
+                    route_event(ledger, event, &workers, now_ms, &mut hands)
                 }
-                request => rebon_work::apply_request(ledger, request, now_ms),
+                rework @ WorkRequest::Rework { .. } => {
+                    apply_rework(ledger, rework, now_ms, &mut hands)
+                }
+                request => apply_request(ledger, request, now_ms),
             };
         }
         let outcome = rebon_work::run_pass(ledger, &workers, now_ms, max_running, &mut hands);
@@ -220,13 +226,14 @@ impl HostHands<'_> {
         self.jobs.iter().find(|job| job.identity.job_id == job_id)
     }
 
-    /// The router that planned `task`, which its workers work under.
-    fn router(&self, task: &Task) -> Result<&BackgroundJobState, String> {
-        let router_id = task
-            .router_job_id
-            .as_deref()
-            .ok_or("the task has no router to work under")?;
+    /// The router that planned `task`, when it has one. Manually planned tasks
+    /// have `router_job_id == None` and run without a parent router.
+    fn router(&self, task: &Task) -> Result<Option<&BackgroundJobState>, String> {
+        let Some(router_id) = task.router_job_id.as_deref() else {
+            return Ok(None);
+        };
         self.job(router_id)
+            .map(Some)
             .ok_or_else(|| format!("its router {router_id} is gone"))
     }
 }
@@ -388,6 +395,8 @@ mod tests {
                     done_when: "done".into(),
                     depends_on: Vec::new(),
                     isolate: false,
+                    require_human_approval: false,
+                    manual_dispatch: false,
                     model_profile: None,
                     worker: Some("requested".into()),
                 }],
@@ -403,6 +412,7 @@ mod tests {
             rebon_work::TaskStatus::Planned,
             rebon_work::TaskStatus::Running,
             rebon_work::TaskStatus::Verifying,
+            rebon_work::TaskStatus::AwaitingApproval,
         ] {
             host.ledger
                 .borrow_mut()
@@ -459,6 +469,8 @@ mod tests {
                     done_when: "fixed".into(),
                     depends_on: Vec::new(),
                     isolate: false,
+                    require_human_approval: false,
+                    manual_dispatch: false,
                     model_profile: None,
                     worker: None,
                 }],
