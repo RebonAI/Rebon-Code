@@ -6,10 +6,13 @@ use std::time::Instant;
 use rebon_customselect::{
     NavigationAction, NavigationProps, NavigationState, OptionWithDescription,
 };
-use rebon_dialog::global_search::{self, GlobalSearchMatch};
-use rebon_dialog::model::{
-    DialogAction, DialogKey, DialogModel, DialogOutcome, KeyPress, RowTone, SearchFooterSegment,
-    SearchLayout, SearchRow, SearchView, ViewSpec,
+use rebon_dialog::{
+    dialog_plumbing,
+    global_search::{self, GlobalSearchMatch},
+    model::{
+        DialogAction, DialogKey, DialogModel, DialogOutcome, KeyPress, RowTone,
+        SearchFooterSegment, SearchLayout, SearchRow, SearchView, ViewSpec, dispatch_nav,
+    },
 };
 
 use crate::tui::dialog_support::{read_preview_lines, truncate_to_width};
@@ -207,7 +210,7 @@ impl GlobalSearchDialogState {
 }
 
 impl DialogModel for GlobalSearchDialogState {
-    rebon_dialog::dialog_plumbing!();
+    dialog_plumbing!();
 
     fn id(&self) -> &'static str {
         DIALOG_ID
@@ -229,25 +232,19 @@ impl DialogModel for GlobalSearchDialogState {
             DialogKey::Tab => self.apply_outcome("mention"),
             DialogKey::BackTab => self.apply_outcome("insert"),
             DialogKey::Up => {
-                rebon_dialog::model::dispatch_nav(
-                    &mut self.nav,
-                    NavigationAction::FocusPreviousOption,
-                );
+                dispatch_nav(&mut self.nav, NavigationAction::FocusPreviousOption);
                 DialogOutcome::None
             }
             DialogKey::Down => {
-                rebon_dialog::model::dispatch_nav(&mut self.nav, NavigationAction::FocusNextOption);
+                dispatch_nav(&mut self.nav, NavigationAction::FocusNextOption);
                 DialogOutcome::None
             }
             DialogKey::PageUp => {
-                rebon_dialog::model::dispatch_nav(
-                    &mut self.nav,
-                    NavigationAction::FocusPreviousPage,
-                );
+                dispatch_nav(&mut self.nav, NavigationAction::FocusPreviousPage);
                 DialogOutcome::None
             }
             DialogKey::PageDown => {
-                rebon_dialog::model::dispatch_nav(&mut self.nav, NavigationAction::FocusNextPage);
+                dispatch_nav(&mut self.nav, NavigationAction::FocusNextPage);
                 DialogOutcome::None
             }
             DialogKey::Backspace => {

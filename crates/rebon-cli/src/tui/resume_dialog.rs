@@ -7,9 +7,12 @@
 use rebon_customselect::{
     NavigationAction, NavigationProps, NavigationState, OptionWithDescription,
 };
-use rebon_dialog::model::{
-    DialogAction, DialogKey, DialogModel, DialogOutcome, KeyPress, PanelPane, PanelRow, PanelView,
-    RowTone, TextSpan, ViewSpec,
+use rebon_dialog::{
+    dialog_plumbing,
+    model::{
+        DialogAction, DialogKey, DialogModel, DialogOutcome, KeyPress, PanelPane, PanelRow,
+        PanelView, RowTone, TextSpan, ViewSpec, dispatch_nav,
+    },
 };
 use rebon_width::WidthStr;
 
@@ -441,7 +444,7 @@ impl ResumeDialogState {
 
     fn dispatch_nav(&mut self, action: NavigationAction<String>) {
         self.ensure_nav_visible_option_count();
-        rebon_dialog::model::dispatch_nav(&mut self.nav, action);
+        dispatch_nav(&mut self.nav, action);
     }
 
     /// What Enter does to the row under the cursor. A session a live
@@ -582,7 +585,7 @@ impl ResumeDialogState {
 }
 
 impl DialogModel for ResumeDialogState {
-    rebon_dialog::dialog_plumbing!();
+    dialog_plumbing!();
 
     fn id(&self) -> &'static str {
         DIALOG_ID
