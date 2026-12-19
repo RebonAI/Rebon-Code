@@ -1,5 +1,5 @@
-//! `ratatui` renderers for high-value child projections used by the
-//! message composition layer.
+//! `ratatui` child-projection renderers and shared theme helpers used by
+//! [`crate::widget`] and [`crate::widget_subtree`].
 
 use ratatui::{
     style::{Color, Modifier, Style},
@@ -9,23 +9,10 @@ use rebon_design_system::{format_shortcut_hint, theme};
 
 use rebon_render::{
     assistant_text::{AssistantResponseBlock, AssistantTextMessageProjection},
-    assistant_tool_use::{
-        AssistantToolLeadingDisplay, AssistantToolSecondaryDisplay, AssistantToolUseProjection,
-    },
-    attachment::{
-        AttachmentProjection, AttachmentTaskStatusDisplay, AttachmentTeammateMailboxItemDisplay,
-    },
     compact_summary::CompactSummaryDisplay,
-    plan_approval::{PlanApprovalRenderable, PlanApprovalResponseDisplay},
     simple_messages::StatusColor,
-    system_text::{
-        StopHookSummaryDisplay, SystemGenericTextDisplay, SystemTextProjection, SystemVisualMarker,
-    },
     teammate_messages::{TeammateMessageContentDisplay, TeammateRenderable},
-    thinking::{
-        AssistantThinkingMessageProjection, HighlightedThinkingTextProjection, ThinkingThemeColor,
-    },
-    tool_results::{UserToolErrorProjection, UserToolResultProjection},
+    thinking::AssistantThinkingMessageProjection,
     user_text::{
         format_user_prompt_hidden_separator, project_user_prompt_display_lines_for_width,
         UserPromptDisplayLine, UserTextProjection, USER_PROMPT_FOLD_DEFAULT_WIDTH,
@@ -91,9 +78,6 @@ impl MessagesRenderTheme {
             accent: Style::new().fg(parse_theme_color(t.suggestion)),
         }
     }
-}
-fn tool_name_style(theme: &MessagesRenderTheme) -> Style {
-    theme.accent.add_modifier(Modifier::BOLD)
 }
 
 impl Default for MessagesRenderTheme {
@@ -228,129 +212,6 @@ pub fn render_user_text_projection_for_width(
     }
 }
 
-/// Render `AttachmentProjection`.
-pub fn render_attachment_projection(
-    projection: &AttachmentProjection,
-    theme: &MessagesRenderTheme,
-) -> Text<'static> {
-    match projection {
-        AttachmentProjection::Hidden => Text::default(),
-        AttachmentProjection::Lines(lines) => Text::from(
-            lines
-                .iter()
-                .map(|line| {
-                    let style = match line.tone {
-                        Some(rebon_render::attachment::AttachmentTone::Error) => theme.error,
-                        Some(rebon_render::attachment::AttachmentTone::Warning) => theme.warning,
-                        None if line.dim => theme.dim,
-                        None => theme.text,
-                    };
-                    Line::from(Span::styled(line.text.clone(), style))
-                })
-                .collect::<Vec<_>>(),
-        ),
-        AttachmentProjection::RelevantMemories(display) => {
-            let expand_hint = display
-                .show_expand_hint
-                .then(|| {
-                    format!(
-                        " ({})",
-                        format_shortcut_hint("ctrl+o", "expand", false, false).plain_text
-                    )
-                })
-                .unwrap_or_default();
-            let mut lines = vec![Line::from(Span::styled(
-                format!(
-                    "Recalled {} {}{}",
-                    display.count, display.count_word, expand_hint
-                ),
-                theme.dim,
-            ))];
-            if display.show_entries {
-                lines.extend(display.entries.iter().map(|entry| {
-                    let suffix = entry
-                        .transcript_body
-                        .as_ref()
-                        .map(|content| format!(": {content}"))
-                        .unwrap_or_default();
-                    Line::from(Span::styled(
-                        format!("{}{}", entry.basename, suffix),
-                        theme.dim,
-                    ))
-                }));
-            }
-            Text::from(lines)
-        }
-        AttachmentProjection::QueuedCommand(display) => Text::from(
-            std::iter::once(Line::from(Span::styled(
-                display.prompt_text.clone(),
-                theme.text,
-            )))
-            .chain(
-                display
-                    .image_paste_ids
-                    .iter()
-                    .map(|id| Line::from(Span::styled(format!("[image #{id}]"), theme.dim))),
-            )
-            .collect::<Vec<_>>(),
-        ),
-        AttachmentProjection::Diagnostics(display) => match display {
-            rebon_render::diagnostics::DiagnosticsProjection::Summary {
-                total_issues,
-                file_count,
-                issue_word,
-                file_word,
-            } => Text::from(Line::from(Span::styled(
-                format!("{total_issues} {issue_word} across {file_count} {file_word}"),
-                theme.warning,
-            ))),
-            rebon_render::diagnostics::DiagnosticsProjection::Verbose { files } => Text::from(
-                files
-                    .iter()
-                    .flat_map(|file| {
-                        std::iter::once(Line::from(Span::styled(
-                            format!("{} {}:", file.display_path, file.uri_suffix),
-                            theme.dim,
-                        )))
-                        .chain(
-                            file.diagnostics
-                                .iter()
-                                .map(|line| Line::from(Span::styled(line.clone(), theme.text))),
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-            ),
-        },
-        AttachmentProjection::TaskStatus(display) => match display {
-            AttachmentTaskStatusDisplay::Generic {
-                dot_glyph,
-                description,
-                status_text,
-                ..
-            } => Text::from(Line::from(Span::styled(
-                format!("{dot_glyph} Task \"{description}\" {status_text}"),
-                theme.dim,
-            ))),
-            AttachmentTaskStatusDisplay::Teammate {
-                dot_glyph,
-                agent_name,
-                status_text,
-                ..
-            } => Text::from(Line::from(Span::styled(
-                format!("{dot_glyph} Teammate @{agent_name} {status_text}"),
-                theme.dim,
-            ))),
-        },
-        AttachmentProjection::TeammateMailbox(display) => Text::from(
-            display
-                .items
-                .iter()
-                .flat_map(|item| render_teammate_mailbox_item(item, theme))
-                .collect::<Vec<_>>(),
-        ),
-    }
-}
-
 // 通用 child accent 是工具标题的粗体样式，不能为 provider 提示改变它的颜色。
 pub(crate) fn provider_switch_lines(
     provider: &str,
@@ -368,272 +229,6 @@ pub(crate) fn provider_switch_lines(
         ]),
         Line::from(Span::styled(format!("  ⎿ Using model {model}"), theme.dim)),
     ]
-}
-
-/// Render `SystemTextProjection`.
-pub fn render_system_text_projection(
-    projection: &SystemTextProjection,
-    theme: &MessagesRenderTheme,
-) -> Text<'static> {
-    match projection {
-        SystemTextProjection::Hidden => Text::default(),
-        SystemTextProjection::ProviderSwitch {
-            margin_top,
-            provider,
-            model,
-            ..
-        } => Text::from(
-            std::iter::repeat_with(Line::default)
-                .take(usize::from(*margin_top))
-                .chain(provider_switch_lines(provider, model, theme))
-                .collect::<Vec<_>>(),
-        ),
-        SystemTextProjection::TurnDuration(display) => {
-            let mut text = display.duration_text.clone().unwrap_or_default();
-            if let Some(budget) = &display.budget {
-                if budget.prefixed_with_separator && !text.is_empty() {
-                    text.push_str(" · ");
-                }
-                text.push_str(&budget.usage_text);
-                if let Some(nudges) = &budget.nudges_text {
-                    text.push_str(" · ");
-                    text.push_str(nudges);
-                }
-            }
-            if let Some(summary) = &display.background_task_summary {
-                if !text.is_empty() {
-                    text.push_str(" · ");
-                }
-                text.push_str(summary);
-            }
-            Text::from(render_system_line(Some(display.marker), text, theme.dim))
-        }
-        SystemTextProjection::MemorySaved(display) => {
-            Text::from(
-                std::iter::once(Line::from(Span::styled(
-                    format!("{} {}", display.verb, display.parts.join(" · ")),
-                    theme.text,
-                )))
-                .chain(display.entries.iter().map(|entry| {
-                    Line::from(Span::styled(format!("  {}", entry.basename), theme.dim))
-                }))
-                .collect::<Vec<_>>(),
-            )
-        }
-        SystemTextProjection::AwaySummary(display)
-        | SystemTextProjection::AgentsKilled(display)
-        | SystemTextProjection::ScheduledTaskFire(display)
-        | SystemTextProjection::Generic(display)
-        | SystemTextProjection::Thinking(display) => {
-            Text::from(render_generic_system_display(display, theme))
-        }
-        SystemTextProjection::BridgeStatus(display) => Text::from(
-            std::iter::once(Line::from(Span::styled(display.intro, theme.text)))
-                .chain(std::iter::once(Line::from(Span::styled(
-                    display.url.clone(),
-                    theme.accent,
-                ))))
-                .chain(
-                    display
-                        .upgrade_nudge
-                        .as_ref()
-                        .map(|line| Line::from(Span::styled(line.clone(), theme.dim))),
-                )
-                .collect::<Vec<_>>(),
-        ),
-        SystemTextProjection::PermissionRetry {
-            commands, marker, ..
-        } => Text::from(render_system_line(
-            Some(*marker),
-            format!("Allowed {commands}"),
-            theme.text,
-        )),
-        SystemTextProjection::ApiError(display) => {
-            let mut lines = Vec::new();
-            if let Some(error) = display.displayed_error.as_ref() {
-                lines.push(Line::from(Span::styled(
-                    format!("  \u{23bf}  {error}"),
-                    theme.error,
-                )));
-            }
-            if display.show_expand_hint {
-                lines.push(Line::from(Span::styled(
-                    format!(
-                        "     {}",
-                        format_shortcut_hint("ctrl+o", "expand", false, false).plain_text
-                    ),
-                    theme.dim,
-                )));
-            }
-            if let Some(line) = display.retry_text.as_ref() {
-                lines.push(Line::from(Span::styled(format!("     {line}"), theme.dim)));
-            }
-            Text::from(lines)
-        }
-        SystemTextProjection::StopHookSummary(display) => match display {
-            StopHookSummaryDisplay::Labeled {
-                summary,
-                transcript_lines,
-            } => Text::from(
-                std::iter::once(Line::from(Span::styled(summary.clone(), theme.dim)))
-                    .chain(
-                        transcript_lines
-                            .iter()
-                            .map(|line| Line::from(Span::styled(line.clone(), theme.dim))),
-                    )
-                    .collect::<Vec<_>>(),
-            ),
-            StopHookSummaryDisplay::Default {
-                summary,
-                detail_lines,
-                prevented_line,
-                error_lines,
-                show_expand_hint,
-                marker,
-                ..
-            } => Text::from(
-                std::iter::once(render_system_line(
-                    Some(*marker),
-                    summary.clone(),
-                    theme.text,
-                ))
-                .chain((*show_expand_hint).then(|| {
-                    Line::from(Span::styled(
-                        format_shortcut_hint("ctrl+o", "expand", false, false).plain_text,
-                        theme.dim,
-                    ))
-                }))
-                .chain(
-                    detail_lines
-                        .iter()
-                        .map(|line| Line::from(Span::styled(line.clone(), theme.dim))),
-                )
-                .chain(
-                    prevented_line
-                        .as_ref()
-                        .map(|line| Line::from(Span::styled(line.clone(), theme.warning))),
-                )
-                .chain(
-                    error_lines
-                        .iter()
-                        .map(|line| Line::from(Span::styled(line.clone(), theme.error))),
-                )
-                .collect::<Vec<_>>(),
-            ),
-        },
-    }
-}
-
-fn render_teammate_mailbox_item(
-    item: &AttachmentTeammateMailboxItemDisplay,
-    theme: &MessagesRenderTheme,
-) -> Vec<Line<'static>> {
-    match item {
-        AttachmentTeammateMailboxItemDisplay::TaskAssignment {
-            dot_glyph,
-            task_id,
-            subject,
-            from,
-        } => {
-            let mut text = format!("{dot_glyph} Task assigned: #{task_id}");
-            if let Some(subject) = subject.as_ref().filter(|subject| !subject.is_empty()) {
-                text.push_str(" - ");
-                text.push_str(subject);
-            }
-            text.push_str(&format!(" (from {from})"));
-            vec![Line::from(Span::styled(text, theme.text))]
-        }
-        AttachmentTeammateMailboxItemDisplay::PlanApproval(renderable) => {
-            render_plan_approval_renderable(renderable, theme)
-        }
-        AttachmentTeammateMailboxItemDisplay::Plain(plain) => {
-            render_teammate_plain_content(plain, theme)
-        }
-    }
-}
-
-fn render_plan_approval_renderable(
-    renderable: &PlanApprovalRenderable,
-    theme: &MessagesRenderTheme,
-) -> Vec<Line<'static>> {
-    match renderable {
-        PlanApprovalRenderable::Request(request) => std::iter::once(Line::from(Span::styled(
-            request.title.clone(),
-            theme.accent,
-        )))
-        .chain(
-            request
-                .plan_content
-                .lines()
-                .map(|line| Line::from(Span::styled(line.to_owned(), theme.text))),
-        )
-        .chain(std::iter::once(Line::from(Span::styled(
-            format!("Plan file: {}", request.plan_file_path),
-            theme.dim,
-        ))))
-        .collect(),
-        PlanApprovalRenderable::Response(response) => {
-            render_plan_approval_response(response, theme)
-        }
-    }
-}
-
-fn render_plan_approval_response(
-    response: &PlanApprovalResponseDisplay,
-    theme: &MessagesRenderTheme,
-) -> Vec<Line<'static>> {
-    match response {
-        PlanApprovalResponseDisplay::Approved { title, body } => vec![
-            Line::from(Span::styled(title.clone(), theme.accent)),
-            Line::from(Span::styled(*body, theme.text)),
-        ],
-        PlanApprovalResponseDisplay::Rejected {
-            title,
-            feedback,
-            footer,
-        } => std::iter::once(Line::from(Span::styled(title.clone(), theme.error)))
-            .chain(feedback.as_ref().map(|feedback| {
-                Line::from(Span::styled(format!("Feedback: {feedback}"), theme.text))
-            }))
-            .chain(std::iter::once(Line::from(Span::styled(
-                *footer, theme.dim,
-            ))))
-            .collect(),
-    }
-}
-
-fn render_teammate_plain_content(
-    plain: &TeammateMessageContentDisplay,
-    theme: &MessagesRenderTheme,
-) -> Vec<Line<'static>> {
-    let name_style = if plain.color.is_some() {
-        theme.accent
-    } else {
-        theme.text
-    };
-    let header = Line::from(
-        std::iter::once(Span::styled(
-            format!("@{}\u{276f}", plain.display_name),
-            name_style,
-        ))
-        .chain(
-            plain
-                .summary
-                .as_ref()
-                .map(|summary| Span::raw(format!(" {summary}"))),
-        )
-        .collect::<Vec<_>>(),
-    );
-    std::iter::once(header)
-        .chain(
-            plain
-                .is_transcript_mode
-                .then_some(plain.content.lines())
-                .into_iter()
-                .flatten()
-                .map(|line| Line::from(Span::styled(format!("  {line}"), theme.text))),
-        )
-        .collect()
 }
 
 /// One plain teammate message: a header naming the sender, then the body.
@@ -733,31 +328,6 @@ fn render_teammate_renderables(
     Text::from(lines)
 }
 
-fn render_generic_system_display(
-    display: &SystemGenericTextDisplay,
-    theme: &MessagesRenderTheme,
-) -> Vec<Line<'static>> {
-    let style = match display.color.as_deref() {
-        Some("warning") => theme.warning,
-        Some("error") => theme.error,
-        _ if display.dim_color => theme.dim,
-        _ => theme.text,
-    };
-    display
-        .content
-        .split('\n')
-        .map(|line| render_system_line(display.marker, line.to_string(), style))
-        .collect()
-}
-
-fn render_system_line(
-    _marker: Option<SystemVisualMarker>,
-    text: String,
-    style: Style,
-) -> Line<'static> {
-    Line::from(Span::styled(text, style))
-}
-
 /// Render `AssistantTextMessageProjection`.
 pub fn render_assistant_text_projection(
     projection: &AssistantTextMessageProjection,
@@ -837,160 +407,6 @@ pub fn render_assistant_thinking_projection(
     }
 }
 
-/// Render `HighlightedThinkingTextProjection`.
-pub fn render_highlighted_thinking_projection(
-    projection: &HighlightedThinkingTextProjection,
-    theme: &MessagesRenderTheme,
-) -> Text<'static> {
-    match projection {
-        HighlightedThinkingTextProjection::Brief(display) => Text::from(vec![
-            Line::from(vec![
-                Span::styled(
-                    display.label,
-                    map_thinking_color(display.label_color, theme),
-                ),
-                Span::raw(
-                    display
-                        .timestamp
-                        .as_ref()
-                        .map(|timestamp| format!(" {timestamp}"))
-                        .unwrap_or_default(),
-                ),
-            ]),
-            Line::from(Span::styled(
-                display.text.clone(),
-                map_thinking_color(display.text_color, theme),
-            )),
-        ]),
-        HighlightedThinkingTextProjection::Inline(display) => Text::from(Line::from(
-            std::iter::once(Span::styled(
-                display.pointer.glyph,
-                map_thinking_color(display.pointer.color, theme),
-            ))
-            .chain(display.segments.iter().map(|segment| {
-                Span::styled(
-                    segment.text.clone(),
-                    map_thinking_color(segment.color, theme),
-                )
-            }))
-            .collect::<Vec<_>>(),
-        )),
-    }
-}
-
-/// Render `UserToolResultProjection`.
-pub fn render_user_tool_result_projection(
-    projection: &UserToolResultProjection,
-    theme: &MessagesRenderTheme,
-) -> Text<'static> {
-    match projection {
-        UserToolResultProjection::MissingToolUse => Text::from(Line::from(Span::styled(
-            "[missing tool use]",
-            theme.warning,
-        ))),
-        UserToolResultProjection::Canceled => {
-            Text::from(Line::from(Span::styled("[tool canceled]", theme.warning)))
-        }
-        UserToolResultProjection::RejectedPlan { plan } => Text::from(vec![
-            Line::from(Span::styled("[rejected plan]", theme.error)),
-            Line::from(Span::raw(plan.clone())),
-        ]),
-        UserToolResultProjection::RejectedToolUse => {
-            Text::from(Line::from(Span::styled("[rejected tool use]", theme.error)))
-        }
-        UserToolResultProjection::Error(error) => render_user_tool_error_projection(error, theme),
-        UserToolResultProjection::Success(success) => Text::from(
-            std::iter::once(Line::from(Span::styled(
-                format!("[tool result {}]", success.tool_use_id),
-                theme.accent,
-            )))
-            .chain(
-                success
-                    .classifier_rule
-                    .as_ref()
-                    .map(|line| Line::from(Span::styled(line.clone(), theme.dim))),
-            )
-            .chain(
-                success
-                    .yolo_reason
-                    .as_ref()
-                    .map(|line| Line::from(Span::styled(line.clone(), theme.warning))),
-            )
-            .collect::<Vec<_>>(),
-        ),
-    }
-}
-
-/// Render `AssistantToolUseProjection`.
-pub fn render_assistant_tool_use_projection(
-    projection: &AssistantToolUseProjection,
-    theme: &MessagesRenderTheme,
-) -> Text<'static> {
-    match projection {
-        AssistantToolUseProjection::Hidden(reason) => Text::from(Line::from(Span::styled(
-            format!("{reason:?}"),
-            theme.warning,
-        ))),
-        AssistantToolUseProjection::Transparent(progress) => Text::from(
-            std::iter::empty()
-                .chain(
-                    progress
-                        .hook_progress_message
-                        .as_ref()
-                        .map(|line| Line::from(Span::styled(line.clone(), theme.dim))),
-                )
-                .chain(
-                    progress
-                        .progress_message
-                        .as_ref()
-                        .map(|line| Line::from(Span::styled(line.clone(), theme.dim))),
-                )
-                .collect::<Vec<_>>(),
-        ),
-        AssistantToolUseProjection::Row(display) => {
-            let mut lines = vec![Line::from(vec![
-                Span::styled(
-                    display
-                        .header
-                        .leading
-                        .as_ref()
-                        .map(render_tool_leading)
-                        .unwrap_or_default(),
-                    theme.accent,
-                ),
-                Span::styled(
-                    display.header.user_facing_name.clone(),
-                    tool_name_style(theme),
-                ),
-                Span::styled(
-                    display
-                        .header
-                        .rendered_message
-                        .as_ref()
-                        .map(|msg| format!(" ({msg})"))
-                        .unwrap_or_default(),
-                    theme.dim,
-                ),
-                Span::raw(
-                    display
-                        .header
-                        .tag
-                        .as_ref()
-                        .map(|tag| format!(" [{tag}]"))
-                        .unwrap_or_default(),
-                ),
-            ])];
-            if let Some(progress) = display.progress.as_ref() {
-                lines.extend(render_tool_secondary(progress, theme).lines);
-            }
-            if let Some(queued) = display.queued_message.as_ref() {
-                lines.push(Line::from(Span::styled(queued.clone(), theme.dim)));
-            }
-            Text::from(lines)
-        }
-    }
-}
-
 fn render_assistant_response_block(
     block: &AssistantResponseBlock,
     theme: &MessagesRenderTheme,
@@ -1012,73 +428,6 @@ fn render_assistant_response_block(
             format_shortcut_hint("ctrl+o", "expand", false, false).plain_text,
             theme.dim,
         )),
-    }
-}
-
-fn render_user_tool_error_projection(
-    projection: &UserToolErrorProjection,
-    theme: &MessagesRenderTheme,
-) -> Text<'static> {
-    match projection {
-        UserToolErrorProjection::Interrupted => Text::from(Line::from(Span::styled(
-            "[interrupted by user]",
-            theme.warning,
-        ))),
-        UserToolErrorProjection::RejectedPlan { plan } => Text::from(vec![
-            Line::from(Span::styled("[rejected plan]", theme.error)),
-            Line::from(Span::raw(plan.clone())),
-        ]),
-        UserToolErrorProjection::RejectedToolUse => {
-            Text::from(Line::from(Span::styled("[rejected tool use]", theme.error)))
-        }
-        UserToolErrorProjection::ClassifierDenied => Text::from(Line::from(Span::styled(
-            "[classifier denied]",
-            theme.warning,
-        ))),
-        UserToolErrorProjection::Fallback { result, .. }
-        | UserToolErrorProjection::Custom { result, .. } => Text::from(
-            result
-                .lines()
-                .map(|line| Line::from(Span::styled(line.to_owned(), theme.error)))
-                .collect::<Vec<_>>(),
-        ),
-    }
-}
-
-fn map_thinking_color(color: ThinkingThemeColor, theme: &MessagesRenderTheme) -> Style {
-    let t = theme::get_active_theme();
-    match color {
-        ThinkingThemeColor::Suggestion | ThinkingThemeColor::BriefLabelYou => theme.accent,
-        ThinkingThemeColor::Subtle => theme.dim,
-        ThinkingThemeColor::Text => theme.text,
-        ThinkingThemeColor::RainbowRed => Style::new().fg(parse_theme_color(t.rainbow_red)),
-        ThinkingThemeColor::RainbowRedShimmer => {
-            Style::new().fg(parse_theme_color(t.rainbow_red_shimmer))
-        }
-        ThinkingThemeColor::RainbowOrange => Style::new().fg(parse_theme_color(t.rainbow_orange)),
-        ThinkingThemeColor::RainbowOrangeShimmer => {
-            Style::new().fg(parse_theme_color(t.rainbow_orange_shimmer))
-        }
-        ThinkingThemeColor::RainbowYellow => Style::new().fg(parse_theme_color(t.rainbow_yellow)),
-        ThinkingThemeColor::RainbowYellowShimmer => {
-            Style::new().fg(parse_theme_color(t.rainbow_yellow_shimmer))
-        }
-        ThinkingThemeColor::RainbowGreen => Style::new().fg(parse_theme_color(t.rainbow_green)),
-        ThinkingThemeColor::RainbowGreenShimmer => {
-            Style::new().fg(parse_theme_color(t.rainbow_green_shimmer))
-        }
-        ThinkingThemeColor::RainbowBlue => Style::new().fg(parse_theme_color(t.rainbow_blue)),
-        ThinkingThemeColor::RainbowBlueShimmer => {
-            Style::new().fg(parse_theme_color(t.rainbow_blue_shimmer))
-        }
-        ThinkingThemeColor::RainbowIndigo => Style::new().fg(parse_theme_color(t.rainbow_indigo)),
-        ThinkingThemeColor::RainbowIndigoShimmer => {
-            Style::new().fg(parse_theme_color(t.rainbow_indigo_shimmer))
-        }
-        ThinkingThemeColor::RainbowViolet => Style::new().fg(parse_theme_color(t.rainbow_violet)),
-        ThinkingThemeColor::RainbowVioletShimmer => {
-            Style::new().fg(parse_theme_color(t.rainbow_violet_shimmer))
-        }
     }
 }
 
@@ -1138,69 +487,13 @@ pub fn parse_theme_color(s: &str) -> Color {
     Color::Reset
 }
 
-fn render_tool_leading(leading: &AssistantToolLeadingDisplay) -> String {
-    match leading {
-        AssistantToolLeadingDisplay::QueuedDot { glyph, .. } => format!("{glyph} "),
-        AssistantToolLeadingDisplay::Loader {
-            is_unresolved,
-            is_error,
-            should_animate,
-        } => format!(
-            "{} ",
-            if *is_error {
-                "ERR"
-            } else if *is_unresolved && *should_animate {
-                "..."
-            } else if *is_unresolved {
-                ".."
-            } else {
-                "OK"
-            }
-        ),
-    }
-}
-
-fn render_tool_secondary(
-    display: &AssistantToolSecondaryDisplay,
-    theme: &MessagesRenderTheme,
-) -> Text<'static> {
-    match display {
-        AssistantToolSecondaryDisplay::WaitingForPermission { message, .. } => {
-            Text::from(Line::from(Span::styled(*message, theme.warning)))
-        }
-        AssistantToolSecondaryDisplay::Progress(display) => Text::from(
-            std::iter::empty()
-                .chain(
-                    display
-                        .hook_progress_message
-                        .as_ref()
-                        .map(|line| Line::from(Span::styled(line.clone(), theme.dim))),
-                )
-                .chain(
-                    display
-                        .progress_message
-                        .as_ref()
-                        .map(|line| Line::from(Span::styled(line.clone(), theme.dim))),
-                )
-                .collect::<Vec<_>>(),
-        ),
-    }
-}
-
-#[cfg(test)]
-mod render_attachment_system_tests;
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use rebon_render::{
         assistant_text::{AssistantMarkdownDisplay, AssistantResponseDisplay},
         simple_messages::AgentNotificationDisplay,
-        thinking::{
-            AssistantThinkingExpandedDisplay, BriefThinkingDisplay, InlinePointerDisplay,
-            InlineThinkingDisplay, ThinkingTextSegment,
-        },
-        tool_results::UserToolSuccessProjection,
+        thinking::AssistantThinkingExpandedDisplay,
     };
 
     fn lines(text: Text<'static>) -> Vec<String> {
@@ -1232,49 +525,6 @@ mod tests {
         ] {
             assert_eq!(fold_separator_color(theme_name), Color::Gray);
         }
-    }
-
-    #[test]
-    fn assistant_tool_use_renderer_bolds_tool_name_and_dims_summary() {
-        let detail_color = Color::Rgb(96, 96, 96);
-        let theme = MessagesRenderTheme {
-            dim: Style::new().fg(detail_color),
-            ..MessagesRenderTheme::plain()
-        };
-        let text = render_assistant_tool_use_projection(
-            &AssistantToolUseProjection::Row(
-                rebon_render::assistant_tool_use::AssistantToolUseRowDisplay {
-                    margin_top: 0,
-                    background: None,
-                    header: rebon_render::assistant_tool_use::AssistantToolHeaderDisplay {
-                        min_width: 4,
-                        leading: None,
-                        user_facing_name: "Bash".into(),
-                        user_facing_name_background_color: None,
-                        inverse_text: false,
-                        rendered_message: Some("cargo test".into()),
-                        tag: None,
-                    },
-                    progress: None,
-                    queued_message: None,
-                },
-            ),
-            &theme,
-        );
-
-        let spans = &text.lines[0].spans;
-        let name = spans
-            .iter()
-            .find(|span| span.content.as_ref() == "Bash")
-            .expect("tool name span");
-        let summary = spans
-            .iter()
-            .find(|span| span.content.as_ref() == " (cargo test)")
-            .expect("summary span");
-        assert!(name.style.add_modifier.contains(Modifier::BOLD));
-        assert_ne!(name.style.fg, Some(detail_color));
-        assert_eq!(summary.style.fg, Some(detail_color));
-        assert!(!summary.style.add_modifier.contains(Modifier::BOLD));
     }
 
     #[test]
@@ -1319,8 +569,6 @@ mod tests {
         )])
     }
 
-    /// The live view folds a long body and says how to see the rest; transcript
-    /// mode shows all of it and needs no hint.
     #[test]
     fn a_long_teammate_body_folds_in_the_live_view_and_not_in_the_transcript() {
         let live = lines(render_user_text_projection(
@@ -1351,10 +599,6 @@ mod tests {
         assert!(transcript.len() > 40, "every line survives: {transcript:?}");
     }
 
-    /// A teammate body folds at the width it is actually painted at. The live
-    /// view is the one with a terminal to ask; a fixed fallback width would make
-    /// a narrow terminal count the wrong number of hidden lines and draw a
-    /// separator wider than the row.
     #[test]
     fn a_teammate_body_folds_at_the_width_it_is_painted_at() {
         let narrow = 70u16;
@@ -1396,8 +640,6 @@ mod tests {
         );
     }
 
-    /// A summary rides on the header; without one the header is just the
-    /// sender.
     #[test]
     fn a_teammate_summary_joins_the_header_and_a_missing_one_leaves_it_alone() {
         let with_summary = lines(render_user_text_projection(
@@ -1460,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_user_assistant_and_tool_result_renderers_emit_text() {
+    fn compact_user_and_assistant_renderers_emit_text() {
         let compact = render_compact_summary_display(
             &CompactSummaryDisplay {
                 user_prompt: None,
@@ -1510,22 +752,6 @@ mod tests {
             &MessagesRenderTheme::plain(),
         );
         assert_eq!(lines(assistant), vec!["answer"]);
-
-        let tool_result = render_user_tool_result_projection(
-            &UserToolResultProjection::Success(UserToolSuccessProjection {
-                tool_use_id: "toolu-1".into(),
-                verbose: false,
-                is_transcript_mode: false,
-                width: "100".into(),
-                classifier_rule: Some("rule".into()),
-                yolo_reason: None,
-                renders_as_assistant_text: false,
-            }),
-            &MessagesRenderTheme::plain(),
-        );
-        assert!(lines(tool_result)
-            .iter()
-            .any(|line| line.contains("toolu-1")));
     }
 
     #[test]
@@ -1560,36 +786,5 @@ mod tests {
         let rendered = lines(thinking);
         assert!(!rendered.iter().any(|line| line.contains("Thinking")));
         assert!(rendered.iter().any(|line| line.contains("step 1")));
-    }
-
-    #[test]
-    fn highlighted_thinking_uses_brief_and_inline_shapes() {
-        let brief = render_highlighted_thinking_projection(
-            &HighlightedThinkingTextProjection::Brief(BriefThinkingDisplay {
-                label: "You",
-                label_color: ThinkingThemeColor::BriefLabelYou,
-                timestamp: Some("1:23 PM".into()),
-                text: "thinking".into(),
-                text_color: ThinkingThemeColor::Text,
-                padding_left: 2,
-            }),
-            &MessagesRenderTheme::plain(),
-        );
-        assert!(lines(brief).iter().any(|line| line.contains("You 1:23 PM")));
-
-        let inline = render_highlighted_thinking_projection(
-            &HighlightedThinkingTextProjection::Inline(InlineThinkingDisplay {
-                pointer: InlinePointerDisplay {
-                    glyph: "❯",
-                    color: ThinkingThemeColor::Suggestion,
-                },
-                segments: vec![ThinkingTextSegment {
-                    text: "abc".into(),
-                    color: ThinkingThemeColor::Text,
-                }],
-            }),
-            &MessagesRenderTheme::plain(),
-        );
-        assert_eq!(lines(inline), vec!["❯abc"]);
     }
 }

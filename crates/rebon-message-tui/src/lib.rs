@@ -18,12 +18,11 @@
 //! * [`streaming_markdown`] — the committed/live split for a message still
 //!   arriving, so a fence opened in the stable prefix is closed and reopened
 //!   rather than inverting code and prose styling.
-//! * [`render`] — the message row itself: metadata lines, the two-column
-//!   side-by-side file-edit diff (removals left, additions right, paired
-//!   row-wise across a U+2502 divider), and the fallback branches.
-//! * [`projection_render`] — the per-projection formatters (assistant text,
-//!   thinking, tool use, attachments, collapsed read/search, plan approvals,
-//!   teammate messages) and the theme they read.
+//! * [`render`] — theme bag, assistant display-text normalization, and the
+//!   right-aligned metadata line.
+//! * [`projection_render`] — child-projection text formatters shared by the
+//!   typed body widgets (user text, teammate messages, compact summaries,
+//!   assistant response/thinking) and color parsing.
 //! * [`widget`] — widget-level layout composition and the hyperlink paint
 //!   layer.
 //! * [`widget_subtree`] — typed body widgets. Every bordered block carries a
@@ -60,15 +59,10 @@ pub use markdown_render::{
 };
 pub use projection_render::{
     fold_separator_style, parse_theme_color, render_assistant_text_projection,
-    render_assistant_thinking_projection, render_assistant_tool_use_projection,
-    render_attachment_projection, render_compact_summary_display,
-    render_highlighted_thinking_projection, render_system_text_projection,
-    render_user_text_projection, render_user_tool_result_projection, MessagesRenderTheme,
+    render_assistant_thinking_projection, render_compact_summary_display,
+    render_user_text_projection, MessagesRenderTheme,
 };
-pub use render::{
-    render_fallback_tool_use_error, render_file_edit_rejected, render_file_edit_updated,
-    render_message, render_metadata_line, render_notebook_edit_rejected, MessageRenderTheme,
-};
+pub use render::{render_metadata_line, MessageRenderTheme};
 pub use streaming_markdown::{
     cmark_block_lex, render_streaming_message, render_streaming_message_with_options,
     StreamingMarkdownRenderer, StreamingSplit,

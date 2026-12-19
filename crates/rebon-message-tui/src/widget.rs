@@ -9,14 +9,16 @@ use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::{Modifier, Style},
-    text::{Line, Span},
+    text::{Line, Span, Text},
     widgets::{Block, Borders, Paragraph, Widget},
 };
 use rebon_render::{
-    SystemTextMessageInput, SystemTextProjectionInput, UserToolResultInput,
+    CompactSummaryInput, ImageKey, SystemSubtype, SystemTextMessageInput,
+    SystemTextProjectionInput, UserContentBlock, UserToolResultInput,
     ask_user_answers::{AnsweredQuestion, parse_answered_questions},
-    project_system_text_message,
+    derive_user_image_indices, project_compact_summary_card, project_system_text_message,
 };
+use rebon_width::WidthStr;
 
 /// The answers a user row carries, when it is an answered `AskUserQuestion`.
 ///
@@ -33,7 +35,7 @@ fn ask_user_answers_of(user: &rebon_render::UserMessage) -> Option<Vec<AnsweredQ
 }
 
 use crate::{
-    MessageRenderTheme, render_message, render_metadata_line,
+    MessageRenderTheme, render_compact_summary_display, render_metadata_line,
     widget_subtree::{
         AssistantTextBodyWidget, AssistantThinkingBodyWidget, AssistantToolUseBodyWidget,
         AttachmentBodyWidget, MessageBodyKind, SystemTextBodyWidget, UserAskAnswersBodyWidget,
@@ -275,9 +277,6 @@ fn build_body(
     width: u16,
     markdown_options: crate::MarkdownRenderOptions,
 ) -> MessageBodyKind {
-    let markdown_width = width
-        .saturating_sub(crate::widget_subtree::GUTTER_WIDTH)
-        .max(1);
     match &input.message {
         MessageRow::Attachment(attachment) => match attachment.attachment.as_ref() {
             Some(payload) => MessageBodyKind::Attachment(AttachmentBodyWidget::from_input(
@@ -288,120 +287,248 @@ fn build_body(
                 child_theme_for(theme),
                 theme.placeholder,
             )),
-            None => MessageBodyKind::Text(render_message(input, theme)),
+            None => MessageBodyKind::Text(Text::from(Line::from(vec![
+                Span::styled("● ", theme.placeholder),
+                Span::raw("[attachment]"),
+            ]))),
         },
-        MessageRow::User(user) if !user.is_compact_summary && user.plan_content.is_some() => {
-            // Any user text row that carries `plan_content` gets the typed
-            // plan widget; everything else falls through to the text path.
-            MessageBodyKind::UserTextPlan(UserTextPlanBodyWidget::new(
-                user.plan_content.clone().unwrap_or_default(),
-                child_theme_for(theme),
-                theme.user,
-            ))
+        MessageRow::User(user) => build_user_body(user, input, theme),
+        MessageRow::Assistant(assistant) => {
+            build_assistant_body(assistant, input, theme, width, markdown_options)
         }
-        MessageRow::User(user)
-            if !user.is_compact_summary
-                && user.plan_content.is_none()
-                && ask_user_answers_of(user).is_some() =>
-        {
-            // An answered AskUserQuestion is a user message only because that
-            // is how the answer reaches the model; nobody typed it, so it gets
-            // its own card instead of the prompt gutter and highlight.
-            MessageBodyKind::UserAskAnswers(UserAskAnswersBodyWidget::new(
-                ask_user_answers_of(user).unwrap_or_default(),
+        MessageRow::System(system) => build_system_body(system, input, theme),
+    }
+}
+
+fn build_user_body(
+    user: &rebon_render::UserMessage,
+    input: &RenderMessageInput,
+    theme: &MessageRenderTheme,
+) -> MessageBodyKind {
+    if user.is_compact_summary {
+        let summary_text = user
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                UserContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let display = project_compact_summary_card(&CompactSummaryInput {
+            text_content: summary_text,
+            is_transcript_mode: input.is_transcript_mode,
+            metadata: None,
+            history_shortcut: "Ctrl+O".into(),
+        });
+        return MessageBodyKind::Text(prefixed_child_text(
+            "❯",
+            render_compact_summary_display(&display, &child_theme_for(theme)),
+            theme.user,
+        ));
+    }
+    if let Some(plan_content) = user.plan_content.as_ref() {
+        return MessageBodyKind::UserTextPlan(UserTextPlanBodyWidget::new(
+            plan_content.clone(),
+            child_theme_for(theme),
+            theme.user,
+        ));
+    }
+    if let Some(answers) = ask_user_answers_of(user) {
+        return MessageBodyKind::UserAskAnswers(UserAskAnswersBodyWidget::new(
+            answers,
+            child_theme_for(theme),
+            theme.metadata,
+            input.add_margin,
+        ));
+    }
+
+    let image_indices = derive_user_image_indices(user);
+    let mut blocks: Vec<MessageBodyKind> = Vec::with_capacity(user.content.len());
+    for (idx, block) in user.content.iter().enumerate() {
+        let projection = project_user_block(&UserBlockProjectInput {
+            message: user.clone(),
+            block: block.clone(),
+            image_id: image_indices[idx].clone(),
+            add_margin: input.add_margin && idx == 0,
+            verbose: input.verbose,
+            style_condensed: input.style_condensed,
+            is_user_continuation: input.is_user_continuation,
+            is_transcript_mode: input.is_transcript_mode,
+            terminal_columns: input.terminal_columns,
+        });
+        let body = match (block, projection) {
+            (
+                UserContentBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                },
+                UserBlockProjection::ToolResult {
+                    verbose,
+                    width,
+                    is_transcript_mode,
+                    ..
+                },
+            ) => MessageBodyKind::UserToolResult(UserToolResultBodyWidget::from_raw(
+                UserToolResultInput {
+                    tool_use_id: tool_use_id.clone().unwrap_or_else(|| "tool".to_string()),
+                    content: content.clone().unwrap_or_default(),
+                    is_error: *is_error,
+                    tool_exists: tool_use_id.is_some(),
+                    tool_has_custom_reject_renderer: false,
+                    tool_has_custom_error_renderer: false,
+                    renders_as_assistant_text: false,
+                    input_summary: None,
+                    verbose,
+                    is_transcript_mode,
+                    width: width.to_string(),
+                    classifier_rule: None,
+                    yolo_reason: None,
+                    classifier_denial: false,
+                },
                 child_theme_for(theme),
-                theme.metadata,
-                input.add_margin,
-            ))
-        }
-        MessageRow::User(user)
-            if matches!(
-                user.content.as_slice(),
-                [rebon_render::UserContentBlock::Text { .. }]
-                    | [rebon_render::UserContentBlock::ToolResult { .. }]
-            ) =>
-        {
-            let block = user.content[0].clone();
-            let projection = project_user_block(&UserBlockProjectInput {
-                message: user.clone(),
-                block: block.clone(),
-                image_id: None,
-                add_margin: input.add_margin,
-                verbose: input.verbose,
-                style_condensed: input.style_condensed,
-                is_user_continuation: input.is_user_continuation,
-                is_transcript_mode: input.is_transcript_mode,
-                terminal_columns: input.terminal_columns,
-            });
-            match (&block, projection) {
-                (
-                    rebon_render::UserContentBlock::ToolResult {
-                        tool_use_id,
-                        content,
-                        is_error,
-                    },
-                    UserBlockProjection::ToolResult {
-                        verbose,
-                        width,
-                        is_transcript_mode,
-                        ..
-                    },
-                ) => MessageBodyKind::UserToolResult(UserToolResultBodyWidget::from_raw(
-                    UserToolResultInput {
-                        tool_use_id: tool_use_id.clone().unwrap_or_else(|| "tool".to_string()),
-                        content: content.clone().unwrap_or_default(),
-                        is_error: *is_error,
-                        tool_exists: tool_use_id.is_some(),
-                        tool_has_custom_reject_renderer: false,
-                        tool_has_custom_error_renderer: false,
-                        renders_as_assistant_text: false,
-                        input_summary: None,
-                        verbose,
-                        is_transcript_mode,
-                        width: width.to_string(),
-                        classifier_rule: None,
-                        yolo_reason: None,
-                        classifier_denial: false,
-                    },
+                if *is_error { theme.error } else { theme.user },
+            )),
+            (UserContentBlock::Text { text }, UserBlockProjection::Text { add_margin, .. }) => {
+                MessageBodyKind::UserText(UserTextBodyWidget::from_raw(
+                    text,
+                    user.is_task_notification_row(),
+                    add_margin,
+                    input.verbose,
+                    user.plan_content.clone(),
+                    user.timestamp.clone(),
+                    input.is_transcript_mode,
                     child_theme_for(theme),
-                    if *is_error { theme.error } else { theme.user },
-                )),
-                (rebon_render::UserContentBlock::Text { text }, _) => {
-                    MessageBodyKind::UserText(UserTextBodyWidget::from_raw(
-                        text,
-                        user.is_task_notification_row(),
-                        input.add_margin,
-                        input.verbose,
-                        user.plan_content.clone(),
-                        user.timestamp.clone(),
-                        input.is_transcript_mode,
-                        child_theme_for(theme),
-                        theme.user,
-                    ))
+                    theme.user,
+                ))
+            }
+            (
+                UserContentBlock::Image { .. },
+                UserBlockProjection::Image {
+                    image_id,
+                    add_margin,
+                },
+            ) => {
+                let label = match image_id {
+                    ImageKey::PasteId(id) => format!("[Image #{id}]"),
+                    ImageKey::Position(position) => format!("[Image #{position}]"),
+                };
+                let mut lines = Vec::new();
+                if add_margin {
+                    lines.push(Line::default());
                 }
-                _ => MessageBodyKind::Text(render_message(input, theme)),
+                lines.push(Line::from(vec![
+                    Span::styled("  ⎿  ", theme.assistant),
+                    Span::raw(label),
+                ]));
+                MessageBodyKind::Text(Text::from(lines))
+            }
+            _ => continue,
+        };
+        blocks.push(body);
+    }
+
+    match blocks.len() {
+        0 => MessageBodyKind::Text(Text::default()),
+        1 => blocks.pop().unwrap(),
+        _ => MessageBodyKind::CompositeBlocks(blocks),
+    }
+}
+
+fn build_assistant_body(
+    assistant: &rebon_render::AssistantMessage,
+    input: &RenderMessageInput,
+    theme: &MessageRenderTheme,
+    width: u16,
+    markdown_options: crate::MarkdownRenderOptions,
+) -> MessageBodyKind {
+    if assistant.content.len() == 1 {
+        let block = &assistant.content[0];
+        let projection = project_assistant_block(
+            block,
+            input.add_margin,
+            input.verbose,
+            input.is_transcript_mode,
+            input.last_thinking_block_id.as_deref(),
+            &format!("{}:0", assistant.uuid),
+        );
+        return build_single_assistant_block(
+            block,
+            projection,
+            input,
+            theme,
+            width,
+            markdown_options,
+        )
+        .unwrap_or_else(|| MessageBodyKind::Text(Text::default()));
+    }
+
+    let mut blocks: Vec<MessageBodyKind> = Vec::new();
+    for (idx, block) in assistant.content.iter().enumerate() {
+        let add_margin = input.add_margin || !blocks.is_empty();
+        let projection = project_assistant_block(
+            block,
+            add_margin,
+            input.verbose,
+            input.is_transcript_mode,
+            input.last_thinking_block_id.as_deref(),
+            &format!("{}:{idx}", assistant.uuid),
+        );
+        if let Some(body) =
+            build_single_assistant_block(block, projection, input, theme, width, markdown_options)
+        {
+            if body.height(input.terminal_columns) > 0 {
+                blocks.push(body);
             }
         }
-        MessageRow::Assistant(assistant) if assistant.content.len() == 1 => {
-            build_single_content_assistant_body(
-                input,
-                theme,
-                markdown_width,
-                markdown_options,
-                assistant,
-            )
+    }
+    match blocks.len() {
+        0 => MessageBodyKind::Text(Text::default()),
+        1 => blocks.pop().unwrap(),
+        _ => MessageBodyKind::CompositeBlocks(blocks),
+    }
+}
+
+fn build_system_body(
+    system: &rebon_render::SystemMessage,
+    input: &RenderMessageInput,
+    theme: &MessageRenderTheme,
+) -> MessageBodyKind {
+    if let Some(display) = system.stop_hook_summary.as_ref() {
+        return MessageBodyKind::SystemText(SystemTextBodyWidget::from_stop_hook_summary(
+            (**display).clone(),
+            child_theme_for(theme),
+            theme.system,
+        ));
+    }
+    match system.subtype {
+        SystemSubtype::CompactBoundary => {
+            if input.fullscreen_env_enabled {
+                MessageBodyKind::Hidden
+            } else {
+                MessageBodyKind::Text(Text::from(Line::from(vec![
+                    Span::styled("─ ", theme.system),
+                    Span::raw("[compact boundary]"),
+                ])))
+            }
         }
-        MessageRow::System(system) if system.stop_hook_summary.is_some() => {
-            let display = *system.stop_hook_summary.clone().unwrap();
-            MessageBodyKind::SystemText(SystemTextBodyWidget::from_stop_hook_summary(
-                display,
-                child_theme_for(theme),
-                theme.system,
-            ))
+        SystemSubtype::MicrocompactBoundary => MessageBodyKind::Hidden,
+        SystemSubtype::LocalCommand => {
+            let mut lines = system.content.lines();
+            let Some(first) = lines.next() else {
+                return MessageBodyKind::Text(Text::from(Line::from(vec![Span::styled(
+                    "❯ ", theme.user,
+                )])));
+            };
+            let mut out = vec![Line::from(vec![
+                Span::styled("❯ ", theme.user),
+                Span::raw(first.to_owned()),
+            ])];
+            out.extend(lines.map(|line| Line::from(Span::raw(line.to_owned()))));
+            MessageBodyKind::Text(Text::from(out))
         }
-        MessageRow::System(system)
-            if matches!(system.subtype, rebon_render::SystemSubtype::Other) =>
-        {
+        SystemSubtype::Other => {
             let projection = project_system_text_message(&SystemTextMessageInput {
                 add_margin: input.add_margin,
                 verbose: input.verbose,
@@ -427,39 +554,25 @@ fn build_body(
                 ))
             }
         }
-        MessageRow::Assistant(assistant) if assistant.content.len() > 1 => {
-            let mut blocks: Vec<MessageBodyKind> = Vec::new();
-            for (idx, block) in assistant.content.iter().enumerate() {
-                let add_margin = input.add_margin || !blocks.is_empty();
-                let projection = project_assistant_block(
-                    block,
-                    add_margin,
-                    input.verbose,
-                    input.is_transcript_mode,
-                    input.last_thinking_block_id.as_deref(),
-                    &format!("{}:{idx}", assistant.uuid),
-                );
-                if let Some(block) = build_single_assistant_block(
-                    block,
-                    projection,
-                    input,
-                    theme,
-                    width,
-                    markdown_options,
-                ) {
-                    if block.height(input.terminal_columns) > 0 {
-                        blocks.push(block);
-                    }
-                }
-            }
-            if blocks.is_empty() {
-                MessageBodyKind::Text(render_message(input, theme))
-            } else {
-                MessageBodyKind::CompositeBlocks(blocks)
-            }
-        }
-        _ => MessageBodyKind::Text(render_message(input, theme)),
     }
+}
+
+fn prefixed_child_text(prefix: &str, text: Text<'static>, style: Style) -> Text<'static> {
+    let mut lines = text.lines.into_iter();
+    let prefix_str = format!("{prefix} ");
+    let Some(first) = lines.next() else {
+        return Text::from(Line::from(vec![Span::styled(prefix_str, style)]));
+    };
+    let indent = " ".repeat(WidthStr::width(prefix_str.as_str()));
+    let mut first_spans = vec![Span::styled(prefix_str, style)];
+    first_spans.extend(first.spans);
+    let mut out = vec![Line::from(first_spans)];
+    for line in lines {
+        let mut spans = vec![Span::raw(indent.clone())];
+        spans.extend(line.spans);
+        out.push(Line::from(spans));
+    }
+    Text::from(out)
 }
 
 /// Convert a single assistant block + projection into a typed widget.
@@ -600,6 +713,20 @@ fn build_single_assistant_block(
                 theme.assistant,
             ),
         )),
+        (
+            AssistantContentBlock::AdvisorBlock { raw_type },
+            AssistantBlockProjection::Advisor { add_margin, .. },
+        ) => {
+            let mut lines = Vec::new();
+            if add_margin {
+                lines.push(Line::default());
+            }
+            lines.push(Line::from(vec![
+                Span::styled("ADV ", theme.placeholder),
+                Span::raw(format!("[advisor {raw_type}]")),
+            ]));
+            Some(MessageBodyKind::Text(Text::from(lines)))
+        }
         (_, AssistantBlockProjection::Null) => None,
         _ => None,
     }
@@ -1280,27 +1407,11 @@ mod tests {
                 input.add_margin = add_margin;
                 input.is_transcript_mode = verbose;
                 let offset = usize::from(add_margin);
-                let flat = render_message(&input, &theme);
                 let mut expected = Vec::new();
                 if add_margin {
                     expected.push("");
                 }
                 expected.extend(["● Switched to provider openai", "  ⎿ Using model gpt-5"]);
-                assert_eq!(
-                    flat.lines
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>(),
-                    expected
-                );
-                let colored: Vec<_> = flat
-                    .lines
-                    .iter()
-                    .flat_map(|line| &line.spans)
-                    .filter(|span| span.style.fg == Some(accent))
-                    .collect();
-                assert_eq!(colored.len(), 1);
-                assert_eq!(colored[0].content, "openai");
 
                 let widget = RenderedMessageWidget::new(&input, &theme, 80, None, None);
                 assert!(matches!(widget.body, MessageBodyKind::SystemText(_)));
@@ -1345,22 +1456,10 @@ mod tests {
                         input.terminal_columns = width;
                         let widget = RenderedMessageWidget::new(&input, &theme, width, None, None);
                         let height = widget.height(width);
-                        let mut flat_buf = buffer(width, 160);
-                        Paragraph::new(render_message(&input, &theme))
-                            .wrap(ratatui::widgets::Wrap { trim: false })
-                            .render(flat_buf.area, &mut flat_buf);
-                        let painted_height = (0..flat_buf.area.height)
-                            .rfind(|&y| !line(&flat_buf, y).is_empty())
-                            .expect("provider switch must be visible")
-                            + 1;
-                        assert_eq!(height, painted_height, "width={width}, provider={provider}");
+                        assert!(height >= 2 + u16::from(add_margin));
                         let mut buf = buffer(width, height + 1);
                         widget.render_to_buffer(buf.area, &mut buf);
                         let rendered = (0..height).map(|y| line(&buf, y)).collect::<Vec<_>>();
-                        assert_eq!(
-                            rendered,
-                            (0..height).map(|y| line(&flat_buf, y)).collect::<Vec<_>>()
-                        );
                         assert_eq!(
                             without_spaces(&rendered.concat()),
                             without_spaces(&format!(
@@ -1371,9 +1470,6 @@ mod tests {
                         for y in 0..height {
                             for x in 0..width {
                                 let cell = &buf[(x, y)];
-                                if !cell.symbol().trim().is_empty() {
-                                    assert_eq!(cell.fg, flat_buf[(x, y)].fg);
-                                }
                                 if cell.fg == accent {
                                     colored.push_str(cell.symbol());
                                 }
@@ -1839,145 +1935,189 @@ mod tests {
         assert!(rendered.iter().any(|line| line.contains("step 2")));
         assert!(!rendered.iter().any(|line| line.contains("Thinking")));
     }
-}
 
-/// The body for an assistant row carrying exactly one content block.
-///
-/// One block is the common case and the only one that can be rendered as
-/// something other than plain text -- a tool call, a thinking block, an image
-/// -- so it is decided here rather than falling through to the text path.
-fn build_single_content_assistant_body(
-    input: &RenderMessageInput,
-    theme: &MessageRenderTheme,
-    markdown_width: u16,
-    markdown_options: crate::MarkdownRenderOptions,
-    assistant: &rebon_render::types::AssistantMessage,
-) -> MessageBodyKind {
-    let block = assistant.content[0].clone();
-    let projection = project_assistant_block(
-        &block,
-        input.add_margin,
-        input.verbose,
-        input.is_transcript_mode,
-        input.last_thinking_block_id.as_deref(),
-        &format!("{}:0", assistant.uuid),
-    );
-    match (&block, projection) {
-        (
-            AssistantContentBlock::ToolUse {
-                id,
-                name,
-                input_summary,
-                diff,
-                body_lines,
-            },
-            AssistantBlockProjection::ToolUse { add_margin },
-        ) => {
-            if let Some((path, old_text, new_text)) = diff {
-                // Edit tool with diff data — render using
-                // FileEditBodyWidget for colored inline diff.
-                use rebon_render::file_edit::{
-                    FileEditUpdatedInput, StructuredPatchHunk, project_file_edit_updated,
-                };
-                let mut hunk_lines = Vec::new();
-                if let Some(old) = old_text {
-                    for line in old.lines() {
-                        hunk_lines.push(format!("-{line}"));
-                    }
-                }
-                for line in new_text.lines() {
-                    hunk_lines.push(format!("+{line}"));
-                }
-                let hunks = vec![StructuredPatchHunk { lines: hunk_lines }];
-                let projection = project_file_edit_updated(&FileEditUpdatedInput {
-                    file_path: path.clone(),
-                    structured_patch: hunks,
-                    first_line: None,
-                    file_content: None,
-                    style_condensed: input.style_condensed,
-                    verbose: input.verbose,
-                    preview_hint: None,
-                    columns: input.terminal_columns as usize,
-                });
-                MessageBodyKind::FileEdit(crate::widget_subtree::FileEditBodyWidget::from_updated(
-                    projection,
-                    child_theme_for(theme),
-                    theme.assistant,
-                ))
-            } else {
-                MessageBodyKind::AssistantToolUse(AssistantToolUseBodyWidget::from_raw(
-                    id.as_deref(),
-                    name.as_deref(),
-                    input_summary.as_deref(),
-                    body_lines,
-                    add_margin,
-                    child_theme_for(theme),
-                    tool_gutter_style(id.as_deref(), input, theme),
-                ))
-            }
-        }
-        (
-            AssistantContentBlock::Text { text },
-            AssistantBlockProjection::Text {
-                add_margin,
-                verbose,
-            },
-        ) => MessageBodyKind::AssistantText(AssistantTextBodyWidget::from_raw_with_options(
-            &crate::render::normalize_assistant_display_text(text),
-            add_margin,
-            verbose,
-            !assistant.is_stream_continuation,
-            assistant_text_child_theme_for(theme),
-            theme.assistant,
-            markdown_width,
-            markdown_options,
-        )),
-        (
-            AssistantContentBlock::ConnectorText { connector_text },
-            AssistantBlockProjection::ConnectorText {
-                add_margin,
-                verbose,
-            },
-        ) => MessageBodyKind::AssistantText(AssistantTextBodyWidget::from_raw_with_options(
-            connector_text,
-            add_margin,
-            verbose,
-            true,
-            assistant_text_child_theme_for(theme),
-            theme.assistant,
-            markdown_width,
-            markdown_options,
-        )),
-        (
-            AssistantContentBlock::RedactedThinking { .. },
-            AssistantBlockProjection::RedactedThinking {
-                hidden: false,
-                add_margin,
-            },
-        ) => MessageBodyKind::AssistantThinking(AssistantThinkingBodyWidget::redacted_placeholder(
-            add_margin,
-            child_theme_for(theme),
-            theme.hint,
-        )),
-        (
-            AssistantContentBlock::Thinking { thinking },
-            AssistantBlockProjection::Thinking {
-                add_margin,
-                is_transcript_mode,
-                verbose,
-                hide_in_transcript,
-            },
-        ) => MessageBodyKind::AssistantThinking(AssistantThinkingBodyWidget::from_raw(
-            thinking.as_deref().unwrap_or_default(),
-            add_margin,
-            is_transcript_mode,
-            verbose,
-            hide_in_transcript,
-            input.compact_thinking_preview,
-            input.show_thinking_expand_hint,
-            child_theme_for(theme),
-            theme.hint,
-        )),
-        _ => MessageBodyKind::Text(render_message(input, theme)),
+    #[test]
+    fn widget_renders_user_text_and_tool_result_composite_bodies() {
+        let input = RenderMessageInput {
+            message: MessageRow::User(UserMessage {
+                uuid: "u1".into(),
+                is_compact_summary: false,
+                content: vec![
+                    UserContentBlock::Text {
+                        text: "hello".into(),
+                    },
+                    UserContentBlock::ToolResult {
+                        tool_use_id: Some("toolu-1".into()),
+                        content: Some("line1\nline2".into()),
+                        is_error: false,
+                    },
+                ],
+                image_paste_ids: Vec::new(),
+                plan_content: None,
+                timestamp: None,
+            }),
+            container_width: Some(80),
+            add_margin: true,
+            verbose: false,
+            style_condensed: false,
+            is_transcript_mode: false,
+            is_active_collapsed_group: false,
+            is_user_continuation: false,
+            last_thinking_block_id: None,
+            latest_bash_output_uuid: None,
+            terminal_columns: 80,
+            fullscreen_env_enabled: false,
+            compact_thinking_preview: false,
+            show_thinking_expand_hint: false,
+            frame_time_ms: 0,
+            in_progress_tool_use_ids: Vec::new(),
+            errored_tool_use_ids: Vec::new(),
+            show_tool_expand_hint: false,
+        };
+        let widget =
+            RenderedMessageWidget::new(&input, &MessageRenderTheme::plain(), 80, None, None);
+        let h = widget.height(80);
+        let mut buf = buffer(80, h);
+        widget.render(Rect::new(0, 0, 80, h), &mut buf);
+        let lines: Vec<String> = (0..h).map(|y| line(&buf, y)).collect();
+        assert!(lines.iter().any(|l| l.contains("❯ hello")));
+        assert!(lines.iter().any(|l| l.contains("[tool result toolu-1]")));
+        assert!(lines.iter().any(|l| l.contains("line2")));
+    }
+
+    #[test]
+    fn widget_keeps_the_image_chip_directly_under_the_user_text_card() {
+        let input = RenderMessageInput {
+            message: MessageRow::User(UserMessage {
+                uuid: "u1".into(),
+                is_compact_summary: false,
+                content: vec![
+                    UserContentBlock::Text {
+                        text: "look at this".into(),
+                    },
+                    UserContentBlock::Image { source_hint: None },
+                ],
+                image_paste_ids: vec![Some("1".into())],
+                plan_content: None,
+                timestamp: None,
+            }),
+            container_width: Some(80),
+            add_margin: true,
+            verbose: false,
+            style_condensed: false,
+            is_transcript_mode: false,
+            is_active_collapsed_group: false,
+            is_user_continuation: false,
+            last_thinking_block_id: None,
+            latest_bash_output_uuid: None,
+            terminal_columns: 80,
+            fullscreen_env_enabled: false,
+            compact_thinking_preview: false,
+            show_thinking_expand_hint: false,
+            frame_time_ms: 0,
+            in_progress_tool_use_ids: Vec::new(),
+            errored_tool_use_ids: Vec::new(),
+            show_tool_expand_hint: false,
+        };
+        let widget =
+            RenderedMessageWidget::new(&input, &MessageRenderTheme::plain(), 80, None, None);
+        let h = widget.height(80);
+        let mut buf = buffer(80, h);
+        widget.render(Rect::new(0, 0, 80, h), &mut buf);
+        let lines: Vec<String> = (0..h).map(|y| line(&buf, y)).collect();
+        let bottom_edge_at = lines
+            .iter()
+            .position(|l| l.starts_with('▀'))
+            .unwrap_or_else(|| panic!("{lines:?}"));
+        let chip_at = lines
+            .iter()
+            .position(|l| l.contains("[Image #1]"))
+            .unwrap_or_else(|| panic!("{lines:?}"));
+        assert_eq!(chip_at, bottom_edge_at + 1, "{lines:?}");
+    }
+
+    #[test]
+    fn widget_shows_redacted_in_transcript_and_visible_last_thinking() {
+        let input = RenderMessageInput {
+            message: MessageRow::Assistant(AssistantMessage {
+                uuid: "a1".into(),
+                content: vec![
+                    AssistantContentBlock::RedactedThinking { data: None },
+                    AssistantContentBlock::Thinking {
+                        thinking: Some("secret".into()),
+                    },
+                ],
+                advisor_model: None,
+                is_stream_continuation: false,
+            }),
+            container_width: Some(80),
+            add_margin: true,
+            verbose: false,
+            style_condensed: false,
+            is_transcript_mode: true,
+            is_active_collapsed_group: false,
+            is_user_continuation: false,
+            last_thinking_block_id: Some("a1:1".into()),
+            latest_bash_output_uuid: None,
+            terminal_columns: 80,
+            fullscreen_env_enabled: false,
+            compact_thinking_preview: false,
+            show_thinking_expand_hint: false,
+            frame_time_ms: 0,
+            in_progress_tool_use_ids: Vec::new(),
+            errored_tool_use_ids: Vec::new(),
+            show_tool_expand_hint: false,
+        };
+        let widget =
+            RenderedMessageWidget::new(&input, &MessageRenderTheme::plain(), 80, None, None);
+        let h = widget.height(80);
+        let mut buf = buffer(80, h);
+        widget.render(Rect::new(0, 0, 80, h), &mut buf);
+        let lines: Vec<String> = (0..h).map(|y| line(&buf, y)).collect();
+        assert!(lines.iter().any(|l| l.contains("[redacted thinking]")));
+        assert!(lines.iter().any(|l| l.contains("secret")));
+    }
+
+    #[test]
+    fn widget_renders_system_compact_boundary_and_hides_in_fullscreen() {
+        let mut boundary = RenderMessageInput {
+            message: MessageRow::System(rebon_render::SystemMessage {
+                uuid: "s1".into(),
+                subtype: SystemSubtype::CompactBoundary,
+                raw_subtype: Some("compact_boundary".into()),
+                level: Some("info".into()),
+                content: String::new(),
+                stop_hook_summary: None,
+            }),
+            container_width: Some(80),
+            add_margin: true,
+            verbose: false,
+            style_condensed: false,
+            is_transcript_mode: false,
+            is_active_collapsed_group: false,
+            is_user_continuation: false,
+            last_thinking_block_id: None,
+            latest_bash_output_uuid: None,
+            terminal_columns: 80,
+            fullscreen_env_enabled: false,
+            compact_thinking_preview: false,
+            show_thinking_expand_hint: false,
+            frame_time_ms: 0,
+            in_progress_tool_use_ids: Vec::new(),
+            errored_tool_use_ids: Vec::new(),
+            show_tool_expand_hint: false,
+        };
+        let widget =
+            RenderedMessageWidget::new(&boundary, &MessageRenderTheme::plain(), 80, None, None);
+        let h = widget.height(80);
+        let mut buf = buffer(80, h);
+        widget.render(Rect::new(0, 0, 80, h), &mut buf);
+        assert!(line(&buf, 0).contains("[compact boundary]"));
+
+        boundary.fullscreen_env_enabled = true;
+        let hidden =
+            RenderedMessageWidget::new(&boundary, &MessageRenderTheme::plain(), 80, None, None);
+        assert!(matches!(hidden.body, MessageBodyKind::Hidden));
+        assert_eq!(hidden.height(80), 0);
     }
 }
