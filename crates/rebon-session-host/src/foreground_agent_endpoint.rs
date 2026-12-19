@@ -38,7 +38,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use rebon_proto::types::{JsonRpcError, JsonRpcRequest, JsonRpcResponse};
+use rebon_proto::types::{
+    AgentCapabilities, InitializeResult, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
+};
 use serde_json::Value;
 
 use crate::agent_message::{AgentMessageDelivery, AgentMessageEnvelope, AgentMessageResult};
@@ -386,13 +388,14 @@ fn accept_loop(
         let token = token.clone();
         let session_id = session_id.clone();
         let sink = Arc::clone(&sink);
+        let shutdown = Arc::clone(&shutdown);
         // One thread per connection so a client that connects and says
         // nothing cannot hold the accept loop, which would make every other
         // send wait out its timeout.
         let _ = std::thread::Builder::new()
             .name("rebon-foreground-agent-request".to_string())
             .spawn(move || {
-                let _ = handle_connection(stream, &token, &session_id, sink.as_ref());
+                let _ = handle_connection(stream, &token, &session_id, sink.as_ref(), &shutdown);
             });
     }
 }
@@ -402,6 +405,7 @@ fn handle_connection(
     token: &str,
     session_id: &str,
     sink: &dyn ForegroundAgentSink,
+    shutdown: &AtomicBool,
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(CONNECTION_TIMEOUT))?;
     stream.set_write_timeout(Some(CONNECTION_TIMEOUT))?;
@@ -426,7 +430,7 @@ fn handle_connection(
     };
 
     if value.get("jsonrpc").is_some() {
-        return handle_acp_request(&mut stream, value, token, sink);
+        return handle_acp_connection(&mut stream, &mut reader, value, token, sink, shutdown);
     }
     handle_legacy_request(&mut stream, value, token, session_id, sink)
 }
@@ -505,13 +509,39 @@ fn handle_legacy_request(
     write_legacy(stream, &response)
 }
 
-fn handle_acp_request(
+const ACP_PROTOCOL_VERSION: i32 = 1;
+
+fn acp_initialize_result() -> Value {
+    let mut meta = std::collections::HashMap::new();
+    meta.insert(
+        "rebon".to_string(),
+        serde_json::json!({
+            "methods": [
+                session_ext::method::PING,
+                session_ext::method::STATUS,
+                session_ext::method::AGENT_MESSAGE,
+            ]
+        }),
+    );
+    serde_json::to_value(InitializeResult {
+        protocol_version: ACP_PROTOCOL_VERSION,
+        agent_capabilities: AgentCapabilities::default(),
+        auth_methods: Vec::new(),
+        agent_info: None,
+        meta: Some(meta),
+    })
+    .expect("InitializeResult serializes")
+}
+
+fn handle_acp_connection(
     stream: &mut TcpStream,
-    value: Value,
+    reader: &mut BufReader<TcpStream>,
+    first_value: Value,
     token: &str,
     sink: &dyn ForegroundAgentSink,
+    shutdown: &AtomicBool,
 ) -> std::io::Result<()> {
-    let request: JsonRpcRequest = match serde_json::from_value(value) {
+    let first: JsonRpcRequest = match serde_json::from_value(first_value) {
         Ok(request) => request,
         Err(error) => {
             return write_json_rpc(
@@ -526,21 +556,11 @@ fn handle_acp_request(
         }
     };
 
-    // The probe that decides whether an owner speaks ACP asks this exact
-    // question. Answering it with JSON-RPC would classify this endpoint as an
-    // ACP owner and send every later request down a protocol it does not hold
-    // a connection open for. The legacy shape is the answer a pre-ACP worker
-    // gives, so the probe reads it as legacy and falls back to the envelope.
-    if request.method == "initialize" {
-        return write_legacy(
-            stream,
-            &BackgroundIpcResponse::failed(
-                "a foreground session's agent endpoint does not speak ACP; use the legacy envelope",
-            ),
-        );
+    if first.method != "initialize" {
+        return dispatch_acp_request(stream, first, token, false, sink);
     }
 
-    let params = request.params.clone().unwrap_or(Value::Null);
+    let params = first.params.clone().unwrap_or(Value::Null);
     let meta = RebonMeta::from_meta(params.get("_meta"));
     let presented = meta.token.as_deref().unwrap_or_default();
     if !rebon_types::constant_time_eq(presented, token) {
@@ -548,7 +568,7 @@ fn handle_acp_request(
             stream,
             &JsonRpcResponse {
                 jsonrpc: rebon_proto::types::JsonRpcVersion,
-                id: Some(request.id),
+                id: Some(first.id),
                 result: None,
                 error: Some(JsonRpcError {
                     code: rebon_proto::types::error_code::UNAUTHENTICATED,
@@ -557,6 +577,101 @@ fn handle_acp_request(
                 }),
             },
         );
+    }
+    write_json_rpc(
+        stream,
+        &JsonRpcResponse {
+            jsonrpc: rebon_proto::types::JsonRpcVersion,
+            id: Some(first.id),
+            result: Some(acp_initialize_result()),
+            error: None,
+        },
+    )?;
+
+    // Persistent ACP connection: poll read timeout so Drop wakes promptly.
+    let _ = reader.get_ref().set_read_timeout(Some(Duration::from_millis(250)));
+    let mut line = String::new();
+    loop {
+        if shutdown.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        line.clear();
+        match reader.by_ref().take(MAX_REQUEST_BYTES).read_line(&mut line) {
+            Ok(0) => return Ok(()),
+            Ok(_) => {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let request: JsonRpcRequest = match serde_json::from_str(line.trim_end()) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        write_json_rpc(
+                            stream,
+                            &JsonRpcResponse {
+                                jsonrpc: rebon_proto::types::JsonRpcVersion,
+                                id: None,
+                                result: None,
+                                error: Some(JsonRpcError::parse_error(error.to_string())),
+                            },
+                        )?;
+                        continue;
+                    }
+                };
+                if request.method == "initialize" {
+                    write_json_rpc(
+                        stream,
+                        &JsonRpcResponse {
+                            jsonrpc: rebon_proto::types::JsonRpcVersion,
+                            id: Some(request.id),
+                            result: None,
+                            error: Some(JsonRpcError::invalid_request(
+                                "initialize was already accepted on this connection",
+                            )),
+                        },
+                    )?;
+                    continue;
+                }
+                dispatch_acp_request(stream, request, token, true, sink)?;
+            }
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+fn dispatch_acp_request(
+    stream: &mut TcpStream,
+    request: JsonRpcRequest,
+    token: &str,
+    authenticated: bool,
+    sink: &dyn ForegroundAgentSink,
+) -> std::io::Result<()> {
+    let params = request.params.clone().unwrap_or(Value::Null);
+    if !authenticated {
+        let meta = RebonMeta::from_meta(params.get("_meta"));
+        let presented = meta.token.as_deref().unwrap_or_default();
+        if !rebon_types::constant_time_eq(presented, token) {
+            return write_json_rpc(
+                stream,
+                &JsonRpcResponse {
+                    jsonrpc: rebon_proto::types::JsonRpcVersion,
+                    id: Some(request.id),
+                    result: None,
+                    error: Some(JsonRpcError {
+                        code: rebon_proto::types::error_code::UNAUTHENTICATED,
+                        message: "the session owner did not accept this token".to_string(),
+                        data: None,
+                    }),
+                },
+            );
+        }
     }
 
     let outcome = match request.method.as_str() {
@@ -869,17 +984,15 @@ mod tests {
     }
 
     #[test]
-    fn the_acp_spelling_is_accepted_while_initialize_still_reads_as_legacy() {
+    fn the_acp_initialize_handshake_opens_a_persistent_connection() {
         let dir = tempfile::tempdir().unwrap();
         let (endpoint, sink, token) = start(&dir);
         let port = endpoint.info().port;
 
-        // The probe decides which protocol an owner speaks from this answer.
-        // An endpoint that answered in JSON-RPC here would send every client
-        // down an ACP connection it does not serve.
+        // Version N: foreground agent endpoints speak persistent ACP on initialize.
         assert_eq!(
             probe(port, &token, Duration::from_secs(1)),
-            OwnerProtocol::Legacy
+            OwnerProtocol::Acp
         );
 
         let reply = exchange(

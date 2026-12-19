@@ -8,7 +8,6 @@
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
@@ -2636,6 +2635,24 @@ pub fn run_background_command(
 /// request there is — a `/compact` holds the caller for minutes. Sending it
 /// anonymously, as it once did, meant the one request most worth
 /// cancelling was the one request that could not be.
+fn worker_owner_handle(
+    state: &BackgroundJobState,
+    port: u16,
+    token: String,
+) -> crate::OwnerHandle {
+    let session_id = state
+        .identity
+        .session_id
+        .as_deref()
+        .unwrap_or(&state.identity.job_id);
+    let endpoint = BackgroundIpcEndpoint {
+        pid: state.process.pid.unwrap_or(0),
+        port,
+        token,
+    };
+    crate::OwnerHandle::for_worker(session_id, Some(&state.identity.job_id), &endpoint)
+}
+
 pub fn run_background_command_with_id(
     state: &BackgroundJobState,
     port: u16,
@@ -2644,32 +2661,7 @@ pub fn run_background_command_with_id(
     args: Vec<String>,
     command_id: String,
 ) -> anyhow::Result<CommandOutput> {
-    let mut stream = TcpStream::connect_timeout(
-        &BackgroundStore::ipc_addr(port).parse()?,
-        Duration::from_millis(500),
-    )?;
-    stream.set_nonblocking(false)?;
-    stream.set_read_timeout(Some(command_response_timeout(&name)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    serde_json::to_writer(
-        &mut stream,
-        &BackgroundIpcEnvelope {
-            protocol_version: BACKGROUND_IPC_PROTOCOL_VERSION,
-            job_id: Some(state.identity.job_id.clone()),
-            session_id: state.identity.session_id.clone(),
-            command_id: Some(command_id),
-            token,
-            request: BackgroundIpcRequest::RunCommand { name, args },
-        },
-    )?;
-    stream.write_all(b"\n")?;
-    let _ = stream.shutdown(std::net::Shutdown::Write);
-    let response: BackgroundCommandResponse = serde_json::from_reader(&mut stream)?;
-    match (response.output, response.error) {
-        (Some(output), None) => Ok(output),
-        (_, Some(error)) => anyhow::bail!(error),
-        _ => anyhow::bail!("background command returned no output"),
-    }
+    worker_owner_handle(state, port, token).run_command_with_id(&name, args, command_id)
 }
 
 pub fn send_background_ipc_request(
@@ -2758,35 +2750,7 @@ pub fn send_background_ipc_request_full(
     request: BackgroundIpcRequest,
     command_id: Option<String>,
 ) -> anyhow::Result<BackgroundIpcResponse> {
-    let mut stream = TcpStream::connect_timeout(
-        &BackgroundStore::ipc_addr(port).parse()?,
-        Duration::from_millis(500),
-    )?;
-    stream.set_nonblocking(false)?;
-    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let envelope = BackgroundIpcEnvelope {
-        protocol_version: BACKGROUND_IPC_PROTOCOL_VERSION,
-        // Always sent when known: a worker from before the field became
-        // optional requires it, and this is a client that may be talking to
-        // one that has been lingering since the last release.
-        job_id: Some(state.identity.job_id.clone()),
-        session_id: state.identity.session_id.clone(),
-        command_id,
-        token,
-        request,
-    };
-    serde_json::to_writer(&mut stream, &envelope)?;
-    stream.write_all(b"\n")?;
-    let _ = stream.shutdown(std::net::Shutdown::Write);
-    let response: BackgroundIpcResponse = serde_json::from_reader(&mut stream)?;
-    if response.ok {
-        Ok(response)
-    } else {
-        anyhow::bail!(response
-            .error
-            .unwrap_or_else(|| "background IPC failed".to_string()))
-    }
+    worker_owner_handle(state, port, token).send(request, command_id)
 }
 
 /// Ask the owner for the session state every client must agree with (I4).

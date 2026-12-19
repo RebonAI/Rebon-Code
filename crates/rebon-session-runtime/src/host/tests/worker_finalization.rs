@@ -815,7 +815,9 @@ fn terminal_finalization_wins_over_a_late_cancel_without_reporting_success() {
         .unwrap_err();
 
         assert!(
-            error.to_string().contains("changed before cancellation"),
+            error.downcast_ref::<rebon_session_host::HostCallError>()
+                == Some(&rebon_session_host::HostCallError::StaleGeneration)
+                || error.to_string().contains("changed before cancellation"),
             "expected the fence's typed refusal, got: {error}"
         );
         assert!(!turn_cancel.is_cancelled());

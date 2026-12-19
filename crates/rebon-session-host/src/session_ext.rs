@@ -164,6 +164,8 @@ pub mod method {
     /// Enqueue a noninterrupting reply and acknowledge delivery, without waiting
     /// for its turn. Params use the standard `SessionPromptParams` shape.
     pub const ENQUEUE: &str = "_session/enqueue";
+    /// Stop the active turn and return any refusal reason (e.g. a stop hook).
+    pub const CANCEL: &str = "_session/cancel";
     /// Run a slash command on the session's turn loop.
     pub const RUN_COMMAND: &str = "_session/run_command";
     /// Switch the live permission mode.
@@ -176,6 +178,8 @@ pub mod method {
     pub const COMPACT: &str = "_session/compact";
     /// Re-read the plugin switches.
     pub const RECONCILE_PLUGINS: &str = "_session/reconcile_plugins";
+    /// Answer a pending permission prompt without an active subscription stream.
+    pub const ANSWER_PERMISSION: &str = "_session/answer_permission";
     /// Answer an interactive question (AskUserQuestion), which has no standard
     /// counterpart.
     pub const ANSWER_QUESTIONS: &str = "_session/answer_questions";
@@ -212,12 +216,14 @@ pub mod method {
         PING,
         STATUS,
         ENQUEUE,
+        CANCEL,
         RUN_COMMAND,
         SET_PERMISSION_MODE,
         SET_OPTION,
         REWIND,
         COMPACT,
         RECONCILE_PLUGINS,
+        ANSWER_PERMISSION,
         ANSWER_QUESTIONS,
         TASK_REPLY,
         CANCEL_TASKS,
@@ -250,6 +256,14 @@ pub struct NoParams {}
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Ack {}
+
+/// [`method::CANCEL`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CancelParams {
+    pub fence: BackgroundIpcCancelFence,
+}
 
 /// [`method::RUN_COMMAND`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -344,6 +358,21 @@ pub struct AnswerQuestionsParams {
     #[serde(default)]
     pub turn_generation: u64,
     pub answers: Vec<ForegroundQuestionAnswer>,
+}
+
+/// [`method::ANSWER_PERMISSION`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerPermissionParams {
+    pub query_id: u64,
+    pub turn_generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_input: Option<serde_json::Value>,
 }
 
 /// [`method::TASK_REPLY`].
@@ -989,7 +1018,7 @@ mod tests {
         let mut unique = sorted.clone();
         unique.dedup();
         assert_eq!(sorted, unique, "a method name is listed twice");
-        assert_eq!(method::ALL.len(), 22);
+        assert_eq!(method::ALL.len(), 24);
     }
 
     /// `_session/steering` is not declared here on purpose: it already exists

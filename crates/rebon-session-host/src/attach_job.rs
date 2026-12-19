@@ -223,10 +223,7 @@ fn endpoint_accepts_ping(state: &BackgroundJobState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        BackgroundImageAttachment, BackgroundIpcEnvelope, BackgroundIpcResponse,
-        BackgroundRuntimeFields, PendingPrompt,
-    };
+    use crate::{BackgroundImageAttachment, BackgroundRuntimeFields, PendingPrompt};
     use std::path::PathBuf;
 
     fn store() -> (tempfile::TempDir, BackgroundStore) {
@@ -352,10 +349,37 @@ mod tests {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
             let server = std::thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
-                let envelope: BackgroundIpcEnvelope = serde_json::from_reader(&mut stream).unwrap();
-                assert_eq!(envelope.request, BackgroundIpcRequest::Ping);
-                serde_json::to_writer(&mut stream, &BackgroundIpcResponse::ok()).unwrap();
+                use std::io::{BufRead, BufReader, Write};
+                // First connection: protocol probe (`initialize`), second: cached ACP link
+                // (`initialize` + `_session/ping`).
+                for _ in 0..2 {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap() > 0 {
+                        let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                        line.clear();
+                        let id = req["id"].clone();
+                        let method = req["method"].as_str().unwrap_or_default();
+                        let result = if method == "initialize" {
+                            serde_json::json!({
+                                "protocolVersion": 1,
+                                "agentCapabilities": {},
+                                "authMethods": [],
+                                "_meta": { "rebon": { "methods": crate::session_ext::method::ALL } }
+                            })
+                        } else {
+                            assert_eq!(method, crate::session_ext::method::PING);
+                            serde_json::json!({})
+                        };
+                        let resp = serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result});
+                        writeln!(stream, "{resp}").unwrap();
+                        stream.flush().unwrap();
+                        if method == crate::session_ext::method::PING {
+                            return;
+                        }
+                    }
+                }
             });
             let mut state = store
                 .create_job("prompt".into(), PathBuf::from("."), runtime())

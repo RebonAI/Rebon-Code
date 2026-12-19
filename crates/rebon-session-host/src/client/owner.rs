@@ -258,26 +258,61 @@ impl OwnerHandle {
         {
             return None;
         }
-        // A permission answer is not a request at all: it is the response to
-        // one the owner asked on the subscription, so it goes out there or not
-        // over ACP at all.
+        // A permission answer first answers on the active subscription if one
+        // exists, and otherwise uses `_session/answer_permission` over the
+        // persistent ACP link (falling back to the legacy envelope only for
+        // pre-N workers that do not advertise it).
         if let BackgroundIpcRequest::PermissionAnswer {
             query_id,
+            turn_generation,
             option_id,
             extra_text,
             updated_input,
-            ..
         } = request
         {
-            let answerer = crate::acp_subscription::answerer_for(&endpoint)?;
-            return answerer
-                .answer(
+            if let Some(answerer) = crate::acp_subscription::answerer_for(&endpoint) {
+                if answerer.answer(
                     *query_id,
                     option_id.clone(),
                     extra_text.clone(),
                     updated_input.clone(),
-                )
-                .then(|| Ok(BackgroundIpcResponse::ok()));
+                ) {
+                    return Some(Ok(BackgroundIpcResponse::ok()));
+                }
+            }
+            let link = self.acp_link(&endpoint)?;
+            if !link.supports_method(crate::session_ext::method::ANSWER_PERMISSION) {
+                return None;
+            }
+            let mut params = serde_json::to_value(crate::session_ext::AnswerPermissionParams {
+                query_id: *query_id,
+                turn_generation: *turn_generation,
+                option_id: option_id.clone(),
+                extra_text: extra_text.clone(),
+                updated_input: updated_input.clone(),
+            })
+            .ok()?;
+            let meta = crate::session_ext::RebonMeta {
+                job_id: self.job_id.clone(),
+                session_id: Some(self.session_id.clone()),
+                command_id: command_id.map(str::to_string),
+                ..crate::session_ext::RebonMeta::default()
+            };
+            if let (Some(object), Some(meta)) = (params.as_object_mut(), meta.to_meta()) {
+                object.insert("_meta".to_string(), meta);
+            }
+            return match link.call(
+                crate::session_ext::method::ANSWER_PERMISSION,
+                params,
+                timeout,
+            ) {
+                Ok(_) => Some(Ok(BackgroundIpcResponse::ok())),
+                Err(HostCallError::Transport(_)) => {
+                    crate::acp_link::close_link(&endpoint);
+                    None
+                }
+                Err(other) => Some(Err(other)),
+            };
         }
         let link = self.acp_link(&endpoint)?;
         let (method, mut params) = match crate::session_ext::method_and_params(request) {
@@ -299,29 +334,33 @@ impl OwnerHandle {
                     ("_session/steering", self.prompt_params(message, images))
                 }
                 BackgroundIpcRequest::Cancel { fence } => {
-                    let mut params = serde_json::json!({ "sessionId": self.session_id });
-                    if let (Some(object), Some(meta)) = (
-                        params.as_object_mut(),
-                        crate::session_ext::RebonMeta {
-                            fence: Some(fence.clone()),
-                            job_id: self.job_id.clone(),
-                            session_id: Some(self.session_id.clone()),
-                            ..crate::session_ext::RebonMeta::default()
+                    if link.supports_method(crate::session_ext::method::CANCEL) {
+                        (
+                            crate::session_ext::method::CANCEL,
+                            serde_json::json!({ "fence": fence }),
+                        )
+                    } else {
+                        let mut params = serde_json::json!({ "sessionId": self.session_id });
+                        if let (Some(object), Some(meta)) = (
+                            params.as_object_mut(),
+                            crate::session_ext::RebonMeta {
+                                fence: Some(fence.clone()),
+                                job_id: self.job_id.clone(),
+                                session_id: Some(self.session_id.clone()),
+                                ..crate::session_ext::RebonMeta::default()
+                            }
+                            .to_meta(),
+                        ) {
+                            object.insert("_meta".to_string(), meta);
                         }
-                        .to_meta(),
-                    ) {
-                        object.insert("_meta".to_string(), meta);
+                        return match link.notify("session/cancel", params) {
+                            Ok(()) => Some(Ok(BackgroundIpcResponse::ok())),
+                            Err(_) => {
+                                crate::acp_link::close_link(&endpoint);
+                                None
+                            }
+                        };
                     }
-                    return match link.notify("session/cancel", params) {
-                        Ok(()) => Some(Ok(BackgroundIpcResponse::ok())),
-                        // The same stale-link case as below: fall back rather
-                        // than report a cancel as failed because the
-                        // connection it would have gone on had already closed.
-                        Err(_) => {
-                            crate::acp_link::close_link(&endpoint);
-                            None
-                        }
-                    };
                 }
                 _ => return None,
             },
@@ -676,19 +715,52 @@ impl OwnerHandle {
         args: Vec<String>,
         command_id: String,
     ) -> anyhow::Result<crate::CommandOutput> {
+        let request = BackgroundIpcRequest::RunCommand {
+            name: name.to_string(),
+            args: args.clone(),
+        };
+        let timeout = crate::command_response_timeout(name);
+        let endpoint = self.endpoint();
+        // Long-running commands use a dedicated ephemeral ACP connection so
+        // they never head-of-line block `CancelCall` or `Ping` on the shared
+        // cached link to the same owner.
+        if crate::protocol_probe::owner_protocol(&endpoint)
+            == crate::protocol_probe::OwnerProtocol::Acp
+        {
+            if let Ok(link) = crate::acp_link::AcpLink::open(endpoint.port, &endpoint.token) {
+                let mut params = serde_json::json!({ "name": name, "args": args });
+                let meta = crate::session_ext::RebonMeta {
+                    job_id: self.job_id.clone(),
+                    session_id: Some(self.session_id.clone()),
+                    command_id: Some(command_id.clone()),
+                    ..crate::session_ext::RebonMeta::default()
+                };
+                if let (Some(object), Some(meta)) = (params.as_object_mut(), meta.to_meta()) {
+                    object.insert("_meta".to_string(), meta);
+                }
+                match link.call(crate::session_ext::method::RUN_COMMAND, params, timeout) {
+                    Ok(result) => {
+                        let Some(data) = unwrap_answer(&request, result) else {
+                            anyhow::bail!("the session owner returned no output");
+                        };
+                        return Ok(serde_json::from_value(data)?);
+                    }
+                    Err(HostCallError::Transport(_)) => {
+                        // Fall through to legacy path if connection dropped mid-handshake.
+                    }
+                    Err(other) => return Err(anyhow::Error::new(other)),
+                }
+            }
+        }
         let envelope = BackgroundIpcEnvelope {
             protocol_version: BACKGROUND_IPC_PROTOCOL_VERSION,
             job_id: self.job_id.clone(),
             session_id: Some(self.session_id.clone()),
             command_id: Some(command_id),
             token: self.token.clone(),
-            request: BackgroundIpcRequest::RunCommand {
-                name: name.to_string(),
-                args,
-            },
+            request,
         };
-        let response: BackgroundCommandResponse =
-            send_envelope(self.port, &envelope, crate::command_response_timeout(name))?;
+        let response: BackgroundCommandResponse = send_envelope(self.port, &envelope, timeout)?;
         match (response.output, response.error) {
             (Some(output), None) => Ok(output),
             (_, Some(error)) => anyhow::bail!(error),

@@ -562,6 +562,12 @@ fn translate(
         method::PING => BackgroundIpcRequest::Ping,
         method::STATUS => BackgroundIpcRequest::Status,
         method::RECONCILE_PLUGINS => BackgroundIpcRequest::ReconcilePlugins,
+        method::CANCEL => {
+            let params: ext::CancelParams = decode(request_method, params)?;
+            BackgroundIpcRequest::Cancel {
+                fence: params.fence,
+            }
+        }
         method::RUN_COMMAND => {
             let params: ext::RunCommandParams = decode(request_method, params)?;
             BackgroundIpcRequest::RunCommand {
@@ -591,6 +597,16 @@ fn translate(
             let params: ext::CompactParams = decode(request_method, params)?;
             BackgroundIpcRequest::Compact {
                 instructions: params.instructions,
+            }
+        }
+        method::ANSWER_PERMISSION => {
+            let params: ext::AnswerPermissionParams = decode(request_method, params)?;
+            BackgroundIpcRequest::PermissionAnswer {
+                query_id: params.query_id,
+                turn_generation: params.turn_generation,
+                option_id: params.option_id,
+                extra_text: params.extra_text,
+                updated_input: params.updated_input,
             }
         }
         method::ANSWER_QUESTIONS => {
@@ -860,6 +876,24 @@ mod tests {
                 },
             ),
             (
+                method::CANCEL,
+                json!({
+                    "fence": {
+                        "status": "running",
+                        "turnGeneration": 4,
+                        "updatedAtMs": 100,
+                    }
+                }),
+                BackgroundIpcRequest::Cancel {
+                    fence: rebon_session_host::BackgroundIpcCancelFence {
+                        status: rebon_session_host::BackgroundJobStatus::Running,
+                        turn_generation: 4,
+                        updated_at_ms: 100,
+                        pending_permission_query_id: None,
+                    },
+                },
+            ),
+            (
                 method::RUN_COMMAND,
                 json!({"name": "hooks", "args": ["list"]}),
                 BackgroundIpcRequest::RunCommand {
@@ -895,6 +929,23 @@ mod tests {
                 json!({"instructions": "keep the decisions"}),
                 BackgroundIpcRequest::Compact {
                     instructions: Some("keep the decisions".into()),
+                },
+            ),
+            (
+                method::ANSWER_PERMISSION,
+                json!({
+                    "queryId": 3,
+                    "turnGeneration": 7,
+                    "optionId": "allow",
+                    "extraText": "once",
+                    "updatedInput": {"command": "ls"},
+                }),
+                BackgroundIpcRequest::PermissionAnswer {
+                    query_id: 3,
+                    turn_generation: 7,
+                    option_id: Some("allow".into()),
+                    extra_text: Some("once".into()),
+                    updated_input: Some(json!({"command": "ls"})),
                 },
             ),
             (
