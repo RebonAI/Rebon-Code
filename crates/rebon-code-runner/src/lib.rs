@@ -1,17 +1,15 @@
 //! PTC / Code Mode one-shot executor.
 //!
-//! Code Mode needs a *separate* process it is allowed to kill, so it lives
-//! beside [`rebon_boa_runner`] (which owns the containment unit) rather than
-//! in the plugin plane's in-process runtime.
+//! Code Mode needs a *separate* process it is allowed to kill, with its own
+//! OS containment unit ([`containment`]), rather than running inside the
+//! plugin plane's in-process runtime.
 //!
 //! Each run starts a fresh `rebon-verve` — Verve's `verve run`, shipped beside
 //! rebon — under its permission model (no files, workers, network or
 //! processes) with the program in a `vm` realm of its own, independent of the
-//! long-lived plugin host. The status-line Boa helper is not used: it is
-//! synchronous and rejects genuine Promise results, while Code Mode's ABI is an
-//! async-function body. The child is
-//! placed in an OS containment unit before its execute frame is admitted, and the supervisor owns
-//! hard timeout/cancellation, descendant termination, and direct-child reaping.
+//! long-lived plugin host. The child is placed in an OS containment unit before
+//! its execute frame is admitted, and the supervisor owns hard
+//! timeout/cancellation, descendant termination, and direct-child reaping.
 //!
 //! Unix containment adds a hard `RLIMIT_NOFILE=32`. Windows Job Objects have no numeric quota for
 //! general kernel handles, so the guest is instead denied handle-creating filesystem, process,
@@ -27,10 +25,13 @@ use std::sync::{mpsc as std_mpsc, Arc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use futures_util::future::BoxFuture;
-use rebon_boa_runner::{
-    observe_child_exit, reap_child_bounded, ChildExitObservation, ProcessContainment,
+mod containment;
+pub mod status_line;
+
+use containment::{
+    observe_child_exit, reap_child_bounded, ChildExitObservation, Containment as ProcessContainment,
 };
+use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
 const PROTOCOL_VERSION: u16 = 1;

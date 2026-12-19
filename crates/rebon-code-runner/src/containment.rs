@@ -7,7 +7,8 @@
 //! use a wall deadline to bound the contained process lifetime.
 
 use std::io;
-use std::process::{Child, Command};
+use std::process::{Child, Command, ExitStatus};
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -38,32 +39,7 @@ pub struct Containment {
     process_group: i32,
 }
 
-/// A deadline-only kill capability. On Windows the duplicated Job handle is a stable kernel
-/// identity; on Unix the watchdog state machine guarantees the group leader remains unreaped
-/// until this capability has either fired or been disarmed.
-pub(crate) struct WatchdogKill {
-    #[cfg(windows)]
-    job: Option<windows_sys::Win32::Foundation::HANDLE>,
-    #[cfg(unix)]
-    process_group: i32,
-}
-
 impl Containment {
-    pub fn configure_command(
-        command: &mut Command,
-        memory_bytes: u64,
-        cpu_seconds: u64,
-        active_process_limit: u32,
-    ) -> io::Result<()> {
-        Self::configure_command_with_stack(
-            command,
-            memory_bytes,
-            cpu_seconds,
-            active_process_limit,
-            None,
-        )
-    }
-
     /// Apply the pre-exec half of the process boundary used by isolated script runners.
     ///
     /// On Unix this installs hard resource limits, including `RLIMIT_NOFILE=32`. Windows command
@@ -296,52 +272,6 @@ impl Containment {
         }
     }
 
-    pub(crate) fn watchdog_kill(&self) -> io::Result<WatchdogKill> {
-        #[cfg(windows)]
-        {
-            use windows_sys::Win32::Foundation::DUPLICATE_SAME_ACCESS;
-            use windows_sys::Win32::Foundation::{DuplicateHandle, FALSE, HANDLE};
-            use windows_sys::Win32::System::Threading::GetCurrentProcess;
-
-            let job = self.job.ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "containment is already sealed")
-            })?;
-            let process = unsafe { GetCurrentProcess() };
-            let mut duplicate: HANDLE = 0;
-            // SAFETY: job is live while borrowed from self; duplicate is a valid out pointer.
-            if unsafe {
-                DuplicateHandle(
-                    process,
-                    job,
-                    process,
-                    &mut duplicate,
-                    0,
-                    FALSE,
-                    DUPLICATE_SAME_ACCESS,
-                )
-            } == FALSE
-            {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(WatchdogKill {
-                job: Some(duplicate),
-            })
-        }
-        #[cfg(unix)]
-        {
-            Ok(WatchdogKill {
-                process_group: self.process_group,
-            })
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "unsupported containment watchdog",
-            ))
-        }
-    }
-
     /// Terminates descendants and, on Windows, consumes the Job handle. Closing a
     /// KILL_ON_JOB_CLOSE Job is an independent backstop if explicit termination fails.
     pub fn terminate_and_seal(&mut self, direct_child_exited: bool) -> io::Result<()> {
@@ -414,70 +344,6 @@ impl Containment {
     }
 }
 
-impl WatchdogKill {
-    pub(crate) fn terminate(&mut self) -> io::Result<()> {
-        #[cfg(windows)]
-        {
-            use std::mem::{size_of, zeroed};
-            use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, FALSE};
-            use windows_sys::Win32::System::JobObjects::{
-                JobObjectBasicAccountingInformation, QueryInformationJobObject, TerminateJobObject,
-                JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-            };
-
-            let job = self.job.ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "watchdog handle is already closed",
-                )
-            })?;
-            // SAFETY: the duplicated Job handle remains owned by self during these calls.
-            if unsafe { TerminateJobObject(job, 137) } != FALSE {
-                return Ok(());
-            }
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() != Some(ERROR_ACCESS_DENIED as i32) {
-                return Err(error);
-            }
-            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { zeroed() };
-            // SAFETY: info is writable and has the exact queried structure size.
-            let queried = unsafe {
-                QueryInformationJobObject(
-                    job,
-                    JobObjectBasicAccountingInformation,
-                    (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
-                    size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
-                    std::ptr::null_mut(),
-                )
-            } != FALSE;
-            if queried && info.ActiveProcesses == 0 {
-                Ok(())
-            } else {
-                Err(error)
-            }
-        }
-        #[cfg(unix)]
-        {
-            // SAFETY: the parent keeps the direct child unreaped while this watchdog is armed, so
-            // the process-group number cannot be reused by an unrelated later process.
-            if unsafe { libc::kill(-self.process_group, libc::SIGKILL) } == -1 {
-                let error = io::Error::last_os_error();
-                if !group_kill_error_is_sealed(&error) {
-                    return Err(error);
-                }
-            }
-            Ok(())
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "unsupported containment watchdog",
-            ))
-        }
-    }
-}
-
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 type RlimitResource = libc::__rlimit_resource_t;
 #[cfg(all(unix, not(all(target_os = "linux", target_env = "gnu"))))]
@@ -502,21 +368,73 @@ unsafe fn set_limit(
 }
 
 #[cfg(windows)]
-impl Drop for WatchdogKill {
-    fn drop(&mut self) {
-        if let Some(job) = self.job.take() {
-            // SAFETY: the duplicated handle is owned by this value and closed exactly once.
-            unsafe { windows_sys::Win32::Foundation::CloseHandle(job) };
-        }
-    }
-}
-
-#[cfg(windows)]
 impl Drop for Containment {
     fn drop(&mut self) {
         if let Some(job) = self.job.take() {
             // Panic-only backstop; normal paths explicitly seal before returning.
             unsafe { windows_sys::Win32::Foundation::CloseHandle(job) };
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChildExitObservation {
+    Running,
+    Exited,
+}
+
+/// Observe whether an owned direct child exited without reaping its Unix process-group leader.
+/// The caller must seal the containment unit before the final `Child::wait`.
+pub fn observe_child_exit(child: &mut Child) -> io::Result<ChildExitObservation> {
+    #[cfg(windows)]
+    {
+        child.try_wait().map(|status| match status {
+            Some(_) => ChildExitObservation::Exited,
+            None => ChildExitObservation::Running,
+        })
+    }
+    #[cfg(unix)]
+    {
+        let id = libc::id_t::try_from(child.id())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "child PID is not an id_t"))?;
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        if unsafe {
+            libc::waitid(
+                libc::P_PID,
+                id,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        } == -1
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let observed_pid = unsafe { info.si_pid() };
+        if observed_pid == 0 {
+            Ok(ChildExitObservation::Running)
+        } else if u32::try_from(observed_pid).ok() == Some(child.id()) {
+            Ok(ChildExitObservation::Exited)
+        } else {
+            Err(io::Error::other("waitid reported an unexpected child"))
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = child;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "direct child observation is unsupported",
+        ))
+    }
+}
+
+pub fn reap_child_bounded(child: &mut Child, timeout: Duration) -> io::Result<Option<ExitStatus>> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait()? {
+            Some(status) => return Ok(Some(status)),
+            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(2)),
+            None => return Ok(None),
         }
     }
 }

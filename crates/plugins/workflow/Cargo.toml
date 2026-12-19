@@ -28,7 +28,6 @@ async-trait.workspace = true
 # orchestration, not a general JS host, and an embedded interpreter is what
 # keeps `rebon` a single binary.
 boa_engine.workspace = true
-boa_gc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # `agent()` results are cached by a hash of the call, so a resumed run replays

@@ -504,7 +504,7 @@ pub const SANDBOX_WIN_BINARY: &str = "sandbox-win.exe";
 /// the platform package's `payload/`, right beside the binary, so an ordering
 /// that started at `%ProgramFiles%` would leave an installed Rebon unable to
 /// find its own helper — RFC §13 item 1. Same shape as
-/// `rebon_boa_runner::helper_candidates_from_executable`, and for the same
+/// `rebon_types::sibling_binary`, and for the same
 /// reason it deliberately does **not** search `PATH`: accepting an unrelated
 /// binary named `sandbox-win.exe` would weaken the product boundary, and here
 /// that binary is the thing claiming to confine the user's commands.
@@ -1040,7 +1040,7 @@ mod tests {
 
     #[test]
     fn path_is_deliberately_not_searched() {
-        // Same rule as `rebon_boa_runner::helper_candidates_from_executable`,
+        // Same rule as `rebon_types::sibling_binary`,
         // and it matters more here: accepting whatever `sandbox-win.exe` happens
         // to be on PATH means accepting an arbitrary binary's claim to be
         // confining the user's commands.

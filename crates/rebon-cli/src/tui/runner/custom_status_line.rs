@@ -423,22 +423,15 @@ async fn run_status_line(
             };
             let cwd = std::path::PathBuf::from(cwd);
             let script_label = script.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                let runner = rebon_boa_runner::StatusLineScriptRunner::from_current_executable()?;
-                runner.run_file(
-                    &script,
-                    payload,
-                    &cwd,
-                    columns,
-                    lines,
-                    Some(cancelled.as_ref()),
-                )
-            })
-            .await
-            .map_err(|error| {
-                tracing::debug!(%error, "statusLine script worker failed");
-                StatusLineError::Io
-            })?;
+            let result = rebon_code_runner::status_line::run_status_line_script_file(
+                &script,
+                payload,
+                &cwd,
+                columns,
+                lines,
+                Some(cancelled),
+            )
+            .await;
             match result {
                 Ok(output) => {
                     for log in output.logs {
@@ -456,33 +449,22 @@ async fn run_status_line(
     }
 }
 
-fn status_script_error_kind(error: &rebon_boa_runner::StatusLineScriptError) -> StatusLineError {
-    use rebon_boa_runner::{RunnerError, StatusLineScriptError};
+fn status_script_error_kind(
+    error: &rebon_code_runner::status_line::StatusLineScriptError,
+) -> StatusLineError {
+    use rebon_code_runner::status_line::StatusLineScriptError;
     match error {
         StatusLineScriptError::Empty => StatusLineError::Empty,
-        StatusLineScriptError::Runner(
-            RunnerError::Timeout { .. }
-            | RunnerError::Cancelled { .. }
-            | RunnerError::CancelledBeforeStart,
-        ) => StatusLineError::Timeout,
-        StatusLineScriptError::HelperNotFound { .. }
-        | StatusLineScriptError::CurrentExecutable(_)
+        StatusLineScriptError::Timeout | StatusLineScriptError::Cancelled => {
+            StatusLineError::Timeout
+        }
+        StatusLineScriptError::RuntimeUnavailable(_)
         | StatusLineScriptError::ScriptIo { .. } => StatusLineError::Spawn,
-        StatusLineScriptError::Runner(
-            RunnerError::Io(_)
-            | RunnerError::InputTooLarge { .. }
-            | RunnerError::OutputTooLarge { .. }
-            | RunnerError::Protocol(_)
-            | RunnerError::ChildExit { .. }
-            | RunnerError::InvalidLimits(_)
-            | RunnerError::ContainmentUnsupported(_)
-            | RunnerError::ContainmentSetup(_)
-            | RunnerError::CleanupIntegrity { .. },
-        )
-        | StatusLineScriptError::SourceTooLarge { .. } => StatusLineError::Io,
+        StatusLineScriptError::SourceTooLarge { .. }
+        | StatusLineScriptError::PayloadTooLarge { .. } => StatusLineError::Io,
         StatusLineScriptError::InvalidModule(_)
         | StatusLineScriptError::NonStringResult
-        | StatusLineScriptError::Runner(RunnerError::Script { .. }) => StatusLineError::NonZero,
+        | StatusLineScriptError::Script(_) => StatusLineError::NonZero,
     }
 }
 

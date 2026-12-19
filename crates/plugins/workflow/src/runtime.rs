@@ -29,8 +29,8 @@ use boa_engine::{
     js_string,
     object::builtins::{JsFunction, JsPromise},
     property::Attribute,
-    Context as BoaContext, Finalize, JsArgs, JsData, JsError, JsNativeError, JsResult, JsValue,
-    NativeFunction, Source, Trace,
+    Context as BoaContext, JsArgs, JsError, JsNativeError, JsResult, JsString, JsValue,
+    NativeFunction, Source,
 };
 use rebon_tool::{
     append_workflow_agent_shared_worktree_prompt, SubAgentSpec, SubAgentTaskKind, ToolContext,
@@ -1667,9 +1667,7 @@ struct WorkflowHostState {
     call_occurrences: HashMap<String, u64>,
 }
 
-#[derive(Trace, Finalize, boa_engine::JsData)]
 struct BoaWorkflowHostState {
-    #[unsafe_ignore_trace]
     state: Arc<Mutex<WorkflowHostState>>,
 }
 
@@ -1827,12 +1825,13 @@ fn drive_workflow(
         .agent_concurrency_cap;
     let promise = match top
         .as_object()
-        .cloned()
         .and_then(|object| JsPromise::from_object(object).ok())
     {
         Some(promise) => promise,
         None => {
-            context.run_jobs();
+            if let Err(err) = context.run_jobs() {
+                return Err(format_boa_error(err, context));
+            }
             return Ok(top);
         }
     };
@@ -1843,7 +1842,9 @@ fn drive_workflow(
 
     let outcome = (|| -> Result<JsValue, String> {
         loop {
-            context.run_jobs();
+            if let Err(err) = context.run_jobs() {
+                return Err(format_boa_error(err, context));
+            }
             match promise.state() {
                 PromiseState::Fulfilled(value) => return Ok(value),
                 PromiseState::Rejected(reason) => {
@@ -1930,15 +1931,13 @@ fn resolve_pending(context: &mut BoaContext, id: u64, value: Value) -> Result<()
         .map_err(|err| format_boa_error(err, context))?;
     let resolvers = resolvers
         .as_object()
-        .cloned()
         .ok_or_else(|| "workflow resolver registry missing".to_string())?;
-    let key = js_string!(id.to_string());
+    let key = JsString::from(id.to_string());
     let resolve = resolvers
         .get(key.clone(), context)
         .map_err(|err| format_boa_error(err, context))?;
     let resolve_fn = resolve
         .as_object()
-        .cloned()
         .and_then(JsFunction::from_object)
         .ok_or_else(|| format!("workflow resolver {id} missing"))?;
     let js_value =
@@ -2095,7 +2094,7 @@ fn register_workflow_js_bindings(context: &mut BoaContext) -> Result<(), String>
         ),
     ] {
         context
-            .register_global_builtin_callable(js_string!(name), length, function)
+            .register_global_builtin_callable(JsString::from(name), length, function)
             .map_err(|err| format_boa_error(err, context))?;
     }
     Ok(())
@@ -2133,9 +2132,7 @@ struct PendingInner {
     queue: VecDeque<(u64, WorkflowAgentRequest)>,
 }
 
-#[derive(Trace, Finalize, JsData)]
 struct WorkflowPendingQueue {
-    #[unsafe_ignore_trace]
     inner: Rc<RefCell<PendingInner>>,
 }
 
@@ -2159,7 +2156,7 @@ fn native_workflow_prompt(
     context: &mut BoaContext,
 ) -> JsResult<JsValue> {
     let prompt = js_arg_prompt(args, 0, context)?;
-    Ok(js_string!(prompt).into())
+    Ok(JsString::from(prompt).into())
 }
 
 fn native_workflow_agent(
@@ -2190,10 +2187,9 @@ fn native_workflow_agent(
         .get(js_string!("__wfResolvers"), context)?;
     let store = store
         .as_object()
-        .cloned()
         .ok_or_else(|| js_type_error("workflow resolver registry missing"))?;
     store.set(
-        js_string!(id.to_string()),
+        JsString::from(id.to_string()),
         JsValue::from(resolvers.resolve.clone()),
         false,
         context,
@@ -2218,7 +2214,7 @@ fn native_workflow_phase_enter(
 ) -> JsResult<JsValue> {
     let title = js_arg_string(args, 0, context)?;
     let phase_id = start_phase_sync(workflow_state(context)?, title).map_err(js_type_error)?;
-    Ok(js_string!(phase_id).into())
+    Ok(JsString::from(phase_id).into())
 }
 
 fn native_workflow_phase_exit(
@@ -3783,7 +3779,7 @@ fn js_arg_prompt(args: &[JsValue], index: usize, context: &mut BoaContext) -> Js
         return Ok(String::new());
     }
     if value.is_object() {
-        let json = value.to_json(context)?;
+        let json = value.to_json(context)?.unwrap_or(Value::Null);
         Ok(serde_json::to_string_pretty(&json).expect("serde_json::Value always serializes"))
     } else {
         value
@@ -3801,7 +3797,7 @@ fn js_arg_json_optional(
     if value.is_null_or_undefined() {
         return Ok(None);
     }
-    value.to_json(context).map(Some)
+    value.to_json(context)
 }
 
 fn js_value_to_json(value: &JsValue, context: &mut BoaContext) -> Result<Value, String> {
@@ -3810,6 +3806,7 @@ fn js_value_to_json(value: &JsValue, context: &mut BoaContext) -> Result<Value, 
     }
     value
         .to_json(context)
+        .map(|value| value.unwrap_or(Value::Null))
         .map_err(|err| format_boa_error(err, context))
 }
 
@@ -3818,8 +3815,8 @@ fn js_type_error(message: impl Into<String>) -> JsError {
 }
 
 fn format_boa_error(err: JsError, context: &mut BoaContext) -> String {
-    err.to_opaque(context)
-        .to_string(context)
+    err.into_opaque(context)
+        .and_then(|value| value.to_string(context))
         .map(|value| value.to_std_string_escaped())
         .unwrap_or_else(|_| "workflow JavaScript error".into())
 }

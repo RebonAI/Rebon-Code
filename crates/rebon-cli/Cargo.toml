@@ -12,10 +12,6 @@ default-run = "rebon"
 name = "rebon"
 path = "src/main.rs"
 
-[[bin]]
-name = "rebon-boa-helper"
-path = "src/bin/rebon-boa-helper.rs"
-
 [dependencies]
 rebon-acp.workspace = true
 rebon-acp-client.workspace = true
@@ -80,7 +76,7 @@ rebon-tools-core.workspace = true
 rebon-render.workspace = true
 rebon-plugin-updater.workspace = true
 rebon-hooks.workspace = true
-rebon-boa-runner.workspace = true
+rebon-code-runner.workspace = true
 rebon-plugin-mcp.workspace = true
 # The only owner of skills: the loader the session runs at startup, the
 # registry the front end reads for `/`-commands and `/skills`, and the tool.
