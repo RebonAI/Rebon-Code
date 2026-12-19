@@ -25,7 +25,7 @@
 # Two CI steps have no local equivalent and are named as skipped rather
 # than dropped:
 #   - the containment rlimit probe (needs os.fork; POSIX only)
-#   - the Boa runner's six cross-compilation targets (needs the toolchains)
+#   - the Code Mode runner's six cross-compilation targets (needs the toolchains)
 set -eu
 
 root=$(git rev-parse --show-toplevel)
@@ -222,6 +222,6 @@ done
 # ------------------------------------------------------------- the other tree
 
 skip "containment rlimit probe (needs os.fork)"
-skip "Boa runner cross-compilation targets (needs six toolchains installed)"
+skip "Code Mode runner cross-compilation targets (needs six toolchains installed)"
 
 finish

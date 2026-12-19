@@ -36,7 +36,6 @@ REPOSITORY_URL = "git+https://github.com/RebonAI/Rebon-Code.git"
 HOMEPAGE_URL = "https://reboncode.ai"
 DEFAULT_OUT_DIR = REPO_ROOT / "dist" / "npm"
 DEFAULT_BIN_NAME = "rebon"
-BOA_HELPER_NAME = "rebon-boa-helper"
 # The Windows sandbox helper. Ships beside rebon.exe rather than installed
 # separately. The caller's discovery order
 # checks the running executable's own directory first precisely because that
@@ -227,14 +226,6 @@ def default_package_name(npm_os: str, npm_cpu: str) -> str:
 def default_binary_path(npm_os: str) -> Path:
     name = f"{DEFAULT_BIN_NAME}.exe" if npm_os == "win32" else DEFAULT_BIN_NAME
     return REPO_ROOT / "target" / "release" / name
-
-
-def helper_binary_name(npm_os: str) -> str:
-    return f"{BOA_HELPER_NAME}.exe" if npm_os == "win32" else BOA_HELPER_NAME
-
-
-def sibling_helper_path(binary_path: Path, npm_os: str) -> Path:
-    return ensure_binary(binary_path.with_name(helper_binary_name(npm_os)))
 
 
 @dataclass(frozen=True)
@@ -512,7 +503,6 @@ def copy_binary(
     binary_path: Path,
     bin_name: str,
     npm_os: str,
-    helper_path: Path,
     ripgrep_path: Path | None = None,
     plugin_binary_files: list[Path] | None = None,
 ) -> None:
@@ -520,12 +510,9 @@ def copy_binary(
     bin_dir.mkdir(parents=True, exist_ok=True)
     target = bin_dir / bin_name
     shutil.copy2(binary_path, target)
-    helper_target = bin_dir / helper_binary_name(npm_os)
-    shutil.copy2(helper_path, helper_target)
     if npm_os != "win32":
         executable_mode = stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
         target.chmod(target.stat().st_mode | executable_mode)
-        helper_target.chmod(helper_target.stat().st_mode | executable_mode)
     for plugin_binary in plugin_binary_files or []:
         plugin_target = bin_dir / plugin_binary.name
         shutil.copy2(plugin_binary, plugin_target)
@@ -577,7 +564,6 @@ def copy_postinstall_script(package_dir: Path) -> None:
 def copy_windows_assets(
     package_dir: Path,
     binary_path: Path,
-    helper_path: Path,
     ripgrep_path: Path | None = None,
     sandbox_win_path: Path | None = None,
     plugin_binary_files: list[Path] | None = None,
@@ -594,7 +580,6 @@ def copy_windows_assets(
         NPM_ASSETS_ROOT / "bin" / WINDOWS_LAUNCHER_NAME, bin_dir / WINDOWS_LAUNCHER_NAME
     )
     shutil.copy2(binary_path, payload_dir / WINDOWS_PAYLOAD_NAME)
-    shutil.copy2(helper_path, payload_dir / helper_binary_name("win32"))
     # Into payload/, beside rebon.exe: `sibling_binary::candidates` checks the
     # running executable's own directory first, so this is the only place a
     # plugin's binary can be and still be found.
@@ -717,7 +702,6 @@ def build_platform_package(
     if build:
         run_build()
     binary_path = ensure_binary(binary or default_binary_path(resolved_npm_os))
-    helper_path = sibling_helper_path(binary_path, resolved_npm_os)
     plugin_binary_files = plugin_binary_paths(binary_path, resolved_npm_os)
     ripgrep_path = fetch_ripgrep_if_available(resolved_npm_os, resolved_npm_cpu)
     sandbox_win_path = (
@@ -761,7 +745,6 @@ def build_platform_package(
             copy_windows_assets(
                 package_dir,
                 binary_path,
-                helper_path,
                 ripgrep_path,
                 sandbox_win_path,
                 plugin_binary_files,
@@ -772,7 +755,6 @@ def build_platform_package(
                 binary_path,
                 bin_name,
                 resolved_npm_os,
-                helper_path,
                 ripgrep_path,
                 plugin_binary_files,
             )

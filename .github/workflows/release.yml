@@ -187,19 +187,16 @@ jobs:
             cargo test -p rebon-plugin-host --test $suite --locked -- --test-threads=1
             if ($LASTEXITCODE -ne 0) { throw "$suite tests failed with exit code $LASTEXITCODE" }
           }
-      - name: Check isolated Boa runner target portability
+      - name: Check Code Mode runner target portability
         run: |
           set -eu
           targets="aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-msvc aarch64-linux-android"
           rustup target add $targets
           for target in $targets; do
-            cargo check -p rebon-boa-runner --all-features --locked --target "$target"
             # The Code Mode executor ships on every one of these too, and it is
             # where the platform-specific containment is actually spelled out.
             cargo check -p rebon-code-runner --locked --target "$target"
           done
-      - name: Test isolated Boa runner containment on macOS
-        run: cargo test -p rebon-boa-runner --all-features --locked -- --test-threads=1
 
   dsh-integration:
     name: DSH integration (macOS)
@@ -304,9 +301,9 @@ jobs:
           -p rebon-plugin-sandbox -p rebon-plugin-workflow
           -p rebon-verve-host
 
-  boa-runtime:
+  code-runner-runtime:
     needs: verify
-    timeout-minutes: 20
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -327,14 +324,22 @@ jobs:
             ~/.cargo/git/db/
           key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-registry-
-      - name: Test isolated Boa runner containment
-        run: cargo test -p rebon-boa-runner --all-features --locked -- --test-threads=1
+      - name: Test Code Mode runner containment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build -p rebon-verve-host --bin rebon-verve --locked
+          if ($LASTEXITCODE -ne 0) { throw "building rebon-verve failed with exit code $LASTEXITCODE" }
+          $runner = if ($IsWindows) { "target/debug/rebon-verve.exe" } else { "target/debug/rebon-verve" }
+          $env:REBON_VERVE = (Resolve-Path $runner).Path
+          cargo test -p rebon-code-runner --locked -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { throw "Code Mode runner tests failed with exit code $LASTEXITCODE" }
 
   # ---- release: build + publish per platform, only on v* tags ----
 
   # Both darwin targets cross-compile from the same Apple Silicon runner.
   publish-darwin:
-    needs: [verify, boa-runtime]
+    needs: [verify, code-runner-runtime]
     if: startsWith(github.ref, 'refs/tags/v')
     # Trusted publishing: npm exchanges this for a short-lived credential
     # scoped to this workflow, and the registry checks it against the trusted
@@ -400,7 +405,7 @@ jobs:
   # Both Linux targets build on a Linux runner via cargo-zigbuild
   # (musl -> fully static), which is also what cross-compiles aarch64.
   publish-linux:
-    needs: [verify, boa-runtime]
+    needs: [verify, code-runner-runtime]
     if: startsWith(github.ref, 'refs/tags/v')
     # Trusted publishing: npm exchanges this for a short-lived credential
     # scoped to this workflow, and the registry checks it against the trusted
@@ -476,7 +481,7 @@ jobs:
         run: bash scripts/npm_publish_dist.sh
 
   publish-windows:
-    needs: [verify, boa-runtime]
+    needs: [verify, code-runner-runtime]
     if: startsWith(github.ref, 'refs/tags/v')
     # Trusted publishing: npm exchanges this for a short-lived credential
     # scoped to this workflow, and the registry checks it against the trusted
