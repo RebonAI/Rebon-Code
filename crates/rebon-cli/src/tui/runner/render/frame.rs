@@ -139,10 +139,7 @@ fn plan_frame(app: &mut AppState, area: Rect) -> FramePlan {
         has_overlay: app.pending_permission_view.is_some(),
         has_bottom: true,
         has_bottom_float: false,
-        has_modal: app.global_search_dialog.is_some()
-            || app.mcp_dialog.is_some()
-            || app.goal_confirm_dialog.is_some()
-            || app.teams_dialog.is_some()
+        has_modal: app.teams_dialog.is_some()
             || app.onboarding_dialog.is_some()
             || app.dialogs.is_open(),
         hide_pill: false,
@@ -154,8 +151,7 @@ fn plan_frame(app: &mut AppState, area: Rect) -> FramePlan {
     let zones = fullscreen_layout::layout_zones(&layout_input);
 
     let prompt_height = app
-        .resume_dialog
-        .as_ref()
+        .resume_dialog()
         .filter(|dialog| dialog.is_prompt_replacement())
         .map(|dialog| {
             dialog
@@ -365,13 +361,12 @@ impl FrameStage<'_, '_, '_> {
                 dialog_bottom.saturating_sub(dialog_y),
             );
             render_background_tasks_dialog(self.frame, dialog_area, self.app);
-        } else if let Some(dialog) = self
+        } else if self
             .app
-            .resume_dialog
-            .as_ref()
-            .filter(|dialog| dialog.is_prompt_replacement())
+            .resume_dialog()
+            .is_some_and(|dialog| dialog.is_prompt_replacement())
         {
-            dialog.render(self.frame, chunks[6]);
+            crate::tui::dialog_host::render_inline(&mut self.app.dialogs, self.frame, chunks[6]);
             *self.cursor_hint = None;
         } else {
             render_prompt_surface(
@@ -493,19 +488,6 @@ pub(in crate::tui::runner) fn clear_chunk_background(frame: &mut Frame, area: Re
     }
 }
 
-fn resume_dialog_rect(area: Rect) -> Rect {
-    let base = centered_rect(area, 90, 70);
-    let max_height = area.height.saturating_sub(2).max(1);
-    let height = base
-        .height
-        .max(RESUME_DIALOG_MIN_HEIGHT_ROWS)
-        .min(max_height);
-    let y = base
-        .y
-        .min(area.y.saturating_add(area.height.saturating_sub(height)));
-    Rect { y, height, ..base }
-}
-
 fn onboarding_dialog_rect(area: Rect) -> Rect {
     if area.width < 100 || area.height < 32 {
         area
@@ -526,22 +508,13 @@ pub(in crate::tui::runner) fn render_active_dialog_overlay(
     // are open at once, the one that paints has to be the one that receives
     // the keys.
     let overlay = centered_rect(area, 90, 70);
-    if crate::tui::dialog_host::render_screen(&mut app.dialogs, frame, area, overlay) {
-        // Painted by the host; it also picked the placement.
-    } else if let Some(dialog) = app.goal_confirm_dialog.as_ref() {
-        dialog.render(frame, area, &RenderTheme::plain());
-    } else if let Some(dialog) = app.global_search_dialog.as_ref() {
-        dialog.render(frame, overlay);
-    } else if let Some(dialog) = app.mcp_dialog.as_ref() {
-        dialog.render(frame, overlay);
-    } else if let Some(dialog) = app
-        .resume_dialog
-        .as_ref()
-        .filter(|dialog| !dialog.is_prompt_replacement())
+    let resume_replaces_prompt = app
+        .resume_dialog()
+        .is_some_and(|dialog| dialog.is_prompt_replacement());
+    if !resume_replaces_prompt
+        && crate::tui::dialog_host::render_screen(&mut app.dialogs, frame, area, overlay)
     {
-        dialog.render(frame, resume_dialog_rect(area));
-    } else if let Some(dialog) = app.rewind_dialog.as_ref() {
-        dialog.render(frame, overlay);
+        // Painted by the host; it also picked the placement.
     } else if let Some(dialog) = app.onboarding_dialog.as_ref() {
         crate::tui::onboarding_dialog::render(dialog, frame, onboarding_dialog_rect(area));
     }

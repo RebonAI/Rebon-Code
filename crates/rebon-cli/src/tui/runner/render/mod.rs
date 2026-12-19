@@ -43,7 +43,6 @@ use crate::tui::wiring::TuiEngineSession;
 use super::StatusBarInfo;
 use crate::session::commands::fmt_tokens;
 
-const RESUME_DIALOG_MIN_HEIGHT_ROWS: u16 = 30;
 
 mod config;
 mod custom_status_line;
@@ -1620,7 +1619,8 @@ mod tests {
     #[test]
     fn resume_dialog_uses_minimum_screen_height_when_terminal_allows() {
         let mut app = AppState::default();
-        app.resume_dialog = Some(crate::tui::resume_dialog::ResumeDialogState::open());
+        app.dialogs
+            .push(crate::tui::resume_dialog::ResumeDialogState::open());
 
         let rows = render_screen_rows(app, 100, 40);
         let top = rows
@@ -1639,7 +1639,8 @@ mod tests {
     fn inline_resume_dialog_uses_prompt_host_space() {
         let area = Rect::new(0, 8, 135, 12);
         let mut app = AppState::default();
-        app.resume_dialog = Some(crate::tui::resume_dialog::ResumeDialogState::open());
+        app.dialogs
+            .push(crate::tui::resume_dialog::ResumeDialogState::open());
 
         let rows = render_inline_rows_in_area(app, area, 0);
         let top = rows
@@ -1676,7 +1677,7 @@ mod tests {
         dialog.apply_prepare_success(prepare.generation);
 
         let mut app = AppState::default();
-        app.resume_dialog = Some(dialog);
+        app.dialogs.push(dialog);
         let rows = render_screen_rows(app, 100, 40);
         let top = rows
             .iter()

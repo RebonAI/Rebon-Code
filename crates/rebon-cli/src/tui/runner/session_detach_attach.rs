@@ -574,7 +574,7 @@ pub(super) fn start_hosted_session_if_requested(
     if !session.terminal_startup.hosted {
         return false;
     }
-    if app.resume_dialog.is_some()
+    if app.has_resume_dialog()
         || app.onboarding_dialog.is_some()
         || app.agent_view.is_some()
         || active_prompt.is_some()

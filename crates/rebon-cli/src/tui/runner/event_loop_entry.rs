@@ -930,7 +930,7 @@ fn session_pipeline(
         // channels drain, so an injected prompt rides the same downstream
         // bookkeeping this pass and a remote answer sees the freshly
         // populated permission.
-        if app.resume_dialog.is_none() {
+        if !app.has_resume_dialog() {
             foreground_control.drain(
                 app,
                 session,
@@ -943,7 +943,7 @@ fn session_pipeline(
         // What the mods put on screen since the last pass, and the prompts
         // they queued; after the channels and the mailbox, so a prompt a mod
         // submits rides the same bookkeeping a typed one does.
-        if app.resume_dialog.is_none() {
+        if !app.has_resume_dialog() {
             super::mods_surface::mods_tick(
                 app,
                 session,
@@ -1029,7 +1029,7 @@ fn session_pipeline(
         // Auto-trigger: start a turn from whatever waits in the session's
         // inbox — context other parties sent, background-task notifications,
         // cron fires — once nothing else claims the session.
-        if app.resume_dialog.is_none()
+        if !app.has_resume_dialog()
             && state.active_prompt.is_none()
             && app.queued_commands.is_empty()
         {
@@ -1060,7 +1060,7 @@ fn session_pipeline(
         let suggestion_idle = state.active_prompt.is_none()
             && !app.is_loading
             && state.pending_permission.is_none()
-            && app.resume_dialog.is_none()
+            && !app.has_resume_dialog()
             && app.expanding_command.is_none()
             && app.queued_commands.is_empty()
             // A message only waiting for a turn somebody else starts is not
@@ -1099,7 +1099,7 @@ fn session_pipeline(
         foreground_control.publish(
             &state.active_prompt,
             &state.pending_permission,
-            app.resume_dialog.is_some(),
+            app.has_resume_dialog(),
             activity.as_deref(),
         );
         app.sync_task_snapshots(session.engine_half.tasks.snapshots());
@@ -2024,8 +2024,7 @@ fn read_next_event(
         } else if app.custom_status_line.in_flight {
             Duration::from_millis(25)
         } else if app
-            .resume_dialog
-            .as_ref()
+            .resume_dialog()
             .is_some_and(|dialog| dialog.is_loading_more())
         {
             // Session discovery ships its rows in batches; the idle
@@ -4262,7 +4261,8 @@ mod tests {
     #[test]
     fn resume_dialog_does_not_force_inline_fullscreen_surface() {
         let mut app = AppState::default();
-        app.resume_dialog = Some(crate::tui::resume_dialog::ResumeDialogState::open());
+        app.dialogs
+            .push(crate::tui::resume_dialog::ResumeDialogState::open());
 
         assert!(!has_inline_fullscreen_surface(&app));
     }

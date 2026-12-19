@@ -200,6 +200,7 @@ impl HistorySearchDialogState {
         };
         SearchView {
             title: format!(" {} ", history_search::TITLE),
+            list_title: None,
             query: self.query.clone(),
             placeholder: history_search::PLACEHOLDER.to_string(),
             rows,

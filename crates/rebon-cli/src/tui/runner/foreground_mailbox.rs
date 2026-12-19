@@ -507,7 +507,7 @@ impl ForegroundControl {
                 if self.publish(
                     active_prompt,
                     pending_permission,
-                    app.resume_dialog.is_some(),
+                    app.has_resume_dialog(),
                     activity.as_deref(),
                 ) {
                     self.mailbox.complete(&claim);
@@ -556,7 +556,7 @@ impl ForegroundControl {
             if self.publish(
                 active_prompt,
                 pending_permission,
-                app.resume_dialog.is_some(),
+                app.has_resume_dialog(),
                 current_streaming_activity(app).as_deref(),
             ) {
                 self.mailbox.complete(&claim);

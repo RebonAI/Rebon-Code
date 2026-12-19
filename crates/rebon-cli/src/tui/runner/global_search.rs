@@ -9,7 +9,7 @@ use rebon_dialog::global_search::GlobalSearchAction;
 
 use crate::tui::app::AppState;
 use crate::tui::external_editor::open_file_in_external_editor;
-use crate::tui::global_search_dialog::SearchRequest;
+use crate::tui::global_search_dialog::{GlobalSearchDialogState, SearchRequest};
 
 use super::quick_open::insert_with_spacing;
 
@@ -51,7 +51,7 @@ pub(super) fn sync_global_search_dialog(
     cwd: &Path,
     worker: &mut Option<GlobalSearchWorker>,
 ) {
-    let Some(dialog) = app.global_search_dialog.as_mut() else {
+    let Some(dialog) = app.dialogs.top_as_mut::<GlobalSearchDialogState>() else {
         *worker = None;
         return;
     };

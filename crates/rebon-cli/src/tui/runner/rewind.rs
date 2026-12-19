@@ -833,7 +833,7 @@ mod tests {
             &session,
             app.rebon_tui.transcript.rows()
         ));
-        app.rewind_dialog = Some(open_rewind_dialog(&app, &session));
+        app.dialogs.push(open_rewind_dialog(&app, &session));
 
         apply_rewind_outcome(
             &mut app,
@@ -1236,7 +1236,7 @@ mod tests {
             &session,
             app.rebon_tui.transcript.rows()
         ));
-        app.rewind_dialog = Some(open_rewind_dialog(&app, &session));
+        app.dialogs.push(open_rewind_dialog(&app, &session));
 
         apply_rewind_outcome(
             &mut app,

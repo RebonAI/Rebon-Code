@@ -975,7 +975,7 @@ fn run_before_dispatch(
                 inject_local_command_feedback(app, "mcp", &output);
                 app.follow_transcript_tail = true;
             } else {
-                app.mcp_dialog = Some(McpDialogState::from_owner_snapshot(
+                app.dialogs.push(McpDialogState::from_owner_snapshot(
                     &snapshot,
                     Path::new(&session.cwd),
                 ));
@@ -2497,8 +2497,11 @@ mod tests {
                 before_agent,
                 "{command}"
             );
-            assert!(app.resume_dialog.is_none(), "{command}");
-            assert!(app.rewind_dialog.is_none(), "{command}");
+            assert!(!app.has_resume_dialog(), "{command}");
+            assert!(
+                app.dialogs.top_id() != Some(crate::tui::rewind_dialog::DIALOG_ID),
+                "{command}"
+            );
             assert!(
                 system_transcript_text(&app).contains("while a prompt is running"),
                 "{command}: {}",
@@ -3868,13 +3871,17 @@ mod tests {
         assert!(app.queued_commands.is_empty());
         assert!(recorder.take_requests().is_empty());
         assert!(local_command_output(&app, "mcp").is_none());
-        let dialog = app.mcp_dialog.as_ref().expect("/mcp browser");
+        assert_eq!(
+            app.dialogs.top_id(),
+            Some(crate::tui::mcp_dialog::DIALOG_ID),
+            "/mcp browser"
+        );
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20))
             .expect("test terminal");
         terminal
             .draw(|frame| {
                 let area = frame.area();
-                dialog.render(frame, area);
+                let _ = crate::tui::dialog_host::render_inline(&mut app.dialogs, frame, area);
             })
             .expect("render /mcp browser");
         let rendered = terminal
@@ -3951,13 +3958,17 @@ mod tests {
                 .is_none(),
             "answered from the snapshot, not forwarded to the owner"
         );
-        let dialog = app.mcp_dialog.as_ref().expect("/mcp browser");
+        assert_eq!(
+            app.dialogs.top_id(),
+            Some(crate::tui::mcp_dialog::DIALOG_ID),
+            "/mcp browser"
+        );
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20))
             .expect("test terminal");
         terminal
             .draw(|frame| {
                 let area = frame.area();
-                dialog.render(frame, area);
+                let _ = crate::tui::dialog_host::render_inline(&mut app.dialogs, frame, area);
             })
             .expect("render /mcp browser");
         let rendered = terminal
@@ -5610,8 +5621,8 @@ mod tests {
             Some("old goal")
         );
         let dialog = app
-            .goal_confirm_dialog
-            .as_ref()
+            .dialogs
+            .top_as::<crate::tui::goal_confirm_dialog::GoalConfirmDialogState>()
             .expect("replace confirmation");
         assert_eq!(dialog.prompt, "new goal");
         assert_eq!(dialog.max_sessions, None);
@@ -5629,7 +5640,7 @@ mod tests {
         let mut old_goal = crate::goal::GoalState::new_with_started_at("old goal", 10);
         old_goal.mark_complete(Some("done".into()));
         app.goal = Some(old_goal);
-        app.goal_confirm_dialog = Some(
+        app.dialogs.push(
             crate::tui::goal_confirm_dialog::GoalConfirmDialogState::new(
                 "new goal with cargo test verification".into(),
                 None,
@@ -5675,7 +5686,7 @@ mod tests {
         let mut old_goal = crate::goal::GoalState::new_with_started_at("old goal", 10);
         old_goal.mark_archived_with_time(20);
         app.goal = Some(old_goal);
-        app.goal_confirm_dialog = Some(
+        app.dialogs.push(
             crate::tui::goal_confirm_dialog::GoalConfirmDialogState::new(
                 "new archived replacement with cargo test verification".into(),
                 Some(2),

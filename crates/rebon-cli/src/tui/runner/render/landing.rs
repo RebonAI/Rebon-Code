@@ -65,12 +65,11 @@ pub(in crate::tui::runner) fn should_render_landing_prompt(
         && app.rebon_tui.overlay.is_empty()
         && app.pending_permission_view.is_none()
         && !app
-            .resume_dialog
-            .as_ref()
+            .resume_dialog()
             .is_some_and(|dialog| dialog.is_prompt_replacement())
         && queue_banner_height == 0
         && app.background_tasks_dialog.is_none()
-        && app.goal_confirm_dialog.is_none()
+        && app.dialogs.top_id() != Some(crate::tui::goal_confirm_dialog::DIALOG_ID)
         && app.teams_dialog.is_none()
 }
 

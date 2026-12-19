@@ -71,7 +71,7 @@ pub(super) fn sync_resume_dialog_in_store(
     store: &crate::background::BackgroundStore,
     start_supervisor: bool,
 ) {
-    let Some(dialog) = app.resume_dialog.as_mut() else {
+    let Some(dialog) = app.resume_dialog_mut() else {
         runtime.load = None;
         runtime.prepare = None;
         runtime.summary = None;
@@ -146,7 +146,7 @@ pub(super) fn sync_resume_dialog_in_store(
                 ));
             }
             Err(err) => {
-                if let Some(dialog) = app.resume_dialog.as_mut() {
+                if let Some(dialog) = app.resume_dialog_mut() {
                     dialog.apply_prepare_failure(
                         request.generation,
                         format!(
@@ -176,15 +176,15 @@ pub(super) fn sync_resume_dialog_in_store(
                 let requires_mode_choice = prepared.requires_mode_choice();
                 commit_prepared_resume(app, session, prepared);
                 if requires_mode_choice {
-                    if let Some(dialog) = app.resume_dialog.as_mut() {
+                    if let Some(dialog) = app.resume_dialog_mut() {
                         dialog.apply_prepare_success(generation);
                     }
                 } else {
-                    app.resume_dialog = None;
+                    app.dialogs.close_if(crate::tui::resume_dialog::DIALOG_ID);
                 }
             }
             Err(message) => {
-                if let Some(dialog) = app.resume_dialog.as_mut() {
+                if let Some(dialog) = app.resume_dialog_mut() {
                     dialog.apply_prepare_failure(generation, message);
                 }
             }
@@ -209,19 +209,18 @@ pub(super) fn sync_resume_dialog_in_store(
             Ok(summary)
                 if session.session_id == session_id
                     && app
-                        .resume_dialog
-                        .as_ref()
+                        .resume_dialog()
                         .is_some_and(|dialog| dialog.accepts_summary_success(generation)) =>
             {
                 session
                     .engine_half
                     .resume_replay()
                     .install_summary(session_id, summary);
-                app.resume_dialog = None;
+                app.dialogs.close_if(crate::tui::resume_dialog::DIALOG_ID);
             }
             Ok(_) => {}
             Err(message) => {
-                if let Some(dialog) = app.resume_dialog.as_mut() {
+                if let Some(dialog) = app.resume_dialog_mut() {
                     dialog.apply_summary_failure(generation, message);
                 }
             }
@@ -266,11 +265,11 @@ fn attach_instead_of_resume(
     };
     match attached {
         Ok(()) => {
-            app.resume_dialog = None;
+            app.dialogs.close_if(crate::tui::resume_dialog::DIALOG_ID);
             app.follow_transcript_tail = true;
         }
         Err(message) => {
-            if let Some(dialog) = app.resume_dialog.as_mut() {
+            if let Some(dialog) = app.resume_dialog_mut() {
                 dialog.apply_prepare_failure(request.generation, message);
             }
         }
@@ -324,11 +323,11 @@ fn resume_in_a_worker(
                 "resume",
                 &format!("Resuming session {session_id} in worker {job_id}…"),
             );
-            app.resume_dialog = None;
+            app.dialogs.close_if(crate::tui::resume_dialog::DIALOG_ID);
             app.follow_transcript_tail = true;
         }
         Err(message) => {
-            if let Some(dialog) = app.resume_dialog.as_mut() {
+            if let Some(dialog) = app.resume_dialog_mut() {
                 dialog.apply_prepare_failure(request.generation, message);
             }
         }
@@ -503,7 +502,7 @@ mod tests {
         let mut dialog = ResumeDialogState::open_exact("sess-lives-in-a-job".into());
         let _ = dialog.maybe_take_load_request();
         dialog.apply_load_chunk(1, vec![entry("sess-lives-in-a-job", &session.cwd)], true);
-        app.resume_dialog = Some(dialog);
+        app.dialogs.push(dialog);
         let mut runtime = ResumeRuntime::new();
 
         sync_resume_dialog_in_store(
@@ -515,7 +514,7 @@ mod tests {
             false,
         );
 
-        assert!(app.resume_dialog.is_none(), "the picker is done");
+        assert!(!app.has_resume_dialog(), "the picker is done");
         assert_eq!(
             session.attached_background_job_id.as_deref(),
             Some(job.identity.job_id.as_str())
@@ -570,7 +569,7 @@ mod tests {
         let mut dialog = ResumeDialogState::open_exact("sess-wedged-worker".into());
         let _ = dialog.maybe_take_load_request();
         dialog.apply_load_chunk(1, vec![entry("sess-wedged-worker", &session.cwd)], true);
-        app.resume_dialog = Some(dialog);
+        app.dialogs.push(dialog);
         let mut runtime = ResumeRuntime::new();
 
         sync_resume_dialog_in_store(
@@ -582,7 +581,7 @@ mod tests {
             false,
         );
 
-        assert!(app.resume_dialog.is_some(), "the picker stays to say why");
+        assert!(app.has_resume_dialog(), "the picker stays to say why");
         assert!(session.attached_background_job_id.is_none());
         assert!(session.pending_hosted_session.is_none());
         let loaded = store.read_state(&job.identity.job_id).unwrap();
@@ -609,7 +608,7 @@ mod tests {
         let mut dialog = ResumeDialogState::open_exact("sess-never-hosted".into());
         let _ = dialog.maybe_take_load_request();
         dialog.apply_load_chunk(1, vec![entry("sess-never-hosted", &session.cwd)], true);
-        app.resume_dialog = Some(dialog);
+        app.dialogs.push(dialog);
         let mut runtime = ResumeRuntime::new();
 
         sync_resume_dialog_in_store(
@@ -622,7 +621,7 @@ mod tests {
         );
 
         assert!(runtime.prepare.is_none(), "nothing was prepared locally");
-        assert!(app.resume_dialog.is_none(), "the picker is done");
+        assert!(!app.has_resume_dialog(), "the picker is done");
         let job_id = session
             .attached_background_job_id
             .clone()
@@ -676,7 +675,7 @@ mod tests {
         let mut dialog = ResumeDialogState::open_exact("sess-only-local".into());
         let _ = dialog.maybe_take_load_request();
         dialog.apply_load_chunk(1, vec![entry("sess-only-local", &session.cwd)], true);
-        app.resume_dialog = Some(dialog);
+        app.dialogs.push(dialog);
         let mut runtime = ResumeRuntime::new();
 
         sync_resume_dialog_in_store(

@@ -3,20 +3,19 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
-use ratatui::Frame;
 use rebon_customselect::{
     NavigationAction, NavigationProps, NavigationState, OptionWithDescription,
 };
-use rebon_design_system::theme::get_active_theme;
-use rebon_dialog::global_search::{self, GlobalSearchAction, GlobalSearchMatch};
-use rebon_tui::parse_theme_color;
+use rebon_dialog::global_search::{self, GlobalSearchMatch};
+use rebon_dialog::model::{
+    DialogAction, DialogKey, DialogModel, DialogOutcome, KeyPress, RowTone, SearchFooterSegment,
+    SearchLayout, SearchRow, SearchView, ViewSpec,
+};
 
 use crate::tui::dialog_support::{read_preview_lines, truncate_to_width};
+
+pub const DIALOG_ID: &str = "global-search";
+pub const ACTION_APPLY: &str = "apply";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Preview {
@@ -46,13 +45,8 @@ pub struct GlobalSearchDialogState {
     generation: u64,
     last_query_change: Instant,
     pending_search: bool,
-}
-
-/// Result of handling a key inside the dialog.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GlobalSearchDialogOutcome {
-    None,
-    Apply(GlobalSearchAction),
+    viewport_rows: u16,
+    viewport_cols: u16,
 }
 
 impl GlobalSearchDialogState {
@@ -68,69 +62,8 @@ impl GlobalSearchDialogState {
             generation: 0,
             last_query_change: Instant::now(),
             pending_search: false,
-        }
-    }
-
-    pub fn handle_key(&mut self, key: &KeyEvent) -> GlobalSearchDialogOutcome {
-        if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
-            return GlobalSearchDialogOutcome::None;
-        }
-        match key.code {
-            KeyCode::Esc => GlobalSearchDialogOutcome::Apply(global_search::handle_cancel()),
-            KeyCode::Enter => self
-                .selected_match()
-                .map(|m| GlobalSearchDialogOutcome::Apply(global_search::handle_select(m)))
-                .unwrap_or(GlobalSearchDialogOutcome::None),
-            KeyCode::Tab => self
-                .selected_match()
-                .map(|m| GlobalSearchDialogOutcome::Apply(global_search::handle_insert(m, true)))
-                .unwrap_or(GlobalSearchDialogOutcome::None),
-            KeyCode::BackTab => self
-                .selected_match()
-                .map(|m| GlobalSearchDialogOutcome::Apply(global_search::handle_insert(m, false)))
-                .unwrap_or(GlobalSearchDialogOutcome::None),
-            KeyCode::Up => {
-                rebon_dialog::model::dispatch_nav(
-                    &mut self.nav,
-                    NavigationAction::FocusPreviousOption,
-                );
-                GlobalSearchDialogOutcome::None
-            }
-            KeyCode::Down => {
-                rebon_dialog::model::dispatch_nav(&mut self.nav, NavigationAction::FocusNextOption);
-                GlobalSearchDialogOutcome::None
-            }
-            KeyCode::PageUp => {
-                rebon_dialog::model::dispatch_nav(
-                    &mut self.nav,
-                    NavigationAction::FocusPreviousPage,
-                );
-                GlobalSearchDialogOutcome::None
-            }
-            KeyCode::PageDown => {
-                rebon_dialog::model::dispatch_nav(&mut self.nav, NavigationAction::FocusNextPage);
-                GlobalSearchDialogOutcome::None
-            }
-            KeyCode::Backspace => {
-                self.query.pop();
-                self.note_query_change();
-                GlobalSearchDialogOutcome::None
-            }
-            KeyCode::Delete => {
-                self.query.clear();
-                self.note_query_change();
-                GlobalSearchDialogOutcome::None
-            }
-            KeyCode::Char(ch)
-                if !key
-                    .modifiers
-                    .contains(ratatui::crossterm::event::KeyModifiers::CONTROL) =>
-            {
-                self.query.push(ch);
-                self.note_query_change();
-                GlobalSearchDialogOutcome::None
-            }
-            _ => GlobalSearchDialogOutcome::None,
+            viewport_rows: 20,
+            viewport_cols: 100,
         }
     }
 
@@ -182,104 +115,6 @@ impl GlobalSearchDialogState {
         self.nav = None;
         self.preview = None;
         self.is_searching = false;
-    }
-
-    pub fn render(&self, frame: &mut Frame, area: Rect) {
-        let ds = get_active_theme();
-        let border = Style::default().fg(parse_theme_color(ds.subtle));
-        let title_style = Style::default()
-            .fg(parse_theme_color(ds.text))
-            .add_modifier(Modifier::BOLD);
-        let dim = Style::default().fg(parse_theme_color(ds.inactive));
-        let selected = Style::default()
-            .fg(parse_theme_color(ds.suggestion))
-            .add_modifier(Modifier::BOLD);
-        let normal = Style::default().fg(parse_theme_color(ds.text));
-
-        frame.render_widget(Clear, area);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(border)
-            .title(Span::styled(
-                format!(" {} ", global_search::TITLE),
-                title_style,
-            ));
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        if inner.width == 0 || inner.height == 0 {
-            return;
-        }
-
-        let sections = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(1),
-                Constraint::Min(4),
-                Constraint::Length(1),
-            ])
-            .split(inner);
-
-        let query_line = if self.query.is_empty() {
-            Line::from(vec![
-                Span::styled(" Search: ", dim),
-                Span::styled(global_search::PLACEHOLDER, dim),
-            ])
-        } else {
-            Line::from(vec![
-                Span::styled(" Search: ", dim),
-                Span::styled(self.query.clone(), normal),
-            ])
-        };
-        frame.render_widget(Paragraph::new(query_line), sections[0]);
-
-        let (_, max_path_width, max_text_width, preview_width) =
-            global_search::compute_layout(inner.width);
-        let (list_area, preview_area) = if global_search::preview_on_right(inner.width) {
-            let cols = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([
-                    Constraint::Percentage(50),
-                    Constraint::Length(1),
-                    Constraint::Percentage(50),
-                ])
-                .split(sections[1]);
-            (cols[0], cols[2])
-        } else {
-            let rows = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([
-                    Constraint::Length(
-                        global_search::compute_visible_rows(sections[1].height) as u16 + 2,
-                    ),
-                    Constraint::Length(1),
-                    Constraint::Min(4),
-                ])
-                .split(sections[1]);
-            (rows[0], rows[2])
-        };
-
-        self.render_list(
-            frame,
-            list_area,
-            max_path_width,
-            max_text_width,
-            selected,
-            normal,
-            dim,
-        );
-        self.render_preview(frame, preview_area, preview_width, normal, dim);
-
-        let footer = Line::from(vec![
-            Span::styled(" Enter ", selected),
-            Span::styled(global_search::SELECT_ACTION, dim),
-            Span::styled(" · Tab ", selected),
-            Span::styled("mention", dim),
-            Span::styled(" · shift+tab ", selected),
-            Span::styled("insert path", dim),
-            Span::styled(" · Esc ", selected),
-            Span::styled("close", dim),
-        ]);
-        frame.render_widget(Paragraph::new(footer), sections[2]);
     }
 
     pub fn sync_preview(&mut self, cwd: &Path) {
@@ -354,44 +189,92 @@ impl GlobalSearchDialogState {
         }));
     }
 
-    fn render_list(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        max_path_width: usize,
-        max_text_width: usize,
-        selected: Style,
-        normal: Style,
-        dim: Style,
-    ) {
-        if area.width == 0 || area.height == 0 {
-            return;
-        }
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(dim)
-            .title(Span::styled(
-                global_search::match_label(self.matches.len(), self.truncated, self.is_searching),
-                dim,
-            ));
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
+    fn apply_outcome(&self, mode: &str) -> DialogOutcome {
+        let Some(m) = self.selected_match() else {
+            return DialogOutcome::None;
+        };
+        DialogOutcome::Action(DialogAction::closing_many(
+            DIALOG_ID,
+            ACTION_APPLY,
+            vec![
+                mode.to_string(),
+                m.file.clone(),
+                m.line.to_string(),
+                m.text.clone(),
+            ],
+        ))
+    }
+}
 
-        if self.matches.is_empty() {
-            let message = self
-                .search_error
-                .as_deref()
-                .unwrap_or_else(|| global_search::empty_message(&self.query, self.is_searching));
-            frame.render_widget(
-                Paragraph::new(Line::from(Span::styled(
-                    truncate_to_width(message, inner.width as usize),
-                    dim,
-                ))),
-                inner,
-            );
-            return;
-        }
+impl DialogModel for GlobalSearchDialogState {
+    rebon_dialog::dialog_plumbing!();
 
+    fn id(&self) -> &'static str {
+        DIALOG_ID
+    }
+
+    fn note_viewport(&mut self, rows: u16, cols: u16) {
+        if rows > 0 {
+            self.viewport_rows = rows;
+        }
+        if cols > 0 {
+            self.viewport_cols = cols;
+        }
+    }
+
+    fn on_key(&mut self, press: KeyPress) -> DialogOutcome {
+        match press.key {
+            DialogKey::Escape => DialogOutcome::Close,
+            DialogKey::Enter => self.apply_outcome("select"),
+            DialogKey::Tab => self.apply_outcome("mention"),
+            DialogKey::BackTab => self.apply_outcome("insert"),
+            DialogKey::Up => {
+                rebon_dialog::model::dispatch_nav(
+                    &mut self.nav,
+                    NavigationAction::FocusPreviousOption,
+                );
+                DialogOutcome::None
+            }
+            DialogKey::Down => {
+                rebon_dialog::model::dispatch_nav(&mut self.nav, NavigationAction::FocusNextOption);
+                DialogOutcome::None
+            }
+            DialogKey::PageUp => {
+                rebon_dialog::model::dispatch_nav(
+                    &mut self.nav,
+                    NavigationAction::FocusPreviousPage,
+                );
+                DialogOutcome::None
+            }
+            DialogKey::PageDown => {
+                rebon_dialog::model::dispatch_nav(&mut self.nav, NavigationAction::FocusNextPage);
+                DialogOutcome::None
+            }
+            DialogKey::Backspace => {
+                self.query.pop();
+                self.note_query_change();
+                DialogOutcome::None
+            }
+            DialogKey::Delete => {
+                self.query.clear();
+                self.note_query_change();
+                DialogOutcome::None
+            }
+            DialogKey::Char {
+                value: ch,
+                plain: true,
+            } => {
+                self.query.push(ch);
+                self.note_query_change();
+                DialogOutcome::None
+            }
+            _ => DialogOutcome::None,
+        }
+    }
+
+    fn view(&self) -> ViewSpec {
+        let (_, max_path_width, max_text_width, preview_width) =
+            global_search::compute_layout(self.viewport_cols);
         let focused = self
             .nav
             .as_ref()
@@ -400,106 +283,108 @@ impl GlobalSearchDialogState {
             .nav
             .as_ref()
             .map(NavigationState::visible_options)
-            .unwrap_or_default();
-        for (idx, row) in rows.into_iter().enumerate() {
-            if idx as u16 >= inner.height {
-                break;
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|row| {
+                let key = row.option.value().clone();
+                let m = self
+                    .matches
+                    .iter()
+                    .find(|item| global_search::match_key(item) == key)?;
+                Some(SearchRow {
+                    focused: focused.as_ref() == Some(&key),
+                    text: format!(
+                        "{}:{} {}",
+                        truncate_to_width(&m.file, max_path_width),
+                        m.line,
+                        truncate_to_width(m.text.trim_start(), max_text_width),
+                    ),
+                })
+            })
+            .collect();
+
+        let empty_message = self
+            .search_error
+            .clone()
+            .unwrap_or_else(|| global_search::empty_message(&self.query, self.is_searching).into());
+
+        let (preview_header, preview) = match &self.preview {
+            Some(preview) => {
+                let header = Some(truncate_to_width(
+                    &format!("{}:{}", preview.file, preview.line),
+                    preview_width,
+                ));
+                let lines = preview
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, line)| {
+                        let absolute_line = preview.start_line + idx + 1;
+                        let marker = if absolute_line as u64 == preview.line {
+                            ">"
+                        } else {
+                            " "
+                        };
+                        format!(
+                            "{marker}{absolute_line:>4} {}",
+                            truncate_to_width(line, preview_width.saturating_sub(6)),
+                        )
+                    })
+                    .collect();
+                (header, lines)
             }
-            let key = row.option.value().clone();
-            let Some(m) = self
-                .matches
-                .iter()
-                .find(|item| global_search::match_key(item) == key)
-            else {
-                continue;
-            };
-            let is_focused = focused.as_ref() == Some(&key);
-            let style = if is_focused { selected } else { normal };
-            let prefix = if is_focused { ">" } else { " " };
-            let label = format!(
-                "{}:{} {}",
-                truncate_to_width(&m.file, max_path_width),
-                m.line,
-                truncate_to_width(m.text.trim_start(), max_text_width),
-            );
-            let line = Line::from(vec![
-                Span::styled(format!("{prefix} "), style),
-                Span::styled(
-                    truncate_to_width(&label, inner.width.saturating_sub(2) as usize),
-                    style,
-                ),
-            ]);
-            let row_area = Rect::new(inner.x, inner.y + idx as u16, inner.width, 1);
-            frame.render_widget(Paragraph::new(line), row_area);
-        }
-    }
-
-    fn render_preview(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        preview_width: usize,
-        normal: Style,
-        dim: Style,
-    ) {
-        if area.width == 0 || area.height == 0 {
-            return;
-        }
-        let block = Block::default().borders(Borders::ALL).border_style(dim);
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-
-        let Some(preview) = &self.preview else {
-            let message = if self.is_searching {
-                "Searching..."
-            } else {
-                "(preview unavailable)"
-            };
-            frame.render_widget(
-                Paragraph::new(Line::from(Span::styled(message, dim))),
-                inner,
-            );
-            return;
+            None => (None, Vec::new()),
         };
 
-        let mut y = inner.y;
-        if y < inner.bottom() {
-            let header = Rect::new(inner.x, y, inner.width, 1);
-            frame.render_widget(
-                Paragraph::new(Line::from(Span::styled(
-                    truncate_to_width(&format!("{}:{}", preview.file, preview.line), preview_width),
-                    dim,
-                ))),
-                header,
-            );
-            y += 1;
-        }
-        for (idx, line) in preview.lines.iter().enumerate() {
-            if y >= inner.bottom() {
-                break;
-            }
-            let absolute_line = preview.start_line + idx + 1;
-            let marker = if absolute_line as u64 == preview.line {
-                ">"
-            } else {
-                " "
-            };
-            let rendered = format!(
-                "{marker}{absolute_line:>4} {}",
-                truncate_to_width(line, preview_width.saturating_sub(6)),
-            );
-            let row = Rect::new(inner.x, y, inner.width, 1);
-            let style = if absolute_line as u64 == preview.line {
-                normal.add_modifier(Modifier::BOLD)
-            } else {
-                dim
-            };
-            frame.render_widget(
-                Paragraph::new(Line::from(Span::styled(rendered, style))),
-                row,
-            );
-            y += 1;
-        }
+        let preview_empty_message = if self.is_searching {
+            "Searching...".into()
+        } else {
+            "(preview unavailable)".into()
+        };
+
+        let body_height = self.viewport_rows.saturating_sub(2);
+        let preview_on_right = global_search::preview_on_right(self.viewport_cols);
+        ViewSpec::Search(SearchView {
+            title: format!(" {} ", global_search::TITLE),
+            list_title: Some(global_search::match_label(
+                self.matches.len(),
+                self.truncated,
+                self.is_searching,
+            )),
+            query: self.query.clone(),
+            placeholder: global_search::PLACEHOLDER.into(),
+            rows,
+            empty_message,
+            preview_header,
+            preview,
+            preview_tone: RowTone::Normal,
+            preview_empty_message,
+            preview_more: 0,
+            footer: vec![
+                segment(" Enter ", true),
+                segment(global_search::SELECT_ACTION, false),
+                segment(" · Tab ", true),
+                segment("mention", false),
+                segment(" · shift+tab ", true),
+                segment("insert path", false),
+                segment(" · Esc ", true),
+                segment("close", false),
+            ],
+            layout: SearchLayout {
+                list_width: (self.viewport_cols as usize) / 2,
+                preview_rows: global_search::PREVIEW_CONTEXT_LINES * 2 + 2,
+                preview_on_right,
+                stacked_list_rows: Some(global_search::compute_visible_rows(body_height)),
+                body_min_rows: 4,
+            },
+        })
+    }
+}
+
+fn segment(text: &str, emphasis: bool) -> SearchFooterSegment {
+    SearchFooterSegment {
+        text: text.to_string(),
+        emphasis,
     }
 }
 
@@ -507,14 +392,10 @@ impl GlobalSearchDialogState {
 mod tests {
     use super::*;
 
-    fn key(code: KeyCode) -> KeyEvent {
-        KeyEvent::new(code, ratatui::crossterm::event::KeyModifiers::NONE)
-    }
-
     #[test]
     fn typing_marks_search_pending() {
         let mut state = GlobalSearchDialogState::open();
-        state.handle_key(&key(KeyCode::Char('f')));
+        state.on_key(DialogKey::plain('f').into());
         assert_eq!(state.query, "f");
         assert!(state.is_searching);
         assert!(state.pending_search);
@@ -523,7 +404,7 @@ mod tests {
     #[test]
     fn applying_results_focuses_first_match() {
         let mut state = GlobalSearchDialogState::open();
-        state.handle_key(&key(KeyCode::Char('f')));
+        state.on_key(DialogKey::plain('f').into());
         state.apply_search_results(
             state.generation,
             vec![GlobalSearchMatch {
@@ -541,7 +422,7 @@ mod tests {
     #[test]
     fn applying_failure_preserves_actionable_message() {
         let mut state = GlobalSearchDialogState::open();
-        state.handle_key(&key(KeyCode::Char('f')));
+        state.on_key(DialogKey::plain('f').into());
         state.apply_search_failure(
             state.generation,
             "Search unavailable: install ripgrep or set REBON_RIPGREP_PATH.",

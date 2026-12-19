@@ -527,7 +527,7 @@ fn run_goal(cx: Cx<'_>, command: &str) -> Option<bool> {
                 max_sessions,
             } => {
                 clear_input(app);
-                app.goal_confirm_dialog = Some(
+                app.dialogs.push(
                     crate::tui::goal_confirm_dialog::GoalConfirmDialogState::new(
                         prompt,
                         max_sessions,
@@ -550,7 +550,7 @@ fn run_mcp(cx: Cx<'_>, command: &str) -> Option<bool> {
         // The dialog is the status view. Asking to reconnect or disconnect
         // is an action, and it answers in the transcript either way.
         Ok(McpCommand::Status) if ui_mode != UiMode::Inline => {
-            app.mcp_dialog = Some(McpDialogState::open(session));
+            app.dialogs.push(McpDialogState::open(session));
         }
         Ok(subcommand) => {
             let output = execute_mcp_command(session, subcommand);
@@ -937,7 +937,8 @@ fn run_resume(cx: Cx<'_>, command: &str) -> Option<bool> {
         app.follow_transcript_tail = true;
         return Some(false);
     }
-    app.resume_dialog = Some(crate::tui::resume_dialog::ResumeDialogState::open());
+    app.dialogs
+        .push(crate::tui::resume_dialog::ResumeDialogState::open());
     accept(app, session, command);
     Some(false)
 }
@@ -974,7 +975,7 @@ fn run_rewind(cx: Cx<'_>, command: &str) -> Option<bool> {
              rebon's engine.",
         );
     }
-    app.rewind_dialog = Some(open_rewind_dialog(app, session));
+    app.dialogs.push(open_rewind_dialog(app, session));
     accept(app, session, command);
     Some(false)
 }

@@ -1097,7 +1097,7 @@ pub(in crate::tui::runner) fn inline_prompt_host_height(
     available_height: u16,
 ) -> u16 {
     let base = prompt_height_for_width(app, width, available_height);
-    if let Some(dialog) = app.resume_dialog.as_ref() {
+    if let Some(dialog) = app.resume_dialog() {
         base.max(dialog.desired_height())
             .min(available_height.saturating_sub(1).max(1))
     } else if app.help_open {
@@ -1186,11 +1186,7 @@ pub(in crate::tui::runner) fn inline_dialog_host_height(
 
 pub(in crate::tui::runner) fn has_inline_active_dialog(app: &AppState) -> bool {
     app.agent_view.is_some()
-        || app.goal_confirm_dialog.is_some()
-        || app.global_search_dialog.is_some()
-        || app.resume_dialog.is_some()
         || app.background_tasks_dialog.is_some()
-        || app.rewind_dialog.is_some()
         || app
             .onboarding_dialog
             .as_ref()
@@ -1214,16 +1210,8 @@ pub(in crate::tui::runner) fn render_inline_active_dialog(
 
     if let Some(dialog) = app.agent_view.as_mut() {
         dialog.render(frame, area, theme, cursor_hint);
-    } else if let Some(dialog) = app.goal_confirm_dialog.as_ref() {
-        dialog.render(frame, area, theme);
-    } else if let Some(dialog) = app.global_search_dialog.as_ref() {
-        dialog.render(frame, area);
-    } else if let Some(dialog) = app.resume_dialog.as_ref() {
-        dialog.render(frame, area);
     } else if app.background_tasks_dialog.is_some() {
         render_background_tasks_dialog(frame, area, app);
-    } else if let Some(dialog) = app.rewind_dialog.as_ref() {
-        dialog.render(frame, area);
     } else if let Some(dialog) = app
         .onboarding_dialog
         .as_ref()

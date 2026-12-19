@@ -30,11 +30,11 @@ use crate::tui::agent_view::AgentViewKeyOutcome;
 use crate::tui::app::AppState;
 use crate::tui::dialog_host::HostKey;
 use crate::tui::external_editor::{edit_text_in_external_editor, open_file_in_external_editor};
-use crate::tui::global_search_dialog::{GlobalSearchDialogOutcome, GlobalSearchDialogState};
-use crate::tui::goal_confirm_dialog::GoalConfirmOutcome;
-use crate::tui::mcp_dialog::McpDialogOutcome;
-use crate::tui::resume_dialog::ResumeDialogOutcome;
-use crate::tui::rewind_dialog::RewindDialogOutcome;
+use crate::tui::global_search_dialog::{self, GlobalSearchDialogState};
+use crate::tui::goal_confirm_dialog;
+use crate::tui::mcp_dialog;
+use crate::tui::resume_dialog;
+use crate::tui::rewind_dialog;
 use crate::tui::terminal::TerminalGuard;
 use crate::tui::wiring::TuiEngineSession;
 use crate::ui_config::{MathRenderingMode, UiMode};
@@ -313,7 +313,7 @@ pub(super) fn refresh_agents_dialog(app: &mut AppState) {
 }
 
 pub(super) fn maybe_handle_resume_dialog_mouse(app: &mut AppState, mouse: MouseEvent) -> bool {
-    let Some(dialog) = app.resume_dialog.as_mut() else {
+    let Some(dialog) = app.resume_dialog_mut() else {
         return false;
     };
     match mouse.kind {
@@ -492,7 +492,7 @@ pub(super) fn maybe_handle_dialog_shortcut(app: &mut AppState, cwd: &Path, key: 
         return true;
     }
     if ctrl && shift && lower == 'f' {
-        app.global_search_dialog = Some(GlobalSearchDialogState::open());
+        app.dialogs.push(GlobalSearchDialogState::open());
         app.slash_picker = None;
         app.at_mention_picker = None;
         return true;
@@ -783,11 +783,13 @@ fn route_hosted_dialog_action(
     handle: &Handle,
     theme: &mut RenderTheme,
     cwd: &Path,
-    agent_generation: &mut Option<
-        oneshot::Receiver<Result<rebon_plugin_agents::surface::generate::GeneratedAgent, String>>,
-    >,
+    pending: PendingWork<'_>,
     action: DialogAction,
 ) {
+    let PendingWork {
+        active_prompt,
+        agent_generation,
+    } = pending;
     use rebon_dialog::{doctor_dialog, plugins_dialog};
     use rebon_plugin_agents::dialog as agents_dialog;
     use rebon_ui_seat::ids::{action, dialog};
@@ -1082,6 +1084,50 @@ fn route_hosted_dialog_action(
             };
             apply_quick_open_action(app, cwd, quick);
         }
+        (goal_confirm_dialog::DIALOG_ID, goal_confirm_dialog::ACTION_REPLACE) => {
+            let prompt = action.value().to_string();
+            let max_sessions = action.value_at(1).parse::<u32>().ok();
+            handle_goal_confirm_replace(app, prompt, max_sessions, session, handle, active_prompt);
+        }
+        (global_search_dialog::DIALOG_ID, global_search_dialog::ACTION_APPLY) => {
+            let m = rebon_dialog::global_search::GlobalSearchMatch {
+                file: action.value_at(1).to_string(),
+                line: action.value_at(2).parse::<u64>().unwrap_or(1),
+                text: action.value_at(3).to_string(),
+            };
+            let search = match action.value() {
+                "mention" => rebon_dialog::global_search::handle_insert(&m, true),
+                "insert" => rebon_dialog::global_search::handle_insert(&m, false),
+                _ => rebon_dialog::global_search::handle_select(&m),
+            };
+            apply_global_search_action(app, cwd, search);
+        }
+        (mcp_dialog::DIALOG_ID, mcp_dialog::ACTION_OPEN_CONFIG) => {
+            let path = std::path::PathBuf::from(action.value());
+            if !open_file_in_external_editor(&path, None) {
+                tracing::warn!(path = %path.display(), "unable to open MCP config in external editor");
+            }
+        }
+        (resume_dialog::DIALOG_ID, resume_dialog::ACTION_USE_FULL_HISTORY) => {}
+        (resume_dialog::DIALOG_ID, resume_dialog::ACTION_CANCEL_RESUME) => {
+            apply_new_session(app, session);
+        }
+        (resume_dialog::DIALOG_ID, resume_dialog::ACTION_COPY_SESSION_ID) => {
+            rebon_tui::selection::copy_to_clipboard_osc52(action.value());
+        }
+        (resume_dialog::DIALOG_ID, resume_dialog::ACTION_CLOSE) => {
+            if action.value() == "startup" && app.ui_mode == UiMode::Inline {
+                app.pending_inline_startup_banner = true;
+            }
+        }
+        (rewind_dialog::DIALOG_ID, rewind_dialog::ACTION_RESTORE) => {
+            let selected_index = action.value().parse::<usize>().unwrap_or(0);
+            let Some(option) = rewind_dialog::decode_restore_option(action.value_at(1)) else {
+                return;
+            };
+            let feedback = action.values.get(2).cloned();
+            apply_rewind_outcome(app, session, selected_index, option, feedback);
+        }
         (dialog, other) => tracing::warn!(dialog, action = other, "unrouted dialog action"),
     }
 }
@@ -1166,10 +1212,6 @@ pub(super) fn maybe_handle_active_dialog_key(
     theme: &mut RenderTheme,
     guard: &mut TerminalGuard,
 ) -> bool {
-    let PendingWork {
-        active_prompt,
-        agent_generation,
-    } = pending;
     // Dialogs ported to `DialogModel` live on one stack instead of one
     // `Option` field each, so this is the whole dispatch for all of
     // them: the top one takes the key, and any action it emits is
@@ -1177,117 +1219,22 @@ pub(super) fn maybe_handle_active_dialog_key(
     match crate::tui::dialog_host::handle_key(&mut app.dialogs, key) {
         HostKey::NotConsumed => {}
         HostKey::Consumed => {
+            if let Some(dialog) = app.dialogs.top_as_mut::<GlobalSearchDialogState>() {
+                dialog.sync_preview(cwd);
+            }
             // A closing key pops the panel; an in-flight generation for
             // the panel that just closed has nowhere to land.
-            if agent_generation.is_some() && app.dialogs.top_as::<AgentsDialogState>().is_none() {
-                *agent_generation = None;
+            if pending.agent_generation.is_some()
+                && app.dialogs.top_as::<AgentsDialogState>().is_none()
+            {
+                *pending.agent_generation = None;
             }
             return true;
         }
         HostKey::Action(action) => {
-            route_hosted_dialog_action(app, session, handle, theme, cwd, agent_generation, action);
+            route_hosted_dialog_action(app, session, handle, theme, cwd, pending, action);
             return true;
         }
-    }
-
-    if let Some(dialog) = app.goal_confirm_dialog.as_mut() {
-        match dialog.handle_key(key) {
-            GoalConfirmOutcome::Replace {
-                prompt,
-                max_sessions,
-            } => {
-                app.goal_confirm_dialog = None;
-                handle_goal_confirm_replace(
-                    app,
-                    prompt,
-                    max_sessions,
-                    session,
-                    handle,
-                    active_prompt,
-                );
-            }
-            GoalConfirmOutcome::Cancel => {
-                app.goal_confirm_dialog = None;
-            }
-            GoalConfirmOutcome::None => {}
-        }
-        return true;
-    }
-
-    if let Some(dialog) = app.global_search_dialog.as_mut() {
-        let outcome = dialog.handle_key(key);
-        dialog.sync_preview(cwd);
-        match outcome {
-            GlobalSearchDialogOutcome::Apply(action) => {
-                app.global_search_dialog = None;
-                apply_global_search_action(app, cwd, action);
-            }
-            GlobalSearchDialogOutcome::None => {}
-        }
-        return true;
-    }
-
-    if let Some(dialog) = app.mcp_dialog.as_mut() {
-        match dialog.handle_key(key) {
-            McpDialogOutcome::Close => app.mcp_dialog = None,
-            McpDialogOutcome::OpenConfig(path) => {
-                if !open_file_in_external_editor(&path, None) {
-                    tracing::warn!(path = %path.display(), "unable to open MCP config in external editor");
-                }
-            }
-            McpDialogOutcome::None => {}
-        }
-        return true;
-    }
-
-    if app.resume_dialog.is_some() {
-        let outcome = app
-            .resume_dialog
-            .as_mut()
-            .expect("resume dialog disappeared")
-            .handle_key(key);
-        match outcome {
-            ResumeDialogOutcome::UseFullHistory => {
-                app.resume_dialog = None;
-            }
-            ResumeDialogOutcome::CancelResume => {
-                app.resume_dialog = None;
-                apply_new_session(app, session);
-            }
-            ResumeDialogOutcome::CopySessionId(session_id) => {
-                rebon_tui::selection::copy_to_clipboard_osc52(&session_id);
-            }
-            ResumeDialogOutcome::Close => {
-                let startup_resume = app
-                    .resume_dialog
-                    .as_ref()
-                    .is_some_and(|dialog| dialog.is_startup_resume());
-                if startup_resume && app.ui_mode == UiMode::Inline {
-                    app.pending_inline_startup_banner = true;
-                }
-                app.resume_dialog = None;
-            }
-            ResumeDialogOutcome::None => {}
-        }
-        return true;
-    }
-
-    if let Some(dialog) = app.rewind_dialog.as_mut() {
-        match dialog.handle_key(key) {
-            RewindDialogOutcome::Close => {
-                app.rewind_dialog = None;
-            }
-            RewindDialogOutcome::Restore {
-                selected_index,
-                option,
-                feedback,
-            } => {
-                apply_rewind_outcome(app, session, selected_index, option, feedback);
-                app.rewind_dialog = None;
-            }
-            RewindDialogOutcome::None => {}
-        }
-        return true;
     }
 
     if app.onboarding_dialog.is_some() {

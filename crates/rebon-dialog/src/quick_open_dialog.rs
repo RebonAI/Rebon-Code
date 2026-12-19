@@ -228,6 +228,7 @@ impl QuickOpenDialogState {
         };
         SearchView {
             title: format!(" {} ", quick_open::TITLE),
+            list_title: None,
             query: self.query.clone(),
             placeholder: quick_open::PLACEHOLDER.to_string(),
             rows,

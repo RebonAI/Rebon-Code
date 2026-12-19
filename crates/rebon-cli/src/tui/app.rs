@@ -63,16 +63,12 @@ use crate::session::ultraplan_run::UltraplanStatus;
 use crate::tui::agent_view::AgentViewState;
 use crate::tui::at_mention_picker::AtMentionPickerState;
 use crate::tui::bridge_dialog::RcStatusState;
-use crate::tui::global_search_dialog::GlobalSearchDialogState;
-use crate::tui::goal_confirm_dialog::GoalConfirmDialogState;
-use crate::tui::mcp_dialog::McpDialogState;
 use crate::tui::permission_modal::PermissionModalView;
 use crate::tui::prompt_tips::{
     PromptTopHint, PromptTopHintInput, PromptTopHintRegistry, PromptTopHintTone,
     MCP_PROMPT_TOP_HINT_ID, UPDATE_PROMPT_TOP_HINT_ID,
 };
 use crate::tui::resume_dialog::ResumeDialogState;
-use crate::tui::rewind_dialog::RewindDialogState;
 use crate::tui::slash_picker::SlashPickerState;
 use rebon_plugin_onboarding::OnboardingDialogState;
 use rebon_plugin_tasks::ui::background_tasks_dialog::BackgroundTasksDialogState;
@@ -375,26 +371,16 @@ pub struct AppState {
     pub background_tasks_dialog: Option<BackgroundTasksDialogState>,
     /// Full-screen Agent View for persistent background jobs and in-process agents.
     pub agent_view: Option<AgentViewState>,
-    /// Full-screen global-search dialog state.
-    pub global_search_dialog: Option<GlobalSearchDialogState>,
-    /// Read-only MCP server and tool browser.
-    pub mcp_dialog: Option<McpDialogState>,
     /// Latest local Remote Control runner snapshot.
     pub rc_status: RcStatusState,
-    /// Inline confirmation dialog for replacing a completed goal.
-    pub goal_confirm_dialog: Option<GoalConfirmDialogState>,
     /// Full-screen teams dialog state.
     pub teams_dialog: Option<TeamsDialogState>,
-    /// Full-screen resume-session dialog state.
-    pub resume_dialog: Option<ResumeDialogState>,
-    /// Full-screen rewind dialog state.
-    pub rewind_dialog: Option<RewindDialogState>,
     /// Full-screen onboarding dialog state.
     pub onboarding_dialog: Option<OnboardingDialogState>,
     /// Stack of the dialogs implemented as `DialogModel`: `/effort`,
     /// `/model`, `/memory`, `/provider`, `/doctor`, `/skills`,
-    /// `/plugin`, `/hooks`. It answers on its own the four questions
-    /// every `Option` field above still has to be listed for by hand.
+    /// `/plugin`, `/hooks`, `/mcp`, `/resume`, `/rewind`, global search,
+    /// and goal-replace confirmation.
     pub dialogs: crate::tui::dialog_host::DialogHost,
     /// Tracks when tasks transitioned to completed so the task list
     /// panel keeps recently-completed items visible for 30 seconds.
@@ -843,13 +829,8 @@ impl AppState {
             local_agent_views: HashMap::new(),
             background_tasks_dialog: None,
             agent_view: None,
-            global_search_dialog: None,
-            mcp_dialog: None,
             rc_status: RcStatusState::default(),
-            goal_confirm_dialog: None,
             teams_dialog: None,
-            resume_dialog: None,
-            rewind_dialog: None,
             onboarding_dialog: None,
             dialogs: crate::tui::dialog_host::DialogHost::default(),
             task_completion_timestamps: Vec::new(),
@@ -1101,16 +1082,23 @@ impl AppState {
     /// Does **not** include prompt-level overlays (`help_open`,
     /// `side_question_visible`) because those still allow partial
     /// prompt interaction (e.g. Esc to close).
+    pub fn resume_dialog(&self) -> Option<&ResumeDialogState> {
+        self.dialogs.top_as::<ResumeDialogState>()
+    }
+
+    pub fn resume_dialog_mut(&mut self) -> Option<&mut ResumeDialogState> {
+        self.dialogs.top_as_mut::<ResumeDialogState>()
+    }
+
+    pub fn has_resume_dialog(&self) -> bool {
+        self.dialogs.top_id() == Some(crate::tui::resume_dialog::DIALOG_ID)
+    }
+
     pub fn has_fullscreen_dialog(&self) -> bool {
         self.pending_permission_view.is_some()
             || self.background_tasks_dialog.is_some()
             || self.agent_view.is_some()
-            || self.global_search_dialog.is_some()
-            || self.goal_confirm_dialog.is_some()
             || self.teams_dialog.is_some()
-            || self.resume_dialog.is_some()
-            || self.rewind_dialog.is_some()
-            || self.mcp_dialog.is_some()
             || self.dialogs.top_is_fullscreen()
             || self.onboarding_dialog.is_some()
     }

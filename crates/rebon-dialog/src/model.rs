@@ -412,6 +412,8 @@ pub struct SearchLayout {
 pub struct SearchView {
     /// Border title, including its surrounding spaces.
     pub title: String,
+    /// Optional border title on the result-list box (e.g. match count).
+    pub list_title: Option<String>,
     /// The typed filter. Empty shows `placeholder` instead.
     pub query: String,
     /// Shown dim in place of an empty query.

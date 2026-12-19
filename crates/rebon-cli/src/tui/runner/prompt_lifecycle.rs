@@ -114,7 +114,7 @@ pub(super) fn maybe_update_loading_state(
             }
             if active_prompt.is_none()
                 && !turn_runs_elsewhere
-                && app.resume_dialog.is_none()
+                && !app.has_resume_dialog()
                 && !app.deferred_internal_submit_payloads.is_empty()
                 && local_turn_rejection(app, session, None).is_none()
             {

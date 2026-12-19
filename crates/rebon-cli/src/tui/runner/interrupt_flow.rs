@@ -293,7 +293,7 @@ pub(super) fn apply_interrupt(
             && now_ms.saturating_sub(app.last_esc_press_ms) <= double_press_window_ms;
         app.last_esc_press_ms = now_ms;
         if is_double_press {
-            app.rewind_dialog = Some(open_rewind_dialog(app, session));
+            app.dialogs.push(open_rewind_dialog(app, session));
             app.last_esc_press_ms = 0;
             return true;
         }

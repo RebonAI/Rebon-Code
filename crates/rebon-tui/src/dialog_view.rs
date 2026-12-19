@@ -223,6 +223,7 @@ pub fn render_panel_view(frame: &mut Frame, area: Rect, view: &PanelView) -> u16
     frame.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
         .border_style(border)
         .title(Span::styled(view.title.clone(), tones.strong));
     let inner = block.inner(area);
@@ -694,7 +695,10 @@ fn render_search_list(
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let block = Block::default().borders(Borders::ALL).border_style(dim);
+    let mut block = Block::default().borders(Borders::ALL).border_style(dim);
+    if let Some(title) = &view.list_title {
+        block = block.title(Span::styled(title.clone(), dim));
+    }
     let inner = block.inner(area);
     frame.render_widget(block, area);
 

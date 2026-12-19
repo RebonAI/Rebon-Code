@@ -4,24 +4,23 @@
 //! one. The selected session id is fed back to the runner which loads
 //! the transcript and replays it into the TUI.
 
-use std::cell::Cell;
-
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
-use ratatui::Frame;
 use rebon_customselect::{
     NavigationAction, NavigationProps, NavigationState, OptionWithDescription,
 };
-use rebon_design_system::theme::get_active_theme;
-use rebon_tui::parse_theme_color;
+use rebon_dialog::model::{
+    DialogAction, DialogKey, DialogModel, DialogOutcome, KeyPress, PanelPane, PanelRow, PanelView,
+    RowTone, TextSpan, ViewSpec,
+};
 use rebon_width::WidthStr;
 
 use crate::session::resume_listing::SessionEntry;
-use crate::tui::dialog_support::format_relative_age;
-use crate::tui::dialog_support::truncate_to_width;
+use crate::tui::dialog_support::{format_relative_age, truncate_to_width};
+
+pub const DIALOG_ID: &str = "resume";
+pub const ACTION_USE_FULL_HISTORY: &str = "use-full-history";
+pub const ACTION_CANCEL_RESUME: &str = "cancel-resume";
+pub const ACTION_COPY_SESSION_ID: &str = "copy-session-id";
+pub const ACTION_CLOSE: &str = "close";
 
 const TITLE: &str = "Resume Session";
 const PLACEHOLDER: &str = "type to filter...";
@@ -86,16 +85,6 @@ pub(crate) struct ResumeSummaryRequest {
     pub entry: SessionEntry,
 }
 
-/// Result of handling a key inside the resume dialog.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResumeDialogOutcome {
-    None,
-    UseFullHistory,
-    CancelResume,
-    CopySessionId(String),
-    Close,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ResumeDialogTarget {
     Browse,
@@ -121,7 +110,8 @@ pub struct ResumeDialogState {
     entries: Vec<SessionEntry>,
     filtered: Vec<SessionEntry>,
     nav: Option<NavigationState<String>>,
-    visible_option_count: Cell<Option<usize>>,
+    visible_option_count: Option<usize>,
+    viewport_cols: u16,
 }
 
 impl ResumeDialogState {
@@ -159,7 +149,8 @@ impl ResumeDialogState {
             entries: Vec::new(),
             filtered: Vec::new(),
             nav: None,
-            visible_option_count: Cell::new(None),
+            visible_option_count: None,
+            viewport_cols: 90,
         }
     }
 
@@ -313,9 +304,6 @@ impl ResumeDialogState {
                     self.phase = ResumeDialogPhase::Sessions;
                 }
                 if matches!(self.phase, ResumeDialogPhase::Sessions) {
-                    // `refresh` re-derives the filter and re-anchors the
-                    // navigation on the focused session id, so appending a
-                    // batch never moves the user's selection.
                     self.refresh();
                 }
             }
@@ -363,9 +351,6 @@ impl ResumeDialogState {
             return;
         }
         self.active_load = None;
-        // A failure after the first batch already painted keeps the rows
-        // the user can see; only a load that produced nothing turns into
-        // the retryable error screen.
         if matches!(self.phase, ResumeDialogPhase::Loading) {
             self.phase = ResumeDialogPhase::LoadError {
                 generation,
@@ -374,412 +359,12 @@ impl ResumeDialogState {
         }
     }
 
-    pub fn handle_key(&mut self, key: &KeyEvent) -> ResumeDialogOutcome {
-        if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
-            return ResumeDialogOutcome::None;
-        }
-        match self.phase.clone() {
-            ResumeDialogPhase::Loading => {
-                return if key.code == KeyCode::Esc {
-                    ResumeDialogOutcome::Close
-                } else {
-                    ResumeDialogOutcome::None
-                };
-            }
-            ResumeDialogPhase::Preparing { .. } => {
-                return if key.code == KeyCode::Esc {
-                    ResumeDialogOutcome::Close
-                } else {
-                    ResumeDialogOutcome::None
-                };
-            }
-            ResumeDialogPhase::PrepareError {
-                entry,
-                mode,
-                message: _,
-            } => {
-                return match key.code {
-                    KeyCode::Esc => ResumeDialogOutcome::Close,
-                    KeyCode::Enter => {
-                        self.begin_prepare(entry, mode);
-                        ResumeDialogOutcome::None
-                    }
-                    _ => ResumeDialogOutcome::None,
-                };
-            }
-            ResumeDialogPhase::Summarizing { .. } => {
-                return if key.code == KeyCode::Esc {
-                    ResumeDialogOutcome::CancelResume
-                } else {
-                    ResumeDialogOutcome::None
-                };
-            }
-            ResumeDialogPhase::SummaryError { entry, .. } => {
-                return match key.code {
-                    KeyCode::Esc => ResumeDialogOutcome::CancelResume,
-                    KeyCode::Enter => {
-                        self.begin_summary(entry);
-                        ResumeDialogOutcome::None
-                    }
-                    KeyCode::Char('f') => ResumeDialogOutcome::UseFullHistory,
-                    _ => ResumeDialogOutcome::None,
-                };
-            }
-            ResumeDialogPhase::LoadError { generation, .. } => {
-                return match key.code {
-                    KeyCode::Esc => ResumeDialogOutcome::Close,
-                    KeyCode::Enter => {
-                        let generation = generation.saturating_add(1);
-                        self.phase = ResumeDialogPhase::Loading;
-                        let exact_session_id = match &self.target {
-                            ResumeDialogTarget::Exact(session_id) => Some(session_id.clone()),
-                            ResumeDialogTarget::Browse | ResumeDialogTarget::Latest => None,
-                        };
-                        // A retry restarts discovery from scratch, so drop
-                        // whatever the failed stream had already delivered.
-                        self.entries.clear();
-                        self.filtered.clear();
-                        self.nav = None;
-                        self.active_load = Some(generation);
-                        self.pending_load = Some(ResumeLoadRequest {
-                            generation,
-                            exact_session_id,
-                        });
-                        ResumeDialogOutcome::None
-                    }
-                    _ => ResumeDialogOutcome::None,
-                };
-            }
-            ResumeDialogPhase::ModeChoice { entry, selected } => {
-                return match key.code {
-                    KeyCode::Esc => ResumeDialogOutcome::CancelResume,
-                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        ResumeDialogOutcome::CopySessionId(entry.session_id)
-                    }
-                    KeyCode::Up => {
-                        let selected = if selected == 0 { 2 } else { selected - 1 };
-                        self.phase = ResumeDialogPhase::ModeChoice { entry, selected };
-                        ResumeDialogOutcome::None
-                    }
-                    KeyCode::Down => {
-                        self.phase = ResumeDialogPhase::ModeChoice {
-                            entry,
-                            selected: (selected + 1) % 3,
-                        };
-                        ResumeDialogOutcome::None
-                    }
-                    KeyCode::Enter => match selected {
-                        0 => {
-                            self.begin_summary(entry);
-                            ResumeDialogOutcome::None
-                        }
-                        1 => ResumeDialogOutcome::UseFullHistory,
-                        _ => ResumeDialogOutcome::CancelResume,
-                    },
-                    _ => ResumeDialogOutcome::None,
-                };
-            }
-            ResumeDialogPhase::Sessions => {}
-        }
-
-        self.ensure_nav_visible_option_count();
-        match key.code {
-            KeyCode::Esc => ResumeDialogOutcome::Close,
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => self
-                .selected_entry()
-                .map(|e| ResumeDialogOutcome::CopySessionId(e.session_id.clone()))
-                .unwrap_or(ResumeDialogOutcome::None),
-            KeyCode::Enter => {
-                if let Some(entry) = self.selected_entry().cloned() {
-                    self.begin_prepare(entry, ResumeMode::FullHistory);
-                }
-                ResumeDialogOutcome::None
-            }
-            KeyCode::Up => {
-                self.scroll_up();
-                ResumeDialogOutcome::None
-            }
-            KeyCode::Down => {
-                self.scroll_down();
-                ResumeDialogOutcome::None
-            }
-            KeyCode::PageUp => {
-                self.dispatch_nav(NavigationAction::FocusPreviousPage);
-                ResumeDialogOutcome::None
-            }
-            KeyCode::PageDown => {
-                self.dispatch_nav(NavigationAction::FocusNextPage);
-                ResumeDialogOutcome::None
-            }
-            KeyCode::Backspace => {
-                self.query.pop();
-                self.refresh();
-                ResumeDialogOutcome::None
-            }
-            KeyCode::Delete => {
-                self.query.clear();
-                self.refresh();
-                ResumeDialogOutcome::None
-            }
-            KeyCode::Char(ch)
-                if !key
-                    .modifiers
-                    .contains(ratatui::crossterm::event::KeyModifiers::CONTROL) =>
-            {
-                self.query.push(ch);
-                self.refresh();
-                ResumeDialogOutcome::None
-            }
-            _ => ResumeDialogOutcome::None,
-        }
-    }
-
-    pub fn render(&self, frame: &mut Frame, area: Rect) {
-        let ds = get_active_theme();
-        let border = Style::default().fg(parse_theme_color(ds.subtle));
-        let title_style = Style::default()
-            .fg(parse_theme_color(ds.text))
-            .add_modifier(Modifier::BOLD);
-        let dim = Style::default().fg(parse_theme_color(ds.inactive));
-        let selected = Style::default()
-            .fg(parse_theme_color(ds.suggestion))
-            .add_modifier(Modifier::BOLD);
-        let normal = Style::default().fg(parse_theme_color(ds.text));
-
-        frame.render_widget(Clear, area);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(border)
-            .title(Span::styled(format!(" {TITLE} "), title_style));
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        if inner.width == 0 || inner.height == 0 {
-            return;
-        }
-
-        match &self.phase {
-            ResumeDialogPhase::Loading => {
-                frame.render_widget(
-                    Paragraph::new(Line::from(vec![
-                        Span::styled(" Loading sessions…", normal),
-                        Span::styled("  Esc ", selected),
-                        Span::styled("cancel", dim),
-                    ])),
-                    inner,
-                );
-                return;
-            }
-            ResumeDialogPhase::ModeChoice {
-                entry,
-                selected: choice,
-            } => {
-                self.render_mode_choice(frame, inner, entry, *choice, selected, normal, dim);
-                return;
-            }
-            ResumeDialogPhase::Preparing { entry, .. } => {
-                frame.render_widget(
-                    Paragraph::new(vec![
-                        Line::from(Span::styled(
-                            format!(
-                                " {} · {}",
-                                entry.title,
-                                format_jsonl_size(entry.jsonl_bytes)
-                            ),
-                            normal,
-                        )),
-                        Line::from(Span::styled(" Opening session…", normal)),
-                        Line::from(vec![
-                            Span::styled(" Esc ", selected),
-                            Span::styled("cancel", dim),
-                        ]),
-                    ]),
-                    inner,
-                );
-                return;
-            }
-            ResumeDialogPhase::PrepareError { message, .. } => {
-                frame.render_widget(
-                    Paragraph::new(vec![
-                        Line::from(Span::styled(format!(" {message}"), normal)),
-                        Line::from(vec![
-                            Span::styled(" Enter ", selected),
-                            Span::styled("retry", dim),
-                            Span::styled(" · Esc ", selected),
-                            Span::styled("cancel", dim),
-                        ]),
-                    ]),
-                    inner,
-                );
-                return;
-            }
-            ResumeDialogPhase::Summarizing { entry, .. } => {
-                frame.render_widget(
-                    Paragraph::new(vec![
-                        Line::from(Span::styled(
-                            format!(
-                                " {} · {}",
-                                entry.title,
-                                format_jsonl_size(entry.jsonl_bytes)
-                            ),
-                            normal,
-                        )),
-                        Line::from(Span::styled(" Generating resume summary…", normal)),
-                        Line::from(vec![
-                            Span::styled(" Esc ", selected),
-                            Span::styled("cancel resume and start new", dim),
-                        ]),
-                    ]),
-                    inner,
-                );
-                return;
-            }
-            ResumeDialogPhase::SummaryError { message, .. } => {
-                frame.render_widget(
-                    Paragraph::new(vec![
-                        Line::from(Span::styled(format!(" {message}"), normal)),
-                        Line::from(vec![
-                            Span::styled(" Enter ", selected),
-                            Span::styled("retry", dim),
-                            Span::styled(" · F ", selected),
-                            Span::styled("full history", dim),
-                            Span::styled(" · Esc ", selected),
-                            Span::styled("new session", dim),
-                        ]),
-                    ]),
-                    inner,
-                );
-                return;
-            }
-            ResumeDialogPhase::LoadError { message, .. } => {
-                frame.render_widget(
-                    Paragraph::new(vec![
-                        Line::from(Span::styled(format!(" {message}"), normal)),
-                        Line::from(vec![
-                            Span::styled(" Enter ", selected),
-                            Span::styled("retry", dim),
-                            Span::styled(" · Esc ", selected),
-                            Span::styled("close", dim),
-                        ]),
-                    ]),
-                    inner,
-                );
-                return;
-            }
-            ResumeDialogPhase::Sessions => {}
-        }
-
-        let sections = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Min(3),
-                Constraint::Length(1),
-            ])
-            .split(inner);
-
-        // Query line.
-        let query_line = if self.query.is_empty() {
-            Line::from(vec![
-                Span::styled(" Filter: ", dim),
-                Span::styled(PLACEHOLDER, dim),
-            ])
+    fn close_outcome(&self) -> DialogOutcome {
+        if self.is_startup_resume() {
+            DialogOutcome::Action(DialogAction::closing(DIALOG_ID, ACTION_CLOSE, "startup"))
         } else {
-            Line::from(vec![
-                Span::styled(" Filter: ", dim),
-                Span::styled(self.query.clone(), normal),
-            ])
-        };
-        frame.render_widget(Paragraph::new(query_line), sections[0]);
-
-        // A quiet rule separates the filter from the results; a second box
-        // inside the first only added noise.
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                "─".repeat(sections[1].width as usize),
-                border,
-            ))),
-            sections[1],
-        );
-
-        // Session list.
-        self.render_list(frame, sections[2], selected, normal, dim);
-
-        // Footer: keys in the body tone, actions receding.
-        let count = self.filtered.len();
-        let total = self.entries.len();
-        let mut footer = vec![
-            Span::styled(" Enter", normal),
-            Span::styled(format!(" {}", self.enter_verb()), dim),
-            Span::styled(" · ", dim),
-            Span::styled("Esc", normal),
-            Span::styled(" close", dim),
-            Span::styled(" · ", dim),
-            Span::styled("Ctrl+C", normal),
-            Span::styled(" copy id", dim),
-            Span::styled(format!("  ({count}/{total} sessions)"), dim),
-        ];
-        if self.is_loading_more() {
-            footer.push(Span::styled(" loading more…", dim));
+            DialogOutcome::Close
         }
-        let footer = Line::from(footer);
-        frame.render_widget(Paragraph::new(footer), sections[3]);
-    }
-
-    fn render_mode_choice(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        entry: &SessionEntry,
-        selected_index: usize,
-        selected_style: Style,
-        normal: Style,
-        dim: Style,
-    ) {
-        let options = [
-            (
-                "Resume with summary",
-                "Generate a fresh handoff summary before the next model turn.",
-            ),
-            (
-                "Resume with full history",
-                "Use canonical history subject to the model context limit.",
-            ),
-            ("Cancel resume", "Start a new empty session."),
-        ];
-        let mut lines = vec![
-            Line::from(Span::styled(
-                format!(
-                    " {} · {} · {}",
-                    entry.title,
-                    format_relative_age(entry.created_at_ms),
-                    format_jsonl_size(entry.jsonl_bytes)
-                ),
-                normal,
-            )),
-            Line::from(Span::styled(format!(" Session {}", entry.session_id), dim)),
-            Line::from(""),
-        ];
-        for (index, (label, description)) in options.iter().enumerate() {
-            let is_selected = index == selected_index;
-            let style = if is_selected { selected_style } else { normal };
-            let prefix = if is_selected { ">" } else { " " };
-            lines.push(Line::from(vec![
-                Span::styled(format!(" {prefix} {label}"), style),
-                Span::styled(format!("  {description}"), dim),
-            ]));
-        }
-        lines.push(Line::from(""));
-        lines.push(Line::from(vec![
-            Span::styled(" Enter ", selected_style),
-            Span::styled("select", dim),
-            Span::styled(" · Esc ", selected_style),
-            Span::styled("cancel", dim),
-            Span::styled(" · Ctrl+C ", selected_style),
-            Span::styled("copy id", dim),
-        ]));
-        frame.render_widget(Paragraph::new(lines), area);
     }
 
     fn refresh(&mut self) {
@@ -798,21 +383,7 @@ impl ResumeDialogState {
         };
 
         let focus = self.selected_entry().map(|e| e.session_id.clone());
-        if self.filtered.is_empty() {
-            self.nav = None;
-            return;
-        }
-        let options = self
-            .filtered
-            .iter()
-            .map(|e| OptionWithDescription::text(build_row_label(e), e.session_id.clone()))
-            .collect();
-        self.nav = Some(NavigationState::new(NavigationProps {
-            visible_option_count: Some(self.visible_option_count()),
-            options,
-            initial_focus_value: None,
-            focus_value: focus,
-        }));
+        self.reset_nav(focus);
     }
 
     pub fn scroll_up(&mut self) {
@@ -824,7 +395,7 @@ impl ResumeDialogState {
     }
 
     fn visible_option_count(&self) -> usize {
-        self.visible_option_count.get().unwrap_or(20).max(1)
+        self.visible_option_count.unwrap_or(20).max(1)
     }
 
     fn ensure_nav_visible_option_count(&mut self) {
@@ -884,80 +455,438 @@ impl ResumeDialogState {
         }
     }
 
-    fn render_list(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        selected: Style,
-        normal: Style,
-        dim: Style,
-    ) {
-        if area.width == 0 || area.height == 0 {
-            return;
-        }
-        let inner = area;
-        self.visible_option_count
-            .set(Some(inner.height.max(1) as usize));
+    fn sessions_panel_view(&self) -> PanelView {
+        let width = self.viewport_cols.max(1);
+        let query_row = if self.query.is_empty() {
+            PanelRow::spans(vec![
+                TextSpan::dim(" Filter: "),
+                TextSpan::dim(PLACEHOLDER),
+            ])
+        } else {
+            PanelRow::spans(vec![
+                TextSpan::dim(" Filter: "),
+                TextSpan::normal(self.query.clone()),
+            ])
+        };
+        let rule_row = PanelRow::one(TextSpan::dim("─".repeat(width as usize)));
 
+        let mut rows = vec![query_row, rule_row];
         if self.filtered.is_empty() {
             let message = if self.entries.is_empty() {
                 "No previous sessions found."
             } else {
                 "No matching sessions."
             };
-            frame.render_widget(
-                Paragraph::new(Line::from(Span::styled(message, dim))),
-                inner,
-            );
-            return;
+            rows.push(PanelRow::one(TextSpan::dim(message)));
+        } else {
+            let focused = self
+                .nav
+                .as_ref()
+                .and_then(NavigationState::validated_focused_value);
+            let visible_rows = self
+                .nav
+                .as_ref()
+                .map(NavigationState::visible_options)
+                .unwrap_or_default();
+            for row in visible_rows {
+                let session_id = row.option.value();
+                let Some(entry) = self
+                    .filtered
+                    .iter()
+                    .find(|entry| &entry.session_id == session_id)
+                else {
+                    continue;
+                };
+                let is_focused = focused.as_ref() == Some(session_id);
+                rows.push(session_panel_row(entry, is_focused, width));
+            }
         }
 
-        let focused = self
-            .nav
-            .as_ref()
-            .and_then(NavigationState::validated_focused_value);
-        let rows = self
-            .nav
-            .as_ref()
-            .map(NavigationState::visible_options)
-            .unwrap_or_default();
-        for (idx, row) in rows.into_iter().enumerate() {
-            if idx as u16 >= inner.height {
-                break;
-            }
-            let session_id = row.option.value();
-            let Some(entry) = self
-                .filtered
-                .iter()
-                .find(|entry| &entry.session_id == session_id)
-            else {
-                continue;
+        let count = self.filtered.len();
+        let total = self.entries.len();
+        let mut footer = vec![
+            TextSpan::normal(" Enter"),
+            TextSpan::dim(format!(" {}", self.enter_verb())),
+            TextSpan::dim(" · "),
+            TextSpan::normal("Esc"),
+            TextSpan::dim(" close"),
+            TextSpan::dim(" · "),
+            TextSpan::normal("Ctrl+C"),
+            TextSpan::dim(" copy id"),
+            TextSpan::dim(format!("  ({count}/{total} sessions)")),
+        ];
+        if self.is_loading_more() {
+            footer.push(TextSpan::dim(" loading more…"));
+        }
+
+        PanelView {
+            title: format!(" {TITLE} "),
+            body: PanelPane::rows(rows),
+            footer,
+            desired_height: Some(self.desired_height()),
+            ..PanelView::default()
+        }
+    }
+
+    fn mode_choice_panel_view(&self, entry: &SessionEntry, selected_index: usize) -> PanelView {
+        let options = [
+            (
+                "Resume with summary",
+                "Generate a fresh handoff summary before the next model turn.",
+            ),
+            (
+                "Resume with full history",
+                "Use canonical history subject to the model context limit.",
+            ),
+            ("Cancel resume", "Start a new empty session."),
+        ];
+        let mut rows = vec![
+            PanelRow::one(TextSpan::normal(format!(
+                " {} · {} · {}",
+                entry.title,
+                format_relative_age(entry.created_at_ms),
+                format_jsonl_size(entry.jsonl_bytes)
+            ))),
+            PanelRow::one(TextSpan::dim(format!(" Session {}", entry.session_id))),
+            PanelRow::blank(),
+        ];
+        for (index, (label, description)) in options.iter().enumerate() {
+            let is_selected = index == selected_index;
+            let tone = if is_selected {
+                RowTone::Focus
+            } else {
+                RowTone::Normal
             };
-            let is_focused = focused.as_ref() == Some(session_id);
-            let line = session_row_line(entry, is_focused, inner.width, selected, normal, dim);
-            let row_area = Rect::new(inner.x, inner.y + idx as u16, inner.width, 1);
-            frame.render_widget(Paragraph::new(line), row_area);
+            let prefix = if is_selected { ">" } else { " " };
+            rows.push(PanelRow::spans(vec![
+                TextSpan::new(format!(" {prefix} {label}"), tone),
+                TextSpan::dim(format!("  {description}")),
+            ]));
+        }
+
+        PanelView {
+            title: format!(" {TITLE} "),
+            body: PanelPane::rows(rows),
+            footer: vec![
+                TextSpan::new(" Enter ", RowTone::Focus),
+                TextSpan::dim("select"),
+                TextSpan::new(" · Esc ", RowTone::Focus),
+                TextSpan::dim("cancel"),
+                TextSpan::new(" · Ctrl+C ", RowTone::Focus),
+                TextSpan::dim("copy id"),
+            ],
+            desired_height: Some(self.desired_height()),
+            ..PanelView::default()
         }
     }
 }
 
-/// One session row: pointer, age and size in the secondary tone, the
-/// joinable badge in the success colour, and the title in the body tone. The
-/// focused row carries the accent pointer, a bold title and a soft band.
-fn session_row_line(
-    entry: &SessionEntry,
-    is_focused: bool,
-    width: u16,
-    selected: Style,
-    normal: Style,
-    dim: Style,
-) -> Line<'static> {
-    let ds = get_active_theme();
-    let band = if is_focused {
-        Style::default().bg(parse_theme_color(ds.messageActionsBackground))
-    } else {
-        Style::default()
-    };
+impl DialogModel for ResumeDialogState {
+    rebon_dialog::dialog_plumbing!();
+
+    fn id(&self) -> &'static str {
+        DIALOG_ID
+    }
+
+    fn note_viewport(&mut self, rows: u16, cols: u16) {
+        if cols > 0 {
+            self.viewport_cols = cols;
+        }
+        if rows > 0 {
+            self.visible_option_count = Some(rows.saturating_sub(2).max(1) as usize);
+        }
+    }
+
+    fn on_key(&mut self, press: KeyPress) -> DialogOutcome {
+        match self.phase.clone() {
+            ResumeDialogPhase::Loading | ResumeDialogPhase::Preparing { .. } => {
+                return if press.key == DialogKey::Escape {
+                    self.close_outcome()
+                } else {
+                    DialogOutcome::None
+                };
+            }
+            ResumeDialogPhase::PrepareError { entry, mode, .. } => {
+                return match press.key {
+                    DialogKey::Escape => self.close_outcome(),
+                    DialogKey::Enter => {
+                        self.begin_prepare(entry, mode);
+                        DialogOutcome::None
+                    }
+                    _ => DialogOutcome::None,
+                };
+            }
+            ResumeDialogPhase::Summarizing { .. } => {
+                return if press.key == DialogKey::Escape {
+                    DialogOutcome::Action(DialogAction::closing(
+                        DIALOG_ID,
+                        ACTION_CANCEL_RESUME,
+                        "",
+                    ))
+                } else {
+                    DialogOutcome::None
+                };
+            }
+            ResumeDialogPhase::SummaryError { entry, .. } => {
+                return match press.key {
+                    DialogKey::Escape => DialogOutcome::Action(DialogAction::closing(
+                        DIALOG_ID,
+                        ACTION_CANCEL_RESUME,
+                        "",
+                    )),
+                    DialogKey::Enter => {
+                        self.begin_summary(entry);
+                        DialogOutcome::None
+                    }
+                    DialogKey::Char {
+                        value: 'f',
+                        plain: true,
+                    } => DialogOutcome::Action(DialogAction::closing(
+                        DIALOG_ID,
+                        ACTION_USE_FULL_HISTORY,
+                        "",
+                    )),
+                    _ => DialogOutcome::None,
+                };
+            }
+            ResumeDialogPhase::LoadError { generation, .. } => {
+                return match press.key {
+                    DialogKey::Escape => self.close_outcome(),
+                    DialogKey::Enter => {
+                        let generation = generation.saturating_add(1);
+                        self.phase = ResumeDialogPhase::Loading;
+                        let exact_session_id = match &self.target {
+                            ResumeDialogTarget::Exact(session_id) => Some(session_id.clone()),
+                            ResumeDialogTarget::Browse | ResumeDialogTarget::Latest => None,
+                        };
+                        self.entries.clear();
+                        self.filtered.clear();
+                        self.nav = None;
+                        self.active_load = Some(generation);
+                        self.pending_load = Some(ResumeLoadRequest {
+                            generation,
+                            exact_session_id,
+                        });
+                        DialogOutcome::None
+                    }
+                    _ => DialogOutcome::None,
+                };
+            }
+            ResumeDialogPhase::ModeChoice { entry, selected } => {
+                return match press.key {
+                    DialogKey::Escape => DialogOutcome::Action(DialogAction::closing(
+                        DIALOG_ID,
+                        ACTION_CANCEL_RESUME,
+                        "",
+                    )),
+                    DialogKey::Char {
+                        value: 'c',
+                        plain: false,
+                    } => DialogOutcome::Action(DialogAction::staying(
+                        DIALOG_ID,
+                        ACTION_COPY_SESSION_ID,
+                        entry.session_id,
+                    )),
+                    DialogKey::Up => {
+                        let selected = if selected == 0 { 2 } else { selected - 1 };
+                        self.phase = ResumeDialogPhase::ModeChoice { entry, selected };
+                        DialogOutcome::None
+                    }
+                    DialogKey::Down => {
+                        self.phase = ResumeDialogPhase::ModeChoice {
+                            entry,
+                            selected: (selected + 1) % 3,
+                        };
+                        DialogOutcome::None
+                    }
+                    DialogKey::Enter => match selected {
+                        0 => {
+                            self.begin_summary(entry);
+                            DialogOutcome::None
+                        }
+                        1 => DialogOutcome::Action(DialogAction::closing(
+                            DIALOG_ID,
+                            ACTION_USE_FULL_HISTORY,
+                            "",
+                        )),
+                        _ => DialogOutcome::Action(DialogAction::closing(
+                            DIALOG_ID,
+                            ACTION_CANCEL_RESUME,
+                            "",
+                        )),
+                    },
+                    _ => DialogOutcome::None,
+                };
+            }
+            ResumeDialogPhase::Sessions => {}
+        }
+
+        self.ensure_nav_visible_option_count();
+        match press.key {
+            DialogKey::Escape => self.close_outcome(),
+            DialogKey::Char {
+                value: 'c',
+                plain: false,
+            } => self
+                .selected_entry()
+                .map(|e| {
+                    DialogOutcome::Action(DialogAction::staying(
+                        DIALOG_ID,
+                        ACTION_COPY_SESSION_ID,
+                        e.session_id.clone(),
+                    ))
+                })
+                .unwrap_or(DialogOutcome::None),
+            DialogKey::Enter => {
+                if let Some(entry) = self.selected_entry().cloned() {
+                    self.begin_prepare(entry, ResumeMode::FullHistory);
+                }
+                DialogOutcome::None
+            }
+            DialogKey::Up => {
+                self.scroll_up();
+                DialogOutcome::None
+            }
+            DialogKey::Down => {
+                self.scroll_down();
+                DialogOutcome::None
+            }
+            DialogKey::PageUp => {
+                self.dispatch_nav(NavigationAction::FocusPreviousPage);
+                DialogOutcome::None
+            }
+            DialogKey::PageDown => {
+                self.dispatch_nav(NavigationAction::FocusNextPage);
+                DialogOutcome::None
+            }
+            DialogKey::Backspace => {
+                self.query.pop();
+                self.refresh();
+                DialogOutcome::None
+            }
+            DialogKey::Delete => {
+                self.query.clear();
+                self.refresh();
+                DialogOutcome::None
+            }
+            DialogKey::Char {
+                value: ch,
+                plain: true,
+            } => {
+                self.query.push(ch);
+                self.refresh();
+                DialogOutcome::None
+            }
+            _ => DialogOutcome::None,
+        }
+    }
+
+    fn view(&self) -> ViewSpec {
+        let panel = match &self.phase {
+            ResumeDialogPhase::Loading => PanelView {
+                title: format!(" {TITLE} "),
+                body: PanelPane::rows(vec![PanelRow::spans(vec![
+                    TextSpan::normal(" Loading sessions…"),
+                    TextSpan::new("  Esc ", RowTone::Focus),
+                    TextSpan::dim("cancel"),
+                ])]),
+                desired_height: Some(self.desired_height()),
+                ..PanelView::default()
+            },
+            ResumeDialogPhase::ModeChoice { entry, selected } => {
+                self.mode_choice_panel_view(entry, *selected)
+            }
+            ResumeDialogPhase::Preparing { entry, .. } => PanelView {
+                title: format!(" {TITLE} "),
+                body: PanelPane::rows(vec![
+                    PanelRow::one(TextSpan::normal(format!(
+                        " {} · {}",
+                        entry.title,
+                        format_jsonl_size(entry.jsonl_bytes)
+                    ))),
+                    PanelRow::one(TextSpan::normal(" Opening session…")),
+                ]),
+                footer: vec![
+                    TextSpan::new(" Esc ", RowTone::Focus),
+                    TextSpan::dim("cancel"),
+                ],
+                desired_height: Some(self.desired_height()),
+                ..PanelView::default()
+            },
+            ResumeDialogPhase::PrepareError { message, .. } => PanelView {
+                title: format!(" {TITLE} "),
+                body: PanelPane {
+                    rows: vec![PanelRow::one(TextSpan::normal(format!(" {message}")))],
+                    wrap: true,
+                    ..PanelPane::default()
+                },
+                footer: vec![
+                    TextSpan::new(" Enter ", RowTone::Focus),
+                    TextSpan::dim("retry"),
+                    TextSpan::new(" · Esc ", RowTone::Focus),
+                    TextSpan::dim("cancel"),
+                ],
+                desired_height: Some(self.desired_height()),
+                ..PanelView::default()
+            },
+            ResumeDialogPhase::Summarizing { entry, .. } => PanelView {
+                title: format!(" {TITLE} "),
+                body: PanelPane::rows(vec![
+                    PanelRow::one(TextSpan::normal(format!(
+                        " {} · {}",
+                        entry.title,
+                        format_jsonl_size(entry.jsonl_bytes)
+                    ))),
+                    PanelRow::one(TextSpan::normal(" Generating resume summary…")),
+                ]),
+                footer: vec![
+                    TextSpan::new(" Esc ", RowTone::Focus),
+                    TextSpan::dim("cancel resume and start new"),
+                ],
+                desired_height: Some(self.desired_height()),
+                ..PanelView::default()
+            },
+            ResumeDialogPhase::SummaryError { message, .. } => PanelView {
+                title: format!(" {TITLE} "),
+                body: PanelPane {
+                    rows: vec![PanelRow::one(TextSpan::normal(format!(" {message}")))],
+                    wrap: true,
+                    ..PanelPane::default()
+                },
+                footer: vec![
+                    TextSpan::new(" Enter ", RowTone::Focus),
+                    TextSpan::dim("retry"),
+                    TextSpan::new(" · F ", RowTone::Focus),
+                    TextSpan::dim("full history"),
+                    TextSpan::new(" · Esc ", RowTone::Focus),
+                    TextSpan::dim("new session"),
+                ],
+                desired_height: Some(self.desired_height()),
+                ..PanelView::default()
+            },
+            ResumeDialogPhase::LoadError { message, .. } => PanelView {
+                title: format!(" {TITLE} "),
+                body: PanelPane {
+                    rows: vec![PanelRow::one(TextSpan::normal(format!(" {message}")))],
+                    wrap: true,
+                    ..PanelPane::default()
+                },
+                footer: vec![
+                    TextSpan::new(" Enter ", RowTone::Focus),
+                    TextSpan::dim("retry"),
+                    TextSpan::new(" · Esc ", RowTone::Focus),
+                    TextSpan::dim("close"),
+                ],
+                desired_height: Some(self.desired_height()),
+                ..PanelView::default()
+            },
+            ResumeDialogPhase::Sessions => self.sessions_panel_view(),
+        };
+        ViewSpec::Panel(panel)
+    }
+}
+
+fn session_panel_row(entry: &SessionEntry, is_focused: bool, width: u16) -> PanelRow {
     let pointer = if is_focused { "❯ " } else { "  " };
     let meta = format!(
         "{:>6}  {:>9}  ",
@@ -969,26 +898,24 @@ fn session_row_line(
     } else {
         ""
     };
-    let title_style = if is_focused {
-        normal.add_modifier(Modifier::BOLD)
-    } else {
-        normal
-    };
     let used = 2 + meta.width() + badge.width();
     let title = truncate_to_width(&entry.title, (width as usize).saturating_sub(used));
-    let fill = (width as usize).saturating_sub(used + title.width());
-    Line::from(vec![
-        Span::styled(pointer, selected.patch(band)),
-        Span::styled(meta, dim.patch(band)),
-        Span::styled(
-            badge,
-            Style::default()
-                .fg(parse_theme_color(ds.success))
-                .patch(band),
-        ),
-        Span::styled(title, title_style.patch(band)),
-        Span::styled(" ".repeat(fill), band),
-    ])
+    let mut spans = vec![
+        TextSpan::new(pointer, if is_focused { RowTone::Focus } else { RowTone::Dim }),
+        TextSpan::dim(meta),
+    ];
+    if !badge.is_empty() {
+        spans.push(TextSpan::new(badge, RowTone::Success));
+    }
+    spans.push(TextSpan::new(
+        title,
+        if is_focused {
+            RowTone::Strong
+        } else {
+            RowTone::Normal
+        },
+    ));
+    PanelRow::spans(spans)
 }
 
 fn build_row_label(entry: &SessionEntry) -> String {
@@ -1029,6 +956,10 @@ fn format_jsonl_size(bytes: Option<u64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::resume_listing::{discover_entries, discover_exact_entry};
+    use crate::session::resume_resolution::{
+        resolve_resume_transcript_cwd, ResumeTranscriptResolution,
+    };
 
     fn test_runtime_fields() -> rebon_session_host::BackgroundRuntimeFields {
         rebon_session_host::BackgroundRuntimeFields {
@@ -1049,10 +980,6 @@ mod tests {
             strict_mcp_config: false,
         }
     }
-    use crate::session::resume_listing::{discover_entries, discover_exact_entry};
-    use crate::session::resume_resolution::{
-        resolve_resume_transcript_cwd, ResumeTranscriptResolution,
-    };
 
     fn entry(id: &str, age_ms: u64, title: &str) -> SessionEntry {
         SessionEntry {
@@ -1101,7 +1028,6 @@ mod tests {
             vec![entry("newest", 300, "first page")],
             false,
         );
-        // The list is live and selectable while the tail is still loading.
         assert!(dialog.is_loading_more());
         let prepare = open_selected_session(&mut dialog);
         assert_eq!(prepare.entry.session_id, "newest");
@@ -1119,8 +1045,6 @@ mod tests {
         dialog.scroll_down();
         assert_eq!(dialog.selected_entry().unwrap().session_id, "middle");
 
-        // A batch that sorts *above* the focused row still must not steal
-        // the selection out from under the user.
         dialog.apply_load_chunk(
             request.generation,
             vec![
@@ -1147,8 +1071,6 @@ mod tests {
         let mut dialog = ResumeDialogState::open_latest();
         let request = dialog.maybe_take_load_request().unwrap();
 
-        // A partial batch must not commit: a newer session can still
-        // arrive in a later batch.
         dialog.apply_load_chunk(request.generation, vec![entry("older", 100, "old")], false);
         assert!(dialog.maybe_take_prepare_request().is_none());
 
@@ -1187,17 +1109,15 @@ mod tests {
     #[test]
     fn loading_dialog_only_accepts_cancel() {
         let mut dialog = ResumeDialogState::open();
-        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
-        assert_eq!(dialog.handle_key(&enter), ResumeDialogOutcome::None);
-        assert_eq!(dialog.handle_key(&esc), ResumeDialogOutcome::Close);
+        assert_eq!(dialog.on_key(DialogKey::Enter.into()), DialogOutcome::None);
+        assert_eq!(
+            dialog.on_key(DialogKey::Escape.into()),
+            DialogOutcome::Close
+        );
     }
 
     fn open_selected_session(dialog: &mut ResumeDialogState) -> ResumePrepareRequest {
-        assert_eq!(
-            dialog.handle_key(&KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
-            ResumeDialogOutcome::None
-        );
+        assert_eq!(dialog.on_key(DialogKey::Enter.into()), DialogOutcome::None);
         dialog.maybe_take_prepare_request().unwrap()
     }
 
@@ -1214,34 +1134,35 @@ mod tests {
         assert_eq!(request.mode, ResumeMode::FullHistory);
 
         finish_opening(&mut dialog, &request);
-        assert_eq!(
-            dialog.handle_key(&KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
-            ResumeDialogOutcome::None
-        );
+        assert_eq!(dialog.on_key(DialogKey::Enter.into()), DialogOutcome::None);
         let summary = dialog.maybe_take_summary_request().unwrap();
         assert_eq!(summary.entry, request.entry);
     }
 
     #[test]
     fn mode_choice_supports_full_history_and_new_session_cancel() {
-        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-        let down = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
         let mut full = state_with_entries(1);
         let request = open_selected_session(&mut full);
         finish_opening(&mut full, &request);
-        full.handle_key(&down);
-        assert_eq!(full.handle_key(&enter), ResumeDialogOutcome::UseFullHistory);
+        full.on_key(DialogKey::Down.into());
+        assert_eq!(
+            full.on_key(DialogKey::Enter.into()),
+            DialogOutcome::Action(DialogAction::closing(
+                DIALOG_ID,
+                ACTION_USE_FULL_HISTORY,
+                "",
+            ))
+        );
 
         let mut cancel = state_with_entries(1);
         let request = open_selected_session(&mut cancel);
         finish_opening(&mut cancel, &request);
-        cancel.handle_key(&down);
-        cancel.handle_key(&down);
-        assert_eq!(cancel.handle_key(&enter), ResumeDialogOutcome::CancelResume);
-        assert_eq!(
-            cancel.handle_key(&KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
-            ResumeDialogOutcome::CancelResume
-        );
+        cancel.on_key(DialogKey::Down.into());
+        cancel.on_key(DialogKey::Down.into());
+        let expected_cancel =
+            DialogOutcome::Action(DialogAction::closing(DIALOG_ID, ACTION_CANCEL_RESUME, ""));
+        assert_eq!(cancel.on_key(DialogKey::Enter.into()), expected_cancel);
+        assert_eq!(cancel.on_key(DialogKey::Escape.into()), expected_cancel);
     }
 
     #[test]
@@ -1282,7 +1203,8 @@ mod tests {
             entries: entries.clone(),
             filtered: entries,
             nav: None,
-            visible_option_count: Cell::new(None),
+            visible_option_count: None,
+            viewport_cols: 90,
         };
         state.refresh();
         state
@@ -1318,10 +1240,6 @@ mod tests {
         assert_eq!(entries[0].session_id, session_id);
     }
 
-    /// RFC-0004 §8.1: an active session used to vanish from the picker,
-    /// which after hosted-by-default hid every session with a worker still
-    /// up — including the one the user just closed a terminal on. It is
-    /// listed now, and says it is joined rather than resumed.
     #[test]
     fn open_lists_an_active_session_a_live_worker_holds() {
         let root = tempfile::tempdir().unwrap();
@@ -1414,26 +1332,28 @@ mod tests {
     #[test]
     fn keyboard_navigation_uses_rendered_list_height() {
         use ratatui::backend::TestBackend;
-        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         use ratatui::layout::Rect;
         use ratatui::Terminal;
 
-        let mut state = state_with_entries(8);
+        let mut host = crate::tui::dialog_host::DialogHost::default();
+        host.push(state_with_entries(8));
         let backend = TestBackend::new(80, 9);
         let mut terminal = Terminal::new(backend).unwrap();
 
         terminal
-            .draw(|frame| state.render(frame, Rect::new(0, 0, 80, 9)))
+            .draw(|frame| {
+                crate::tui::dialog_host::render_inline(&mut host, frame, Rect::new(0, 0, 80, 9));
+            })
             .unwrap();
 
+        let state = host.top_as_mut::<ResumeDialogState>().unwrap();
         // 9 rows: frame (2), filter, rule and footer leave 4 for sessions.
-        assert_eq!(state.visible_option_count.get(), Some(4));
+        assert_eq!(state.visible_option_count, Some(4));
         for _ in 0..4 {
-            state.handle_key(&KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+            state.on_key(DialogKey::Down.into());
         }
         let nav = state.nav.as_ref().unwrap();
         assert_eq!(nav.focused_index(), 5);
-        // The window scrolled just enough to keep the focus on its last row.
         assert_eq!(nav.visible_from_index(), 1);
     }
 }

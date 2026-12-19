@@ -1,10 +1,7 @@
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
-use ratatui::Frame;
-use rebon_design_system::theme::get_active_theme;
+use rebon_dialog::model::{
+    DialogAction, DialogKey, DialogModel, DialogOutcome, KeyPress, PanelPane, PanelRow, PanelView,
+    RowTone, TextSpan, ViewSpec,
+};
 use rebon_picker::message_selector::{
     build_restore_code_confirmation, build_restore_options, first_visible_index, handle_escape,
     handle_restore_option, handle_select_current, is_summarize_option,
@@ -12,9 +9,11 @@ use rebon_picker::message_selector::{
     MessageSelectorAction, MessageSelectorScreen, MessageSelectorState, RestoreCodeConfirmation,
     RestoreOption, UserMessageDisplay,
 };
-use rebon_tui::parse_theme_color;
 
 use crate::tui::dialog_support::truncate_to_width;
+
+pub const DIALOG_ID: &str = "rewind";
+pub const ACTION_RESTORE: &str = "restore";
 
 const TITLE: &str = "Rewind";
 const INCLUDE_SUMMARIZE_UP_TO: bool =
@@ -28,17 +27,6 @@ pub struct RewindMessageOption {
     pub file_restore: rebon_session::FileRestoreCapability,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RewindDialogOutcome {
-    None,
-    Close,
-    Restore {
-        selected_index: usize,
-        option: RestoreOption,
-        feedback: Option<String>,
-    },
-}
-
 #[derive(Debug, Clone)]
 pub struct RewindDialogState {
     pub selector: MessageSelectorState,
@@ -48,6 +36,8 @@ pub struct RewindDialogState {
     pub summarize_from_feedback: String,
     pub summarize_up_to_feedback: String,
     pub restore_options: Vec<RestoreOption>,
+    viewport_rows: u16,
+    viewport_cols: u16,
 }
 
 impl RewindDialogState {
@@ -61,63 +51,11 @@ impl RewindDialogState {
             summarize_from_feedback: String::new(),
             summarize_up_to_feedback: String::new(),
             restore_options: Vec::new(),
+            viewport_rows: 16,
+            viewport_cols: 80,
         };
         this.sync_restore_options();
         this
-    }
-
-    pub fn handle_key(&mut self, key: &KeyEvent) -> RewindDialogOutcome {
-        if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
-            return RewindDialogOutcome::None;
-        }
-
-        match &self.selector.screen {
-            MessageSelectorScreen::PickList => self.handle_pick_list_key(key),
-            MessageSelectorScreen::Confirm => self.handle_confirm_key(key),
-            MessageSelectorScreen::Error(_) => match key.code {
-                KeyCode::Esc | KeyCode::Enter => {
-                    self.selector.screen = MessageSelectorScreen::PickList;
-                    RewindDialogOutcome::None
-                }
-                _ => RewindDialogOutcome::None,
-            },
-        }
-    }
-
-    pub fn render(&self, frame: &mut Frame, area: Rect) {
-        let ds = get_active_theme();
-        let border = Style::default().fg(parse_theme_color(ds.subtle));
-        let title_style = Style::default()
-            .fg(parse_theme_color(ds.text))
-            .add_modifier(Modifier::BOLD);
-        let dim = Style::default().fg(parse_theme_color(ds.inactive));
-        let selected = Style::default()
-            .fg(parse_theme_color(ds.suggestion))
-            .add_modifier(Modifier::BOLD);
-        let normal = Style::default().fg(parse_theme_color(ds.text));
-
-        frame.render_widget(Clear, area);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(border)
-            .title(Span::styled(format!(" {TITLE} "), title_style));
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        if inner.width == 0 || inner.height == 0 {
-            return;
-        }
-
-        match &self.selector.screen {
-            MessageSelectorScreen::PickList => {
-                self.render_pick_list(frame, inner, selected, normal, dim)
-            }
-            MessageSelectorScreen::Confirm => {
-                self.render_confirm(frame, inner, selected, normal, dim)
-            }
-            MessageSelectorScreen::Error(message) => {
-                self.render_error(frame, inner, selected, normal, dim, message)
-            }
-        }
     }
 
     pub fn selected_diff_stats(&self) -> Option<&DiffStats> {
@@ -142,85 +80,100 @@ impl RewindDialogState {
         }
     }
 
-    fn handle_pick_list_key(&mut self, key: &KeyEvent) -> RewindDialogOutcome {
-        match key.code {
-            KeyCode::Esc => match handle_escape(&self.selector) {
-                MessageSelectorAction::Close => RewindDialogOutcome::Close,
-                _ => RewindDialogOutcome::None,
+    fn restore_outcome(
+        selected_index: usize,
+        option: RestoreOption,
+        feedback: Option<String>,
+    ) -> DialogOutcome {
+        let mut values = vec![
+            selected_index.to_string(),
+            encode_restore_option(option).to_string(),
+        ];
+        if let Some(feedback) = feedback {
+            values.push(feedback);
+        }
+        DialogOutcome::Action(DialogAction::closing_many(
+            DIALOG_ID,
+            ACTION_RESTORE,
+            values,
+        ))
+    }
+
+    fn handle_pick_list_key(&mut self, key: DialogKey) -> DialogOutcome {
+        match key {
+            DialogKey::Escape => match handle_escape(&self.selector) {
+                MessageSelectorAction::Close => DialogOutcome::Close,
+                _ => DialogOutcome::None,
             },
-            KeyCode::Up => {
+            DialogKey::Up => {
                 self.selector.move_up();
                 self.selected_message_index = self.selector.selected_index;
                 self.sync_restore_options();
-                RewindDialogOutcome::None
+                DialogOutcome::None
             }
-            KeyCode::Down => {
+            DialogKey::Down => {
                 self.selector.move_down();
                 self.selected_message_index = self.selector.selected_index;
                 self.sync_restore_options();
-                RewindDialogOutcome::None
+                DialogOutcome::None
             }
-            KeyCode::Home => {
+            DialogKey::Home => {
                 self.selector.jump_to_top();
                 self.selected_message_index = self.selector.selected_index;
                 self.sync_restore_options();
-                RewindDialogOutcome::None
+                DialogOutcome::None
             }
-            KeyCode::End => {
+            DialogKey::End => {
                 self.selector.jump_to_bottom();
                 self.selected_message_index = self.selector.selected_index;
                 self.sync_restore_options();
-                RewindDialogOutcome::None
+                DialogOutcome::None
             }
-            KeyCode::Enter => match handle_select_current(self.selector.selected_index, true) {
+            DialogKey::Enter => match handle_select_current(self.selector.selected_index, true) {
                 MessageSelectorAction::OpenConfirm { message_index } => {
                     self.selected_message_index = message_index;
                     self.selector.selected_index = message_index;
                     self.selector.screen = MessageSelectorScreen::Confirm;
                     self.sync_restore_options();
                     self.selected_restore_index = 0;
-                    RewindDialogOutcome::None
+                    DialogOutcome::None
                 }
                 MessageSelectorAction::Restore { option, feedback } => {
-                    RewindDialogOutcome::Restore {
-                        selected_index: self.selector.selected_index,
-                        option,
-                        feedback,
-                    }
+                    Self::restore_outcome(self.selector.selected_index, option, feedback)
                 }
-                _ => RewindDialogOutcome::None,
+                _ => DialogOutcome::None,
             },
-            _ => RewindDialogOutcome::None,
+            _ => DialogOutcome::None,
         }
     }
 
-    fn handle_confirm_key(&mut self, key: &KeyEvent) -> RewindDialogOutcome {
-        match key.code {
-            KeyCode::Esc => match handle_escape(&self.selector) {
+    fn handle_confirm_key(&mut self, key: DialogKey) -> DialogOutcome {
+        match key {
+            DialogKey::Escape => match handle_escape(&self.selector) {
                 MessageSelectorAction::DismissConfirm => {
                     self.selector.screen = MessageSelectorScreen::PickList;
-                    RewindDialogOutcome::None
+                    DialogOutcome::None
                 }
-                MessageSelectorAction::Close => RewindDialogOutcome::Close,
-                _ => RewindDialogOutcome::None,
+                MessageSelectorAction::Close => DialogOutcome::Close,
+                _ => DialogOutcome::None,
             },
-            KeyCode::Up => {
+            DialogKey::Up => {
                 self.selected_restore_index = self.selected_restore_index.saturating_sub(1);
-                RewindDialogOutcome::None
+                DialogOutcome::None
             }
-            KeyCode::Down => {
+            DialogKey::Down => {
                 if self.selected_restore_index + 1 < self.restore_options.len() {
                     self.selected_restore_index += 1;
                 }
-                RewindDialogOutcome::None
+                DialogOutcome::None
             }
-            KeyCode::Enter => {
+            DialogKey::Enter => {
                 let Some(option) = self
                     .restore_options
                     .get(self.selected_restore_index)
                     .copied()
                 else {
-                    return RewindDialogOutcome::None;
+                    return DialogOutcome::None;
                 };
                 match handle_restore_option(
                     option,
@@ -229,29 +182,24 @@ impl RewindDialogState {
                 ) {
                     MessageSelectorAction::DismissConfirm => {
                         self.selector.screen = MessageSelectorScreen::PickList;
-                        RewindDialogOutcome::None
+                        DialogOutcome::None
                     }
                     MessageSelectorAction::Restore { option, feedback } => {
-                        RewindDialogOutcome::Restore {
-                            selected_index: self.selected_message_index,
-                            option,
-                            feedback,
-                        }
+                        Self::restore_outcome(self.selected_message_index, option, feedback)
                     }
-                    _ => RewindDialogOutcome::None,
+                    _ => DialogOutcome::None,
                 }
             }
-            KeyCode::Char(ch) => {
+            DialogKey::Char {
+                value: ch,
+                plain: true,
+            } => {
                 if let Some(option) = self
                     .restore_options
                     .get(self.selected_restore_index)
                     .copied()
                 {
-                    if is_summarize_option(option)
-                        && !key
-                            .modifiers
-                            .contains(ratatui::crossterm::event::KeyModifiers::CONTROL)
-                    {
+                    if is_summarize_option(option) {
                         match option {
                             RestoreOption::Summarize => self.summarize_from_feedback.push(ch),
                             RestoreOption::SummarizeUpTo => self.summarize_up_to_feedback.push(ch),
@@ -259,9 +207,9 @@ impl RewindDialogState {
                         }
                     }
                 }
-                RewindDialogOutcome::None
+                DialogOutcome::None
             }
-            KeyCode::Backspace => {
+            DialogKey::Backspace => {
                 if let Some(option) = self
                     .restore_options
                     .get(self.selected_restore_index)
@@ -277,119 +225,81 @@ impl RewindDialogState {
                         _ => {}
                     }
                 }
-                RewindDialogOutcome::None
+                DialogOutcome::None
             }
-            _ => RewindDialogOutcome::None,
+            _ => DialogOutcome::None,
         }
     }
 
-    fn render_pick_list(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        selected: Style,
-        normal: Style,
-        dim: Style,
-    ) {
-        let sections = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(4), Constraint::Length(1)])
-            .split(area);
-
-        let block = Block::default().borders(Borders::ALL).border_style(dim);
-        let inner = block.inner(sections[0]);
-        frame.render_widget(block, sections[0]);
-
-        if self.options.is_empty() {
-            frame.render_widget(
-                Paragraph::new(Line::from(Span::styled(
-                    "No messages available to rewind.",
-                    dim,
-                ))),
-                inner,
-            );
-        } else {
+    fn pick_list_view(&self) -> PanelView {
+        let mut rows = Vec::new();
+        let inner_width = self.viewport_cols.saturating_sub(4) as usize;
+        if !self.options.is_empty() {
             let first = first_visible_index(self.selected_message_index, self.options.len());
-            let visible = self
+            let max_rows = self.viewport_rows.saturating_sub(2).max(1) as usize;
+            for (idx, option) in self
                 .options
                 .iter()
                 .enumerate()
                 .skip(first)
-                .take(inner.height as usize);
-            for (row_idx, (idx, option)) in visible.enumerate() {
+                .take(max_rows)
+            {
                 let is_focused = idx == self.selected_message_index;
-                let style = if is_focused { selected } else { normal };
-                let prefix = if is_focused { ">" } else { " " };
-                let line = Line::from(vec![
-                    Span::styled(format!("{prefix} "), style),
-                    Span::styled(
-                        truncate_to_width(&option.label, inner.width.saturating_sub(2) as usize),
-                        style,
-                    ),
-                ]);
-                frame.render_widget(
-                    Paragraph::new(line),
-                    Rect::new(inner.x, inner.y + row_idx as u16, inner.width, 1),
-                );
+                let tone = if is_focused {
+                    RowTone::Focus
+                } else {
+                    RowTone::Normal
+                };
+                let prefix = if is_focused { "> " } else { "  " };
+                rows.push(PanelRow::spans(vec![
+                    TextSpan::new(prefix, tone),
+                    TextSpan::new(truncate_to_width(&option.label, inner_width), tone),
+                ]));
             }
         }
-
-        let footer = Line::from(vec![
-            Span::styled(" Enter ", selected),
-            Span::styled("choose", dim),
-            Span::styled(" · Esc ", selected),
-            Span::styled("close", dim),
-        ]);
-        frame.render_widget(Paragraph::new(footer), sections[1]);
+        PanelView {
+            title: format!(" {TITLE} "),
+            body: PanelPane {
+                rows,
+                empty_text: Some("No messages available to rewind.".into()),
+                ..PanelPane::default()
+            },
+            footer: vec![
+                TextSpan::new(" Enter ", RowTone::Focus),
+                TextSpan::dim("choose"),
+                TextSpan::new(" · Esc ", RowTone::Focus),
+                TextSpan::dim("close"),
+            ],
+            ..PanelView::default()
+        }
     }
 
-    fn render_confirm(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        selected: Style,
-        normal: Style,
-        dim: Style,
-    ) {
-        let sections = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(2),
-                Constraint::Min(4),
-                Constraint::Length(2),
-                Constraint::Length(1),
-            ])
-            .split(area);
-
+    fn confirm_view(&self) -> PanelView {
         let selected_message = self
             .options
             .get(self.selected_message_index)
             .map(|option| option.label.as_str())
             .unwrap_or("Current prompt");
-        let header = Line::from(vec![
-            Span::styled("Selected: ", dim),
-            Span::styled(selected_message.to_string(), normal),
-        ]);
-        frame.render_widget(Paragraph::new(header), sections[0]);
+        let mut rows = vec![
+            PanelRow::spans(vec![
+                TextSpan::dim("Selected: "),
+                TextSpan::normal(selected_message),
+            ]),
+            PanelRow::blank(),
+        ];
 
-        let list_block = Block::default().borders(Borders::ALL).border_style(dim);
-        let list_inner = list_block.inner(sections[1]);
-        frame.render_widget(list_block, sections[1]);
         for (idx, option) in self.restore_options.iter().enumerate() {
-            if idx as u16 >= list_inner.height {
-                break;
-            }
             let is_focused = idx == self.selected_restore_index;
-            let style = if is_focused { selected } else { normal };
-            let prefix = if is_focused { ">" } else { " " };
-            let line = Line::from(vec![
-                Span::styled(format!("{prefix} "), style),
-                Span::styled(option.label(), style),
-            ]);
-            frame.render_widget(
-                Paragraph::new(line),
-                Rect::new(list_inner.x, list_inner.y + idx as u16, list_inner.width, 1),
-            );
+            let tone = if is_focused {
+                RowTone::Focus
+            } else {
+                RowTone::Normal
+            };
+            let prefix = if is_focused { "> " } else { "  " };
+            rows.push(PanelRow::spans(vec![
+                TextSpan::new(prefix, tone),
+                TextSpan::new(option.label(), tone),
+            ]));
         }
 
         if let Some(option) = self
@@ -397,27 +307,25 @@ impl RewindDialogState {
             .get(self.selected_restore_index)
             .copied()
         {
-            let mut lines = vec![Line::from(Span::styled(
+            rows.push(PanelRow::blank());
+            rows.push(PanelRow::one(TextSpan::dim(
                 restore_option_conversation_text(option),
-                dim,
-            ))];
+            )));
             if matches!(option, RestoreOption::Both | RestoreOption::Code) {
                 match build_restore_code_confirmation(self.selected_diff_stats()) {
                     RestoreCodeConfirmation::NotLoaded => {}
-                    RestoreCodeConfirmation::NoChanges => lines.push(Line::from(Span::styled(
+                    RestoreCodeConfirmation::NoChanges => rows.push(PanelRow::one(TextSpan::dim(
                         "The code has not changed (nothing will be restored).",
-                        dim,
                     ))),
                     RestoreCodeConfirmation::Restorable {
                         file_label,
                         diff_text,
-                    } => lines.push(Line::from(Span::styled(
-                        format!("The code will be restored {diff_text} in {file_label}."),
-                        dim,
-                    ))),
+                    } => rows.push(PanelRow::one(TextSpan::dim(format!(
+                        "The code will be restored {diff_text} in {file_label}."
+                    )))),
                 }
             } else if !is_summarize_option(option) {
-                lines.push(Line::from(Span::styled("The code will be unchanged.", dim)));
+                rows.push(PanelRow::one(TextSpan::dim("The code will be unchanged.")));
             }
             if is_summarize_option(option) {
                 let feedback = match option {
@@ -425,44 +333,108 @@ impl RewindDialogState {
                     RestoreOption::SummarizeUpTo => &self.summarize_up_to_feedback,
                     _ => unreachable!(),
                 };
-                lines.push(Line::from(vec![
-                    Span::styled("Feedback: ", dim),
-                    Span::styled(feedback.clone(), normal),
+                rows.push(PanelRow::spans(vec![
+                    TextSpan::dim("Feedback: "),
+                    TextSpan::normal(feedback.clone()),
                 ]));
             }
-            frame.render_widget(Paragraph::new(lines), sections[2]);
         }
 
-        let footer = Line::from(vec![
-            Span::styled(" Enter ", selected),
-            Span::styled("apply", dim),
-            Span::styled(" · Esc ", selected),
-            Span::styled("back", dim),
-        ]);
-        frame.render_widget(Paragraph::new(footer), sections[3]);
+        PanelView {
+            title: format!(" {TITLE} "),
+            body: PanelPane {
+                rows,
+                wrap: true,
+                ..PanelPane::default()
+            },
+            footer: vec![
+                TextSpan::new(" Enter ", RowTone::Focus),
+                TextSpan::dim("apply"),
+                TextSpan::new(" · Esc ", RowTone::Focus),
+                TextSpan::dim("back"),
+            ],
+            ..PanelView::default()
+        }
     }
 
-    fn render_error(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        selected: Style,
-        _normal: Style,
-        dim: Style,
-        message: &str,
-    ) {
-        let sections = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(4), Constraint::Length(1)])
-            .split(area);
-        frame.render_widget(Paragraph::new(message.to_string()), sections[0]);
-        let footer = Line::from(vec![
-            Span::styled(" Enter ", selected),
-            Span::styled("back", dim),
-            Span::styled(" · Esc ", selected),
-            Span::styled("back", dim),
-        ]);
-        frame.render_widget(Paragraph::new(footer), sections[1]);
+    fn error_view(&self, message: &str) -> PanelView {
+        PanelView {
+            title: format!(" {TITLE} "),
+            body: PanelPane {
+                rows: vec![PanelRow::one(TextSpan::normal(message))],
+                wrap: true,
+                ..PanelPane::default()
+            },
+            footer: vec![
+                TextSpan::new(" Enter ", RowTone::Focus),
+                TextSpan::dim("back"),
+                TextSpan::new(" · Esc ", RowTone::Focus),
+                TextSpan::dim("back"),
+            ],
+            ..PanelView::default()
+        }
+    }
+}
+
+impl DialogModel for RewindDialogState {
+    rebon_dialog::dialog_plumbing!();
+
+    fn id(&self) -> &'static str {
+        DIALOG_ID
+    }
+
+    fn note_viewport(&mut self, rows: u16, cols: u16) {
+        if rows > 0 {
+            self.viewport_rows = rows;
+        }
+        if cols > 0 {
+            self.viewport_cols = cols;
+        }
+    }
+
+    fn on_key(&mut self, press: KeyPress) -> DialogOutcome {
+        match &self.selector.screen {
+            MessageSelectorScreen::PickList => self.handle_pick_list_key(press.key),
+            MessageSelectorScreen::Confirm => self.handle_confirm_key(press.key),
+            MessageSelectorScreen::Error(_) => match press.key {
+                DialogKey::Escape | DialogKey::Enter => {
+                    self.selector.screen = MessageSelectorScreen::PickList;
+                    DialogOutcome::None
+                }
+                _ => DialogOutcome::None,
+            },
+        }
+    }
+
+    fn view(&self) -> ViewSpec {
+        ViewSpec::Panel(match &self.selector.screen {
+            MessageSelectorScreen::PickList => self.pick_list_view(),
+            MessageSelectorScreen::Confirm => self.confirm_view(),
+            MessageSelectorScreen::Error(message) => self.error_view(message),
+        })
+    }
+}
+
+pub fn encode_restore_option(option: RestoreOption) -> &'static str {
+    match option {
+        RestoreOption::Both => "both",
+        RestoreOption::Conversation => "conversation",
+        RestoreOption::Code => "code",
+        RestoreOption::Summarize => "summarize",
+        RestoreOption::SummarizeUpTo => "summarize-up-to",
+        RestoreOption::Nevermind => "nevermind",
+    }
+}
+
+pub fn decode_restore_option(value: &str) -> Option<RestoreOption> {
+    match value {
+        "both" => Some(RestoreOption::Both),
+        "conversation" => Some(RestoreOption::Conversation),
+        "code" => Some(RestoreOption::Code),
+        "summarize" => Some(RestoreOption::Summarize),
+        "summarize-up-to" => Some(RestoreOption::SummarizeUpTo),
+        "nevermind" => Some(RestoreOption::Nevermind),
+        _ => None,
     }
 }
 
@@ -492,11 +464,6 @@ pub fn build_message_option_label(raw_text: &str, columns: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
-    fn key(code: KeyCode) -> KeyEvent {
-        KeyEvent::new(code, KeyModifiers::NONE)
-    }
 
     fn clean_capability() -> rebon_session::FileRestoreCapability {
         rebon_session::FileRestoreCapability::Clean(rebon_session::FileRestorePreflight {
@@ -554,7 +521,7 @@ mod tests {
         ]);
 
         assert!(state.restore_options.contains(&RestoreOption::Code));
-        state.handle_key(&key(KeyCode::Up));
+        state.on_key(DialogKey::Up.into());
         assert!(!state.restore_options.contains(&RestoreOption::Code));
         assert!(!state.restore_options.contains(&RestoreOption::Both));
     }

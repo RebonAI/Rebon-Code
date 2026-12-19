@@ -141,7 +141,7 @@ pub(super) fn install_session(
     rebon_render::display_path::set_display_root(Some(&app.cwd));
     sync_current_session_title(app, session);
     if let Some(intent) = startup_resume {
-        app.resume_dialog = Some(match intent {
+        app.dialogs.push(match intent {
             crate::tui::StartupResumeIntent::Exact(session_id) => {
                 crate::tui::resume_dialog::ResumeDialogState::open_exact(session_id)
             }
