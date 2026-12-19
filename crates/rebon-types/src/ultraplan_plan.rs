@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{ultraplan_plan_hash, ExecutionCard, PlanCoverageResult, RequirementLedgerEntry};
+use crate::{ExecutionCard, PlanCoverageResult, RequirementLedgerEntry, ultraplan_plan_hash};
 
 pub const ULTRAPLAN_PLAN_ANALYZER_VERSION: u32 = 1;
 
@@ -352,11 +352,13 @@ mod tests {
         assert_eq!(analysis.coverage.missing, vec!["R2"]);
         assert_eq!(analysis.coverage.unknown_ids, vec!["R9"]);
         assert_eq!(analysis.unknown_step_ids, vec!["P9"]);
-        assert!(analysis
-            .coverage
-            .missing
-            .iter()
-            .all(|id| !analysis.coverage.unknown_ids.contains(id)));
+        assert!(
+            analysis
+                .coverage
+                .missing
+                .iter()
+                .all(|id| !analysis.coverage.unknown_ids.contains(id))
+        );
     }
 
     #[test]

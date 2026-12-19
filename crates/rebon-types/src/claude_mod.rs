@@ -390,7 +390,7 @@ fn validate_node(
                 return Err(ModUiRefusal {
                     path: child_path,
                     reason: "a nested list is not a child".to_owned(),
-                })
+                });
             }
         }
     }
@@ -623,20 +623,26 @@ mod tests {
         let refusal = validate_ui_tree(&text_in_box, ModUiSurface::Terminal).unwrap_err();
         assert_eq!(refusal.path, "root/Box[0]");
         let select = json!({ "type": "Select", "props": { "key": "k" } });
-        assert!(validate_ui_tree(&select, ModUiSurface::Terminal)
-            .unwrap_err()
-            .reason
-            .contains("options"));
+        assert!(
+            validate_ui_tree(&select, ModUiSurface::Terminal)
+                .unwrap_err()
+                .reason
+                .contains("options")
+        );
         let code = json!({ "type": "Code", "props": {} });
-        assert!(validate_ui_tree(&code, ModUiSurface::Terminal)
-            .unwrap_err()
-            .reason
-            .contains("source"));
+        assert!(
+            validate_ui_tree(&code, ModUiSurface::Terminal)
+                .unwrap_err()
+                .reason
+                .contains("source")
+        );
         let box_in_text = json!({ "type": "Text", "children": [{ "type": "Box" }] });
-        assert!(validate_ui_tree(&box_in_text, ModUiSurface::Terminal)
-            .unwrap_err()
-            .reason
-            .contains("not a Box"));
+        assert!(
+            validate_ui_tree(&box_in_text, ModUiSurface::Terminal)
+                .unwrap_err()
+                .reason
+                .contains("not a Box")
+        );
     }
 
     #[test]

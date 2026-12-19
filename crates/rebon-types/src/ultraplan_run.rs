@@ -2361,10 +2361,12 @@ mod tests {
         let expanded_revision = state.ledger_revision;
 
         assert_eq!(state.requirement_ledger.len(), 17);
-        assert!(state
-            .revision_history
-            .iter()
-            .any(|snapshot| snapshot.revision == twelve_revision));
+        assert!(
+            state
+                .revision_history
+                .iter()
+                .any(|snapshot| snapshot.revision == twelve_revision)
+        );
         state.rollback_to_revision(twelve_revision).unwrap();
 
         assert_eq!(state.requirement_ledger.len(), 12);

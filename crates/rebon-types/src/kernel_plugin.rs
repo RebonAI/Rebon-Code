@@ -239,10 +239,12 @@ mod tests {
     #[test]
     fn a_declaration_without_a_module_is_refused() {
         let manifest = KernelPluginManifest::default();
-        assert!(manifest
-            .validate_for_package("demo")
-            .unwrap_err()
-            .contains("no entry module"));
+        assert!(
+            manifest
+                .validate_for_package("demo")
+                .unwrap_err()
+                .contains("no entry module")
+        );
     }
 
     #[test]

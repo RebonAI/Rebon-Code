@@ -47,8 +47,10 @@ mod tests {
         let token = secure_random_hex_token().expect("operating system entropy is available");
 
         assert_eq!(token.len(), 64);
-        assert!(token
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')));
+        assert!(
+            token
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+        );
     }
 }

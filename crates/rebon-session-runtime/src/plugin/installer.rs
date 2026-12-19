@@ -3,12 +3,12 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{bail, Context};
+use anyhow::{Context, bail};
 use sha2::{Digest, Sha256};
 
-use super::manifest::{PluginManifest, PLUGIN_MANIFEST_FILE};
-use super::package::{unpack_package, PackageLimits};
-use super::source::{resolve_install_source, ResolvedPluginSource};
+use super::manifest::{PLUGIN_MANIFEST_FILE, PluginManifest};
+use super::package::{PackageLimits, unpack_package};
+use super::source::{ResolvedPluginSource, resolve_install_source};
 use super::store::{InstalledPluginRecord, PluginScope, PluginSourceKind, PluginStore};
 use rebon_harness::rebon_plugin_package::store::PluginSourceIdentity;
 
@@ -820,9 +820,11 @@ mod tests {
             .unwrap();
         assert_eq!(record.name, "rust-lsp");
         assert_eq!(record.source_kind, PluginSourceKind::Builtin);
-        assert!(!store
-            .plugin_version_dir(PluginScope::User, "rust-lsp", "1")
-            .exists());
+        assert!(
+            !store
+                .plugin_version_dir(PluginScope::User, "rust-lsp", "1")
+                .exists()
+        );
     }
 
     #[test]
@@ -846,10 +848,12 @@ mod tests {
             .unwrap();
         assert_eq!(record.name, "demo");
         assert!(record.digest.as_deref().unwrap().starts_with("sha256:"));
-        assert!(store
-            .plugin_version_dir(PluginScope::User, "demo", "1.0.0")
-            .join("rebon-plugin.json")
-            .exists());
+        assert!(
+            store
+                .plugin_version_dir(PluginScope::User, "demo", "1.0.0")
+                .join("rebon-plugin.json")
+                .exists()
+        );
     }
 
     #[test]
@@ -901,7 +905,7 @@ mod tests {
     }
 
     #[test]
-    fn installs_visual_only_plugin_into_user_store() {
+    fn installs_plugin_with_legacy_visual_effect_field_into_user_store() {
         let tmp = tempfile::tempdir().unwrap();
         let _guard = EnvGuard::set_config_dir(&tmp.path().join("home"));
         let cwd = tmp.path().join("project");
@@ -920,20 +924,13 @@ mod tests {
             .install(package.to_str().unwrap(), PluginScope::User, None)
             .unwrap();
         assert!(record.enabled);
-        assert_eq!(
-            record
-                .manifest
-                .as_ref()
-                .unwrap()
-                .capabilities
-                .app_visual_effects
-                .len(),
-            1
+        assert!(record.manifest.is_some());
+        assert!(
+            store
+                .plugin_version_dir(PluginScope::User, "visual-demo", "1.0.0")
+                .join("rebon-plugin.json")
+                .exists()
         );
-        assert!(store
-            .plugin_version_dir(PluginScope::User, "visual-demo", "1.0.0")
-            .join("rebon-plugin.json")
-            .exists());
     }
 
     /// A package archive on disk, plus the installer that would take it.
@@ -1125,9 +1122,11 @@ mod tests {
             .to_string();
         assert!(error.contains("without declaring it"), "{error}");
         assert!(error.contains("build/Release/fast.node"), "{error}");
-        assert!(!store
-            .plugin_version_dir(PluginScope::User, "demo", "1.0.0")
-            .exists());
+        assert!(
+            !store
+                .plugin_version_dir(PluginScope::User, "demo", "1.0.0")
+                .exists()
+        );
     }
 
     #[test]
@@ -1259,9 +1258,11 @@ mod tests {
             ]),
         )
         .unwrap();
-        assert!(installer
-            .install(bad.to_str().unwrap(), PluginScope::User, None)
-            .is_err());
+        assert!(
+            installer
+                .install(bad.to_str().unwrap(), PluginScope::User, None)
+                .is_err()
+        );
 
         assert_eq!(installer.verify(None, None).unwrap(), before);
         assert_eq!(
@@ -1287,9 +1288,11 @@ mod tests {
         let store = PluginStore::new(config_dir, cwd.clone());
         let installer = PluginInstaller::new(store, cwd, Vec::new());
 
-        assert!(installer
-            .install("rust-lsp", PluginScope::Project, None)
-            .is_err());
+        assert!(
+            installer
+                .install("rust-lsp", PluginScope::Project, None)
+                .is_err()
+        );
     }
 
     #[test]

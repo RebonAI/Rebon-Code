@@ -2,11 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use anyhow::{anyhow, bail, Context};
+use anyhow::{Context, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use rebon_types::{AppVisualEffectManifest, DshClientManifest, KernelPluginManifest};
+use rebon_types::KernelPluginManifest;
 
 use crate::acp_agent_manifest::AcpAgentManifest;
 use crate::model_provider_manifest::ModelProviderManifest;
@@ -50,10 +50,6 @@ pub struct PluginCapabilities {
     pub model_providers: BTreeMap<String, ModelProviderManifest>,
     #[serde(default, rename = "acpAgents")]
     pub acp_agents: BTreeMap<String, AcpAgentManifest>,
-    #[serde(default, rename = "appVisualEffects")]
-    pub app_visual_effects: Vec<AppVisualEffectManifest>,
-    #[serde(default, rename = "dshClients")]
-    pub dsh_clients: BTreeMap<String, DshClientManifest>,
     /// Plugins this package puts on the kernel plugin plane, keyed by the name
     /// a composition refers to.
     ///
@@ -177,28 +173,6 @@ impl PluginManifest {
         for (id, agent) in &self.capabilities.acp_agents {
             agent.validate(id, root, &self.requirements.external_commands)?;
         }
-        for effect in &self.capabilities.app_visual_effects {
-            validate_identifier("app visual effect id", &effect.id)?;
-            effect.validate().map_err(|message| {
-                anyhow!("invalid app visual effect `{}`: {message}", effect.id)
-            })?;
-        }
-        for (name, client) in &self.capabilities.dsh_clients {
-            validate_identifier("dsh client name", name)?;
-            for (field, path) in [("entry", &client.entry), ("runtime", &client.runtime)] {
-                let relative = validate_relative_asset_path(path).map_err(|error| {
-                    anyhow!("invalid dsh client `{name}` {field} `{path}`: {error}")
-                })?;
-                if let Some(root) = root {
-                    ensure_path_inside_root(root, &root.join(relative)).map_err(|error| {
-                        anyhow!("invalid dsh client `{name}` {field} `{path}`: {error}")
-                    })?;
-                }
-            }
-            if !client.has_safe_route() {
-                bail!("invalid dsh client `{name}` route `{}`", client.route);
-            }
-        }
         for (name, plugin) in &self.capabilities.kernel_plugins {
             validate_identifier("kernel plugin name", name)?;
             plugin
@@ -249,13 +223,6 @@ impl PluginManifest {
         )?;
         validate_duplicate_names("ACP agent", self.capabilities.acp_agents.keys().cloned())?;
         validate_duplicate_names(
-            "app visual effect",
-            self.capabilities
-                .app_visual_effects
-                .iter()
-                .map(|effect| effect.id.clone()),
-        )?;
-        validate_duplicate_names(
             "kernel plugin",
             self.capabilities.kernel_plugins.keys().cloned(),
         )?;
@@ -267,9 +234,6 @@ impl PluginManifest {
     /// Used to decide which of two packages offering the same thing wins, so
     /// the granularity matters: shadowing per package would drop a loser's
     /// unrelated capabilities along with the contested one.
-    ///
-    /// `appVisualEffects` is deliberately absent — the app resolves those by
-    /// surface and priority rather than by install precedence.
     pub fn capability_ids(&self) -> Vec<String> {
         let mut ids = Vec::new();
         ids.extend(
@@ -337,15 +301,6 @@ impl PluginManifest {
                 "{} ACP agent(s)",
                 self.capabilities.acp_agents.len()
             ));
-        }
-        if !self.capabilities.app_visual_effects.is_empty() {
-            out.push(format!(
-                "{} app visual effect(s)",
-                self.capabilities.app_visual_effects.len()
-            ));
-        }
-        if !self.capabilities.dsh_clients.is_empty() {
-            out.push(format!("{} DSH client(s)", self.capabilities.dsh_clients.len()));
         }
         if !self.capabilities.kernel_plugins.is_empty() {
             out.push(format!(
@@ -546,17 +501,12 @@ mod tests {
                 "workflows": [{"name": "flow", "path": "workflows/flow.md"}],
                 "hooks": ["hooks/hooks.json"],
                 "agents": ["agents/demo.md"],
-                "appVisualEffects": [{
-                    "id": "black-hole",
-                    "surface": "chatEmpty",
-                    "kind": "blackHole"
-                }],
                 "metadata": {"reserved": true}
             }
         }));
 
         manifest.validate(None).unwrap();
-        assert_eq!(manifest.capability_summary().len(), 7);
+        assert_eq!(manifest.capability_summary().len(), 6);
     }
 
     /// The whole reason `kernelPlugins` is a capability: one package, one
@@ -587,40 +537,29 @@ mod tests {
         let plugin = &manifest.capabilities.kernel_plugins["demo-plane"];
         assert_eq!(plugin.entry.as_deref(), Some("plane/index.mjs"));
         assert_eq!(plugin.seats, vec!["logger".to_string()]);
-        assert!(manifest
-            .capability_summary()
-            .iter()
-            .any(|line| line.contains("kernel plugin")));
+        assert!(
+            manifest
+                .capability_summary()
+                .iter()
+                .any(|line| line.contains("kernel plugin"))
+        );
     }
 
     #[test]
-    fn dsh_client_manifest_checks_paths_ids_and_route_boundaries() {
-        let client = |entry: &str, runtime: &str, route: &str| {
-            manifest_json(serde_json::json!({
-                "name": "dsh-pet",
-                "version": "1.0.0",
-                "capabilities": {"dshClients": {"pet": {
-                    "entry": entry, "runtime": runtime, "route": route
-                }}}
-            }))
-        };
-        let valid = client("client.js", "runtime.json", "/dsh-pet/");
-        valid.validate(None).unwrap();
-        assert!(valid.capabilities.dsh_clients.contains_key("pet"));
-        for (entry, runtime, route) in [
-            ("../outside.js", "runtime.json", "/dsh-pet/"),
-            ("client.js", "../runtime.json", "/dsh-pet/"),
-            ("client.js", "runtime.json", "/"),
-            ("client.js", "runtime.json", "/dsh-pet"),
-            ("client.js", "runtime.json", "/a/../b/"),
-            ("client.js", "runtime.json", "/a/?token=x"),
-        ] {
-            assert!(client(entry, runtime, route).validate(None).is_err());
-        }
-        let mut invalid = serde_json::to_value(valid).unwrap();
-        invalid["capabilities"]["dshClients"]["bad/name"] = invalid["capabilities"]["dshClients"]["pet"].clone();
-        let invalid: PluginManifest = serde_json::from_value(invalid).unwrap();
-        assert!(invalid.validate(None).is_err());
+    fn ignores_legacy_dsh_client_and_visual_effect_fields() {
+        let manifest = manifest_json(serde_json::json!({
+            "name": "legacy-demo",
+            "version": "1.0.0",
+            "capabilities": {
+                "dshClients": {"pet": {"entry": "client.js", "runtime": "runtime.json", "route": "/pet/"}},
+                "appVisualEffects": [{"id": "black-hole", "surface": "chatEmpty", "kind": "blackHole"}]
+            }
+        }));
+        manifest.validate(None).unwrap();
+        assert_eq!(
+            manifest.capability_summary(),
+            vec!["no runtime capabilities".to_string()]
+        );
     }
 
     #[test]
@@ -720,92 +659,6 @@ mod tests {
             "capabilities": {"skills": ["../outside"]}
         }));
         assert!(traversal.validate(None).is_err());
-    }
-
-    #[test]
-    fn validates_visual_effect_defaults_and_summary() {
-        let manifest = manifest_json(serde_json::json!({
-            "name": "visual-demo",
-            "version": "1.0.0",
-            "capabilities": {
-                "appVisualEffects": [{
-                    "id": "black-hole",
-                    "surface": "chatEmpty",
-                    "kind": "blackHole"
-                }]
-            }
-        }));
-
-        manifest.validate(None).unwrap();
-        assert_eq!(
-            manifest.capability_summary(),
-            vec!["1 app visual effect(s)".to_string()]
-        );
-        assert!(
-            manifest.capabilities.app_visual_effects[0]
-                .options
-                .auto_rotate
-        );
-    }
-
-    #[test]
-    fn rejects_duplicate_visual_effect_ids() {
-        let manifest = manifest_json(serde_json::json!({
-            "name": "visual-demo",
-            "version": "1.0.0",
-            "capabilities": {
-                "appVisualEffects": [
-                    {"id": "same", "surface": "chatEmpty", "kind": "blackHole"},
-                    {"id": "same", "surface": "chatEmpty", "kind": "blackHole"}
-                ]
-            }
-        }));
-
-        assert!(manifest.validate(None).is_err());
-    }
-
-    #[test]
-    fn rejects_invalid_visual_effect_options() {
-        let manifest = manifest_json(serde_json::json!({
-            "name": "visual-demo",
-            "version": "1.0.0",
-            "capabilities": {
-                "appVisualEffects": [{
-                    "id": "black-hole",
-                    "surface": "chatEmpty",
-                    "kind": "blackHole",
-                    "options": {"rotationSeconds": 2.0}
-                }]
-            }
-        }));
-
-        assert!(manifest.validate(None).is_err());
-    }
-
-    #[test]
-    fn rejects_unknown_visual_effect_surface_and_kind() {
-        for effect in [
-            serde_json::json!({"id": "bad", "surface": "dashboard", "kind": "blackHole"}),
-            serde_json::json!({"id": "bad", "surface": "chatEmpty", "kind": "shader"}),
-        ] {
-            let value = serde_json::json!({
-                "name": "visual-demo",
-                "version": "1.0.0",
-                "capabilities": {"appVisualEffects": [effect]}
-            });
-            assert!(serde_json::from_value::<PluginManifest>(value).is_err());
-        }
-    }
-
-    #[test]
-    fn bundled_black_hole_visual_plugin_validates() {
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../runtimes/node/plugins/rebon-black-hole");
-        let manifest = PluginManifest::load_from_dir(&root).unwrap();
-
-        assert_eq!(manifest.name, "rebon-black-hole");
-        assert_eq!(manifest.capabilities.app_visual_effects.len(), 1);
-        assert_eq!(manifest.capabilities.app_visual_effects[0].id, "black-hole");
     }
 
     #[test]

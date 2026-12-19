@@ -1,7 +1,7 @@
 //! Cancellation primitive shared between the ACP server and the prompt executor.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::sync::Notify;
 
