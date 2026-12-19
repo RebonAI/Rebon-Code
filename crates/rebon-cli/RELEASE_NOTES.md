@@ -8,6 +8,13 @@ Each section is a `## <version>` heading followed by one to four `- ` items.
 Keep every item within 36 columns: that is the narrowest the banner's notes
 column gets, and a longer line is cut off.
 
+## 1.35.0
+
+- JS unified on Verve / Boa 0.22
+- Router tasks: approval & dispatch
+- Unified ACP runtime & MCP client
+- Retired Agent Queue & Boa 0.19
+
 ## 1.34.0
 
 - npx/node MCP, hooks run on Verve
