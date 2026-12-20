@@ -187,6 +187,12 @@ jobs:
             cargo test -p rebon-plugin-host --test $suite --locked -- --test-threads=1
             if ($LASTEXITCODE -ne 0) { throw "$suite tests failed with exit code $LASTEXITCODE" }
           }
+      # Publishing depends on verify. Exercise both PTYs here so a failure
+      # is found on main and before any platform package starts uploading.
+      - name: Verify agent terminal sessions and Desktop replies
+        run: |
+          cargo test --locked -p rebon-cli --test terminal_workspace
+          cargo test --locked -p rebon-agent-terminal -p rebon-permission-relay -p rebon-width
       - name: Check Code Mode runner target portability
         run: |
           set -eu

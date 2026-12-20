@@ -66,7 +66,10 @@ impl Host {
             let config = root.path().join("config");
             std::fs::create_dir(&project)?;
             std::fs::create_dir(&config)?;
-            let key = rebon_session::cwd_identity(&project.to_string_lossy());
+            // 子进程的 current_dir 会解析临时目录的符号链接。macOS 上
+            // /var 和 /private/var 必须指向同一个测试项目，信任检查仍由 CLI 执行。
+            let physical_project = project.canonicalize()?;
+            let key = rebon_session::cwd_identity(&physical_project.to_string_lossy());
             let settings = serde_json::json!({
                 "hasCompletedOnboarding":true, "activeCustomProvider":"offline", "update":{"disabled":true},
                 "customProviders":[{
