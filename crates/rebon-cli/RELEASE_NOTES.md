@@ -8,6 +8,13 @@ Each section is a `## <version>` heading followed by one to four `- ` items.
 Keep every item within 36 columns: that is the narrowest the banner's notes
 column gets, and a longer line is cut off.
 
+## 1.36.0
+
+- F6 opens agent terminal tabs
+- Answer CLI prompts from Desktop
+- Clearer tabs and smoother redraws
+- Fix UTF-8, wide text and folding
+
 ## 1.35.0
 
 - JS unified on Verve / Boa 0.22

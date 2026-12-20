@@ -2,46 +2,37 @@ use crate::tui::prompt_tips::PromptTopHintTone;
 
 use super::*;
 
-pub(in crate::tui::runner) fn inline_verbose_prompt_active(app: &AppState) -> bool {
-    matches!(
-        app.tool_output_verbosity,
-        rebon_tui::ToolOutputVerbosity::Verbose
-    )
-}
-
-pub(in crate::tui::runner) fn render_inline_verbose_prompt(frame: &mut Frame, area: Rect) {
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-
+/// 详情提示放在输入框下边线上，保留草稿、状态和光标所需的所有行。
+fn details_hint(width: u16) -> Option<Line<'static>> {
     let ds = rebon_design_system::theme::get_active_theme();
-    let style = Style::default().fg(parse_theme_color(ds.inactive));
-    Paragraph::new("─".repeat(area.width as usize))
-        .style(style)
-        .render(Rect::new(area.x, area.y, area.width, 1), frame.buffer_mut());
-
-    if area.height < 2 {
-        return;
-    }
-
-    const LABEL: &str = "Showing detailed transcript · ctrl+o to toggle · ctrl+e to show all";
-    const MODE: &str = "verbose";
-    let mode_width = MODE.width() as u16;
-    let mode_x = area
-        .x
-        .saturating_add(area.width.saturating_sub(mode_width).saturating_sub(1));
-    let label_x = area.x.saturating_add(2);
-    let label_width = mode_x.saturating_sub(label_x).saturating_sub(1);
-    let label = truncate_to_ellipsis(LABEL, label_width as usize);
-
-    Paragraph::new(Span::styled(label, style)).render(
-        Rect::new(label_x, area.y.saturating_add(1), label_width, 1),
-        frame.buffer_mut(),
-    );
-    Paragraph::new(Span::styled(MODE, style.add_modifier(Modifier::BOLD))).render(
-        Rect::new(mode_x, area.y.saturating_add(1), mode_width, 1),
-        frame.buffer_mut(),
-    );
+    let room = width.saturating_sub(2) as usize;
+    let (mode, shortcuts) = [
+        (
+            " Details ",
+            " PgUp/PgDn scroll  Ctrl+O / Ctrl+E / Esc collapse ",
+        ),
+        (" Details ", " Ctrl+O / Ctrl+E collapse "),
+        (" Details ", " Esc collapse "),
+        ("", " Esc collapse "),
+        ("", " Esc "),
+    ]
+    .into_iter()
+    .find(|(mode, keys)| mode.width() + keys.width() <= room)?;
+    Some(
+        Line::from(vec![
+            Span::styled(
+                mode,
+                Style::default()
+                    .fg(parse_theme_color(ds.suggestion))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                shortcuts,
+                Style::default().fg(parse_theme_color(ds.inactive)),
+            ),
+        ])
+        .right_aligned(),
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,9 +83,17 @@ pub(in crate::tui::runner) fn render_prompt_surface(
     );
     let mut block = Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .border_set(crate::tui::ambiguous_width::border_set())
         .border_style(border_style)
         .title(title);
+    if app.tool_output_verbosity == rebon_tui::ToolOutputVerbosity::Verbose
+        && app.pending_permission_view.is_none()
+        && area.height >= 3
+    {
+        if let Some(hint) = details_hint(area.width) {
+            block = block.title_bottom(hint);
+        }
+    }
     let mut deferred_hint = None;
     if let Some(hint) = app.idle_prompt_top_hint() {
         let text = format!(" {} ", hint.text);
@@ -111,6 +110,18 @@ pub(in crate::tui::runner) fn render_prompt_surface(
     }
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    if is_loading
+        && elapsed_ms < crate::tui::effects::TRANSITION.as_millis() as u64
+        && crate::tui::effects::enabled()
+        && area.height > 1
+    {
+        // 新回合只点亮下边框，保留正在输入的草稿和上方的权限提示。
+        crate::tui::effects::highlight(
+            frame,
+            Rect::new(area.x, area.bottom() - 1, area.width, 1),
+            std::time::Duration::from_millis(elapsed_ms),
+        );
+    }
     if let Some((text, style)) = deferred_hint {
         render_prompt_top_right_text_before_badge(frame, area, &text, style, mode_badge);
     }
@@ -233,7 +244,7 @@ pub(in crate::tui::runner) fn render_prompt_surface(
 
     // Deliberately do NOT call `frame.set_cursor_position(pos)` here.
     //
-    // ratatui 0.29's `CrosstermBackend` implements `show_cursor` and
+    // Ratatui's `CrosstermBackend` implements `show_cursor` and
     // `set_cursor_position` as `execute!` — each one writes AND flushes
     // stdout. In `Terminal::draw`, the post-render order is
     // `show_cursor()` → `set_cursor_position(...)`, which leaves a brief
@@ -435,6 +446,32 @@ mod tests {
             .iter()
             .find(|s| s.content.contains(needle))
             .unwrap_or_else(|| panic!("no span containing {needle:?} in {:?}", line_text(line)))
+    }
+
+    #[test]
+    fn details_hint_keeps_whole_shortcuts_inside_the_prompt_border() {
+        for width in 0..=100 {
+            let Some(line) = details_hint(width) else {
+                assert!(width < 7);
+                continue;
+            };
+            let text = line_text(&line);
+            assert!(line.width() + 2 <= usize::from(width), "{width}: {text}");
+            assert!(text.contains("Esc") || text.contains("Ctrl+O / Ctrl+E"));
+            if width >= 64 {
+                assert!(text.contains("PgUp/PgDn scroll"), "{text}");
+                assert!(text.contains("Ctrl+O / Ctrl+E / Esc collapse"), "{text}");
+            }
+            let area = Rect::new(0, 0, width, 3);
+            let mut buffer = Buffer::empty(area);
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .title_bottom(line)
+                .render(area, &mut buffer);
+            let border: String = (0..width).map(|x| buffer[(x, 2)].symbol()).collect();
+            assert!(border.starts_with('╰') && border.ends_with('╯'), "{border}");
+            assert!(border.contains(&text), "{border}");
+        }
     }
 
     #[test]

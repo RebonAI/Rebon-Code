@@ -4,11 +4,11 @@ use rebon_tui::input::{should_swallow_event, PasteGateEvent};
 use rebon_tui::promptinput::paste_flow::normalize_pasted_text;
 use rebon_tui::promptinput::prompt_surface::extract_all_ref_positions;
 use rebon_tui::promptinput::{plan_input_change, plan_input_event};
-use rebon_tui::RenderTheme;
+use rebon_tui::{RenderTheme, ToolOutputVerbosity};
 
 use rebon_slash_commands::help::HELP_TABS;
 
-use crate::tui::app::{AppState, SelectionOwner};
+use crate::tui::app::{AppState, OutputViewRestore, SelectionOwner};
 use crate::tui::dispatch::{
     apply_text_edit, flush_queue, has_editable_queued_commands, history_down, history_up,
     pop_queued_command_into_input, pop_undo,
@@ -30,7 +30,9 @@ use super::interrupt_flow::{
     apply_cancel_or_exit, apply_cancel_or_exit_without_session, apply_interrupt,
     apply_interrupt_without_session,
 };
-use super::layout_and_scroll::{apply_prompt_input_repin, snap_cursor_left, snap_cursor_right};
+use super::layout_and_scroll::{
+    apply_prompt_input_repin, reset_transcript_page_state, snap_cursor_left, snap_cursor_right,
+};
 use super::mid_turn_submit_queue::reconcile_mid_turn_consumed_queued_submits;
 use super::paste_burst::{apply_paste_from_clipboard, apply_paste_image_from_clipboard};
 use super::permission_mode::{apply_cycle_permission_mode, cycle_permission_mode_before_session};
@@ -244,11 +246,52 @@ fn dismiss_notice_or_selection_on_interrupt(app: &mut AppState) -> bool {
         app.selection_owner = SelectionOwner::Transcript;
         return true;
     }
+    // 查看工具详情时，Esc 只收起当前视图，不能顺带打断任务或清空草稿。
+    if !app.help_open && app.tool_output_verbosity == ToolOutputVerbosity::Verbose {
+        close_output_details(app);
+        return true;
+    }
     if has_editable_queued_commands(app) {
         flush_queue(app);
         app.last_esc_press_ms = 0;
     }
     false
+}
+
+fn open_output_details(app: &mut AppState, ui_mode: UiMode) {
+    let saved = OutputViewRestore {
+        verbosity: app.tool_output_verbosity,
+        scroll_offset: (!app.follow_transcript_tail).then_some(app.scroll_offset),
+        task_list_collapsed: app.task_list_collapsed,
+    };
+    // 两种布局的行号、选择区和缓存画面都不通用。内联历史由终端滚动，
+    // 首次进入完整视图时从末尾开始。全屏浏览中的用户则保留原起始行。
+    reset_transcript_page_state(app);
+    if let (UiMode::Screen, Some(offset)) = (ui_mode, saved.scroll_offset) {
+        app.follow_transcript_tail = false;
+        app.scroll_offset = offset;
+    }
+    app.output_view_restore = Some(saved);
+    app.tool_output_verbosity = ToolOutputVerbosity::Verbose;
+    app.task_list_collapsed = false;
+    app.last_esc_press_ms = 0;
+}
+
+fn close_output_details(app: &mut AppState) {
+    let saved = app.output_view_restore.take();
+    reset_transcript_page_state(app);
+    app.tool_output_verbosity = ToolOutputVerbosity::Compact;
+    if let Some(saved) = saved {
+        app.tool_output_verbosity = saved.verbosity;
+        if saved.task_list_collapsed {
+            app.task_list_collapsed = true;
+        }
+        if let Some(offset) = saved.scroll_offset {
+            app.follow_transcript_tail = false;
+            app.scroll_offset = offset;
+        }
+    }
+    app.last_esc_press_ms = 0;
 }
 
 /// Whether Enter is a submit at all right now, as opposed to closing the
@@ -340,40 +383,12 @@ fn handle_app_only_key_action(app: &mut AppState, action: KeyAction, ui_mode: Ui
             apply_text_edit(app, &edit, &event_plan, &change_plan);
             false
         }
-        KeyAction::ToggleToolOutput if ui_mode == UiMode::Inline => {
-            use rebon_tui::ToolOutputVerbosity;
-            app.tool_output_verbosity = match app.tool_output_verbosity {
-                ToolOutputVerbosity::Compact | ToolOutputVerbosity::Normal => {
-                    ToolOutputVerbosity::Verbose
-                }
-                ToolOutputVerbosity::Verbose => ToolOutputVerbosity::Compact,
-            };
-            false
-        }
-        KeyAction::ToggleToolOutput => {
-            // If task list is collapsed, Ctrl+O first expands it.
-            if app.task_list_collapsed {
-                app.task_list_collapsed = false;
+        KeyAction::ToggleToolOutput | KeyAction::ShowAllOutput => {
+            if app.tool_output_verbosity == ToolOutputVerbosity::Verbose {
+                close_output_details(app);
             } else {
-                // Ctrl+O is the inline "open this collapsed output"
-                // affordance, so it should reveal the full per-tool details.
-                // Ctrl+E remains as an alias for the same show-all toggle.
-                use rebon_tui::ToolOutputVerbosity;
-                app.tool_output_verbosity = match app.tool_output_verbosity {
-                    ToolOutputVerbosity::Compact | ToolOutputVerbosity::Normal => {
-                        ToolOutputVerbosity::Verbose
-                    }
-                    ToolOutputVerbosity::Verbose => ToolOutputVerbosity::Compact,
-                };
+                open_output_details(app, ui_mode);
             }
-            false
-        }
-        KeyAction::ShowAllOutput => {
-            use rebon_tui::ToolOutputVerbosity;
-            app.tool_output_verbosity = match app.tool_output_verbosity {
-                ToolOutputVerbosity::Verbose => ToolOutputVerbosity::Compact,
-                _ => ToolOutputVerbosity::Verbose,
-            };
             false
         }
         KeyAction::PromptUp => {
@@ -980,6 +995,76 @@ mod tests {
 
         drop(active.take());
         runtime.shutdown_background();
+    }
+
+    #[test]
+    fn details_toggles_restore_the_original_scroll_and_keep_drafts_editable() {
+        for mode in [UiMode::Screen, UiMode::Inline] {
+            let mut app = AppState::new();
+            app.ui_mode = mode;
+            app.input = "改动 e\u{301} 👩‍💻".into();
+            app.cursor_offset = "改动 ".len();
+            app.task_list_collapsed = true;
+            app.follow_transcript_tail = false;
+            app.scroll_offset = 27;
+            for _ in 0..4 {
+                assert!(!super::handle_app_only_key_action(
+                    &mut app,
+                    KeyAction::ShowAllOutput,
+                    mode,
+                ));
+                assert!(app.uses_screen_transcript());
+                assert_eq!(app.tool_output_verbosity, ToolOutputVerbosity::Verbose);
+                assert!(!app.task_list_collapsed);
+                assert_eq!(app.follow_transcript_tail, mode == UiMode::Inline);
+                app.scroll_offset = 93;
+                app.follow_transcript_tail = false;
+                app.prev_frame_lines.push("stale detail".into());
+                assert!(!super::handle_app_only_key_action(
+                    &mut app,
+                    KeyAction::ToggleToolOutput,
+                    mode,
+                ));
+                assert_eq!(app.uses_screen_transcript(), mode == UiMode::Screen);
+                assert_eq!(app.tool_output_verbosity, ToolOutputVerbosity::Compact);
+                assert!(app.task_list_collapsed);
+                assert!(!app.follow_transcript_tail);
+                assert_eq!(app.scroll_offset, 27);
+                assert!(app.prev_frame_lines.is_empty());
+                assert!(app.output_view_restore.is_none());
+                assert_eq!(app.input, "改动 e\u{301} 👩‍💻");
+                assert_eq!(app.cursor_offset, "改动 ".len());
+            }
+        }
+    }
+
+    #[test]
+    fn escape_from_details_restores_tail_without_cancelling_or_reverting_edits() {
+        let mut app = AppState::new();
+        app.ui_mode = UiMode::Inline;
+        app.follow_transcript_tail = true;
+        super::open_output_details(&mut app, UiMode::Inline);
+        app.input = "new draft".into();
+        app.cursor_offset = app.input.len();
+        app.follow_transcript_tail = false;
+        app.scroll_offset = 150;
+        assert!(super::dismiss_notice_or_selection_on_interrupt(&mut app));
+        assert!(!app.uses_screen_transcript());
+        assert!(app.follow_transcript_tail);
+        assert_eq!(app.input, "new draft");
+        assert_eq!(app.cursor_offset, app.input.len());
+    }
+
+    #[test]
+    fn details_do_not_apply_a_previous_agents_scroll_to_a_new_page() {
+        let mut app = AppState::new();
+        app.follow_transcript_tail = false;
+        app.scroll_offset = 61;
+        super::open_output_details(&mut app, UiMode::Screen);
+        super::reset_transcript_page_state(&mut app);
+        super::close_output_details(&mut app);
+        assert!(app.follow_transcript_tail);
+        assert_eq!(app.scroll_offset, 0);
     }
 
     #[test]

@@ -126,25 +126,82 @@ pub fn render_transcript_cached_with_running_hints(
     )
 }
 
-pub(super) fn render_transcript_cached_with_running_hints_at(
+/// 已定稿的历史快照。整个分页过程借用同一份记录和缓存，各页只需二分查找
+/// 首个可见片段，无需逐页重新核对所有消息、测量或克隆消息正文。
+pub struct PreparedTranscript<'a> {
+    state: &'a AppState,
+    theme: &'a RenderTheme,
+    cache: &'a mut TranscriptMeasureCache,
+    extras: TranscriptRenderExtras<'a>,
+    layout: std::sync::Arc<TranscriptLayout>,
+    render_time_ms: u64,
+}
+
+impl<'a> PreparedTranscript<'a> {
+    pub fn new(
+        state: &'a AppState,
+        width: u16,
+        theme: &'a RenderTheme,
+        verbosity: ToolOutputVerbosity,
+        cache: &'a mut TranscriptMeasureCache,
+        extras: TranscriptRenderExtras<'a>,
+    ) -> Self {
+        let layout = prepare_layout(state, width, theme, verbosity, None, cache, false, extras);
+        Self {
+            state,
+            theme,
+            cache,
+            extras,
+            layout,
+            render_time_ms: wall_clock_ms(),
+        }
+    }
+
+    /// 总高度包含片段间距，不含仍在变化的流式输出。
+    pub fn total_lines(&self) -> usize {
+        self.layout.total_msg_lines
+    }
+
+    /// 从零基虚拟行号开始精确读取一页。最后一页不足一屏时不向前回填。
+    pub fn render_page(&mut self, offset: usize, buf: &mut Buffer) -> u16 {
+        let area = buf.area;
+        buf.reset();
+        if area.is_empty() || area.width != self.layout.render_key.width {
+            return 0;
+        }
+        let first = self.layout.first_visible_segment(offset);
+        let mut paint = TranscriptPaintStage {
+            state: self.state,
+            rows: self.state.transcript.rows(),
+            row_revisions: self.state.transcript.row_revisions(),
+            layout: &self.layout,
+            area,
+            buf,
+            theme: self.theme,
+            verbosity: self.layout.render_key.verbosity,
+            cache: self.cache,
+            extras: self.extras,
+            render_time_ms: self.render_time_ms,
+            render_y: area.y,
+            bottom: area.bottom(),
+        };
+        paint_visible_transcript_segments(&mut paint, first, true);
+        paint.render_y - area.y
+    }
+}
+
+fn prepare_layout(
     state: &AppState,
-    area: Rect,
-    buf: &mut Buffer,
+    width: u16,
     theme: &RenderTheme,
-    scroll_offset: usize,
     verbosity: ToolOutputVerbosity,
-    suffix_height: usize,
     divider_before_index: Option<usize>,
     cache: &mut TranscriptMeasureCache,
     show_running_transcript_hints: bool,
     extras: TranscriptRenderExtras<'_>,
-    render_time_ms: u64,
-) -> TranscriptRenderResult {
-    clear_buffer_area(buf, area);
-
+) -> std::sync::Arc<TranscriptLayout> {
     let rows = state.transcript.rows();
     let row_revisions = state.transcript.row_revisions();
-    let viewport_height = area.height as usize;
     let math_layout_enabled = theme.math_display.math_enabled();
     cache.prepare(verbosity, math_layout_enabled, extras);
 
@@ -152,7 +209,7 @@ pub(super) fn render_transcript_cached_with_running_hints_at(
         if state.overlay.is_empty()
             && layout.transcript_revision == state.transcript.revision()
             && layout.render_key.matches_without_latest_thinking(
-                area.width,
+                width,
                 verbosity,
                 divider_before_index,
                 show_running_transcript_hints,
@@ -170,7 +227,7 @@ pub(super) fn render_transcript_cached_with_running_hints_at(
     };
 
     let render_key = TranscriptLayoutRenderKey::new(
-        area.width,
+        width,
         verbosity,
         divider_before_index,
         show_running_transcript_hints,
@@ -178,7 +235,7 @@ pub(super) fn render_transcript_cached_with_running_hints_at(
         latest_visible_thinking_block_id,
         extras,
     );
-    let layout = transcript_layout_for_render(
+    transcript_layout_for_render(
         state.transcript.revision(),
         rows,
         row_revisions,
@@ -186,16 +243,40 @@ pub(super) fn render_transcript_cached_with_running_hints_at(
         theme,
         cache,
         extras,
-    );
+    )
+}
 
-    let scratch_rect = Rect {
-        x: 0,
-        y: 0,
-        width: area.width,
-        height: TRANSCRIPT_MEASURE_HEIGHT,
-    };
-    let mut scratch = Buffer::empty(scratch_rect);
+pub(super) fn render_transcript_cached_with_running_hints_at(
+    state: &AppState,
+    area: Rect,
+    buf: &mut Buffer,
+    theme: &RenderTheme,
+    scroll_offset: usize,
+    verbosity: ToolOutputVerbosity,
+    suffix_height: usize,
+    divider_before_index: Option<usize>,
+    cache: &mut TranscriptMeasureCache,
+    show_running_transcript_hints: bool,
+    extras: TranscriptRenderExtras<'_>,
+    render_time_ms: u64,
+) -> TranscriptRenderResult {
+    clear_buffer_area(buf, area);
+    let rows = state.transcript.rows();
+    let row_revisions = state.transcript.row_revisions();
+    let viewport_height = area.height as usize;
+    let layout = prepare_layout(
+        state,
+        area.width,
+        theme,
+        verbosity,
+        divider_before_index,
+        cache,
+        show_running_transcript_hints,
+        extras,
+    );
     let overlay_h = if !state.overlay.is_empty() {
+        let scratch_rect = Rect::new(0, 0, area.width, TRANSCRIPT_MEASURE_HEIGHT);
+        let mut scratch = Buffer::empty(scratch_rect);
         render_streaming_overlay_with_options(
             &state.overlay,
             scratch_rect,
@@ -256,7 +337,7 @@ pub(super) fn render_transcript_cached_with_running_hints_at(
             render_y: area.y,
             bottom: area.y.saturating_add(area.height),
         };
-        paint_visible_transcript_segments(&mut paint, first_visible);
+        paint_visible_transcript_segments(&mut paint, first_visible, false);
         paint_streaming_transcript_overlay(&mut paint, scroll_offset, total_msg_lines, overlay_h);
         paint.render_y
     };
@@ -298,6 +379,7 @@ struct TranscriptPaintStage<'render, 'buffer> {
 fn paint_visible_transcript_segments(
     paint: &mut TranscriptPaintStage<'_, '_>,
     first_visible: Option<TranscriptVisibleStart>,
+    clip_last: bool,
 ) {
     // Pre-build the divider theme from the design system so it's
     // ready when we hit the divider index.
@@ -341,8 +423,15 @@ fn paint_visible_transcript_segments(
 
             let segment = &paint.layout.segments[i];
 
-            if i == start.segment_idx && start.skip_lines_in_first > 0 {
-                let seg_h = paint.layout.seg_heights[i];
+            let skip = if i == start.segment_idx {
+                start.skip_lines_in_first
+            } else {
+                0
+            };
+            let seg_h = paint.layout.seg_heights[i];
+            // 已提交的历史需要与整段绘制完全一致。跨页片段整段画进裁剪缓存，
+            // 避免控件把分页边缘误认为可见内容末尾并自行折叠。
+            if skip > 0 || (clip_last && seg_h > paint.bottom - paint.render_y) {
                 let clip_rect = Rect {
                     x: 0,
                     y: 0,
@@ -400,12 +489,12 @@ fn paint_visible_transcript_segments(
                 };
 
                 let visible = (seg_h as usize)
-                    .saturating_sub(start.skip_lines_in_first)
+                    .saturating_sub(skip)
                     .min((paint.bottom - paint.render_y) as usize)
                     as u16;
                 copy_buffer_region(
                     clip_buf.as_ref(),
-                    start.skip_lines_in_first as u16,
+                    skip as u16,
                     paint.buf,
                     paint.render_y,
                     paint.area.x,

@@ -22,7 +22,6 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Paragraph, Widget, Wrap},
 };
 use rebon_design_system::{format_shortcut_hint, theme};
 use rebon_render::ask_user_answers::AnsweredQuestion;
@@ -63,11 +62,11 @@ use rebon_render::{
 mod layout;
 mod shared;
 
-pub use layout::GUTTER_WIDTH;
 use layout::{
     gutter_label, line_row_height, measure_text_height, paint_line_into, paint_text_into,
     split_gutter,
 };
+pub use layout::{line_content, wrap_terminal_text, GUTTER_WIDTH};
 pub(crate) use shared::assistant_text_child_theme_for;
 pub use shared::{accent_theme, child_theme_for, thinking_child_theme_for};
 use shared::{bordered_text_block, BodyRow, BorderedBlock, BorderedBlockBody, RuledBlock};
@@ -160,11 +159,7 @@ impl MessageBodyKind {
         }
         match self {
             Self::Hidden => {}
-            Self::Text(text) => {
-                Paragraph::new(text)
-                    .wrap(Wrap { trim: false })
-                    .render(area, buf);
-            }
+            Self::Text(text) => paint_text_into(area, buf, text),
             Self::AssistantText(widget) => {
                 widget.render_to_buffer_with_hyperlinks(area, buf, layers)
             }
@@ -1625,7 +1620,11 @@ fn render_inline_diff_for_display(
     width: usize,
     fold_long_runs: bool,
 ) -> Vec<RenderedLine> {
-    let wrap = |s: &str, _w: usize| -> Vec<String> { vec![s.to_string()] };
+    let wrap = |s: &str, columns: usize| {
+        rebon_width::hard_wrapped_lines(s, columns)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
     let options = FormatOptions {
         width,
         dim: false,

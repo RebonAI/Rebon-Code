@@ -11,14 +11,20 @@ use serde_json::json;
 fn hyperlink_cells(buf: &Buffer, target: &str) -> Vec<(u16, u16)> {
     let area = buf.area();
     let mut cells = Vec::new();
+    let open = format!("\x1b]8;;{target}\x07");
     for y in area.y..area.y.saturating_add(area.height) {
         for x in area.x..area.x.saturating_add(area.width) {
-            if buf[(x, y)].hyperlink() == Some(target) {
+            let symbol = buf[(x, y)].symbol();
+            if symbol.starts_with(&open) && symbol.ends_with("\x1b]8;;\x07") {
                 cells.push((x, y));
             }
         }
     }
     cells
+}
+
+fn visible_text(buf: &Buffer) -> String {
+    crate::selection::snapshot_area_text(buf, buf.area).join("\n")
 }
 
 #[test]
@@ -108,6 +114,8 @@ fn user_prompt_renders_with_prompt_gutter() {
 
 #[test]
 fn user_prompt_paints_message_background_only_under_content() {
+    let _theme = THEME_LOCK.lock().unwrap();
+    let original = rebon_design_system::theme::active_theme_name();
     rebon_design_system::theme::set_active_theme(rebon_design_system::theme::ThemeName::Light);
     let mut buf = new_buf(40, 4);
     render_message(
@@ -117,6 +125,8 @@ fn user_prompt_paints_message_background_only_under_content() {
         &RenderTheme::plain(),
         ToolOutputVerbosity::Verbose,
     );
+
+    rebon_design_system::theme::set_active_theme(original);
 
     // The card's half-row edges are drawn in the card colour on the
     // terminal's own background; only the text row between them is filled.
@@ -132,8 +142,6 @@ fn user_prompt_paints_message_background_only_under_content() {
     assert_eq!(buf[(2, 1)].bg, card);
     assert_eq!(buf[(39, 1)].bg, card);
     assert_eq!(buf[(0, 3)].bg, Color::Reset);
-
-    rebon_design_system::theme::set_active_theme(rebon_design_system::theme::ThemeName::Dark);
 }
 
 #[test]
@@ -274,7 +282,7 @@ fn committed_markdown_links_use_labels_and_osc8() {
         ToolOutputVerbosity::Verbose,
     );
 
-    let rendered = all_text(&buf);
+    let rendered = visible_text(&buf);
     assert!(rendered.contains("See the docs and https://example.com/bare."));
     assert!(!rendered.contains("(https://example.com/docs)"));
     assert!(!hyperlink_cells(&buf, "https://example.com/docs").is_empty());
@@ -287,14 +295,16 @@ fn recording_file_markdown_link_paints_local_file_url() {
     let mut theme = RenderTheme::plain();
     theme.supports_hyperlinks = true;
     let mut buf = new_buf(48, 5);
+    let target = url::Url::from_file_path(std::env::temp_dir().join("video one.mp4")).unwrap();
     render_message(
-        &assistant_text("a1", "[查看录制视频](file:///tmp/video%20one.mp4)"),
+        &assistant_text("a1", &format!("[查看录制视频]({target})")),
         Rect::new(0, 0, 48, 5),
         &mut buf,
         &theme,
         ToolOutputVerbosity::Verbose,
     );
-    assert!(!hyperlink_cells(&buf, "file:///tmp/video%20one.mp4").is_empty());
+    assert_eq!(hyperlink_cells(&buf, target.as_str()).len(), 6);
+    assert!(visible_text(&buf).contains("查看录制视频"));
 }
 
 #[test]
@@ -316,7 +326,7 @@ fn wrapped_markdown_link_patches_each_visible_row() {
         .map(|(_, y)| *y)
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(rows.len(), 2, "wrapped link cells: {cells:?}");
-    assert!(!all_text(&buf).contains('\x1b'));
+    assert!(!visible_text(&buf).contains('\x1b'));
 }
 
 #[test]
@@ -334,8 +344,9 @@ fn markdown_link_wrapping_handles_cjk_emoji_and_clipping() {
         ToolOutputVerbosity::Verbose,
         false,
     );
-    let rendered = all_text(&full);
+    let rendered = visible_text(&full);
     let cells = hyperlink_cells(&full, "https://example.com/unicode");
+    assert_eq!(cells.len(), 6);
     let rows = cells
         .iter()
         .map(|(_, y)| *y)
@@ -379,8 +390,177 @@ fn unsafe_markdown_link_target_never_reaches_osc8() {
 
     let rendered = all_text(&buf);
     assert!(hyperlink_cells(&buf, "javascript:alert%281%29").is_empty());
-    assert!(buf.content().iter().all(|cell| cell.hyperlink().is_none()));
+    assert!(!rendered.contains('\x1b'));
     assert!(rendered.contains("bad"));
+}
+
+#[test]
+fn disabling_links_preserves_text_and_applies_no_control_sequences() {
+    let message = assistant_text("a1", "a[中e\u{301}🙂](https://docs.test)z");
+    let mut theme = RenderTheme::plain();
+    let mut plain = new_buf(24, 3);
+    let mut linked = new_buf(24, 3);
+    let plain_height = render_message(
+        &message,
+        plain.area,
+        &mut plain,
+        &theme,
+        ToolOutputVerbosity::Verbose,
+    );
+    theme.supports_hyperlinks = true;
+    let linked_height = render_message(
+        &message,
+        linked.area,
+        &mut linked,
+        &theme,
+        ToolOutputVerbosity::Verbose,
+    );
+    assert_eq!(linked_height, plain_height);
+    assert!(!all_text(&plain).contains('\x1b'));
+    assert_eq!(visible_text(&plain), visible_text(&linked));
+    assert!(visible_text(&linked).contains("a中e\u{301}🙂z"));
+    let changed = plain
+        .diff_iter(&linked)
+        .map(|(x, y, _)| (x, y))
+        .collect::<Vec<_>>();
+    assert_eq!(changed.len(), 3);
+    assert_eq!(changed, hyperlink_cells(&linked, "https://docs.test"));
+    // 同一块缓冲区原地切回普通文本时，宽字符的强制宽度也必须一并重置。
+    theme.supports_hyperlinks = false;
+    render_message(
+        &message,
+        linked.area,
+        &mut linked,
+        &theme,
+        ToolOutputVerbosity::Compact,
+    );
+    assert_eq!(plain, linked);
+}
+
+#[test]
+fn tool_links_follow_wrapped_labels_and_keep_wide_continuations_empty() {
+    use ratatui::buffer::CellWidth;
+
+    let area = Rect::new(1, 1, 4, 3);
+    let target = "https://example.org/";
+    let lines = [Line::from(rebon_shell::create_hyperlink(
+        target,
+        Some("中文🙂ab"),
+        true,
+    ))];
+    let mut buf = new_buf(8, 5);
+    Paragraph::new(strip_osc8_from_lines(&lines))
+        .wrap(Wrap { trim: false })
+        .render(area, &mut buf);
+    let before = buf.clone();
+    apply_line_hyperlinks(&lines, area, &mut buf);
+    assert_eq!(visible_text(&buf), visible_text(&before));
+    let links = hyperlink_cells(&buf, target);
+    assert_eq!(links.len(), 5);
+    assert!(links.iter().any(|(_, y)| *y > 1));
+    for (x, y) in links {
+        let cell = &buf[(x, y)];
+        assert_eq!(cell.cell_width(), before[(x, y)].cell_width());
+        if cell.cell_width() == 2 {
+            assert_eq!(buf[(x + 1, y)].symbol(), " ");
+        }
+    }
+}
+
+#[test]
+fn odd_width_gutter_and_link_mask_use_identical_grapheme_breaks() {
+    let target = "https://example.org/";
+    let raw = rebon_shell::create_hyperlink(target, Some("中文👩🏽‍💻ｶﾞ"), true);
+    let lines = [Line::from(raw.clone())];
+    let area = Rect::new(1, 1, GUTTER + 3, 4);
+    let mut buf = new_buf(9, 6);
+    let used = render_gutter_lines(
+        strip_osc8_from_lines(&lines),
+        &raw,
+        "●",
+        Style::default(),
+        area,
+        &mut buf,
+    );
+    assert_eq!(used, 4);
+    assert_eq!(wrap_height_visible(&raw, 3), used);
+    let x = area.x + GUTTER;
+    for (row, symbol) in ["中", "文", "👩🏽‍💻", "ｶﾞ"].into_iter().enumerate() {
+        assert_eq!(buf[(x, area.y + row as u16)].symbol(), symbol);
+    }
+    let body = Rect::new(x, area.y, 3, used);
+    let visible = visible_text(&buf);
+    apply_line_hyperlinks(&lines, body, &mut buf);
+    assert_eq!(visible_text(&buf), visible);
+    assert_eq!(
+        hyperlink_cells(&buf, target),
+        [(x, 1), (x, 2), (x, 3), (x, 4)]
+    );
+}
+
+#[test]
+fn multiple_links_with_mixed_terminators_keep_their_own_columns() {
+    let mut buf = new_buf(16, 1);
+    let lines = [Line::from(vec![
+        Span::raw("a"),
+        Span::raw("\x1b]8;id=1;https://one.test\x1b\\中\x1b]8;;\x1b\\"),
+        Span::raw("/"),
+        Span::raw("\x1b]8;;https://two.test\x07e\u{301}z\x1b]8;;\x07"),
+    ])];
+    Paragraph::new(strip_osc8_from_lines(&lines)).render(buf.area, &mut buf);
+    apply_line_hyperlinks(&lines, buf.area, &mut buf);
+    assert_eq!(visible_text(&buf), "a中/e\u{301}z");
+    assert_eq!(hyperlink_cells(&buf, "https://one.test"), [(1, 0)]);
+    assert_eq!(hyperlink_cells(&buf, "https://two.test"), [(4, 0), (5, 0)]);
+}
+
+#[test]
+fn tool_links_reject_unsafe_and_incomplete_targets() {
+    for line in [
+        "\x1b]8;;javascript:alert(1)\x07label\x1b]8;;\x07",
+        "\x1b]8;;https://host/\x1b[2J\x07label\x1b]8;;\x07",
+        "\x1b]8;;https://host/\x07label",
+        "\x1b]8;;file://remote/path\x1b\\label\x1b]8;;\x1b\\",
+    ] {
+        let mut buf = new_buf(16, 1);
+        let lines = [Line::from(line)];
+        Paragraph::new(strip_osc8_from_lines(&lines)).render(buf.area, &mut buf);
+        apply_line_hyperlinks(&lines, buf.area, &mut buf);
+        assert_eq!(all_text(&buf), "label", "{line:?}");
+    }
+}
+
+#[test]
+fn invalid_utf8_link_offsets_do_not_hide_valid_neighbours() {
+    let lines = vec![Line::from("中 ok")];
+    let mut buf = new_buf(8, 1);
+    Paragraph::new(lines.clone()).render(buf.area, &mut buf);
+    let layers = [rebon_message_tui::HyperlinkPaintLayer {
+        area: buf.area,
+        text: lines.into(),
+        hyperlinks: vec![
+            rebon_message_tui::HyperlinkRange {
+                line: 0,
+                start_byte: 1,
+                end_byte: 3,
+                target: "https://invalid.test".into(),
+            },
+            rebon_message_tui::HyperlinkRange {
+                line: 0,
+                start_byte: 4,
+                end_byte: 6,
+                target: "https://valid.test".into(),
+            },
+        ],
+        formulas: vec![],
+    }];
+    apply_markdown_hyperlink_layers(&layers, &mut buf);
+    assert_eq!(visible_text(&buf), "中 ok");
+    assert_eq!(buf[(0, 0)].symbol(), "中");
+    assert_eq!(
+        hyperlink_cells(&buf, "https://valid.test"),
+        [(3, 0), (4, 0)]
+    );
 }
 
 #[test]

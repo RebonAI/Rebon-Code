@@ -57,7 +57,6 @@ use ratatui::crossterm::Command;
 use ratatui::crossterm::{execute, queue};
 use ratatui::layout::Rect;
 use ratatui::Terminal;
-use ratatui::Viewport;
 
 use crate::tui::app::PromptCompletionStatus;
 
@@ -648,10 +647,7 @@ impl TerminalGuard {
                 }
             }
         }
-        // How wide this terminal draws an ambiguous character decides
-        // how every string after this point is measured, so it is settled
-        // before anything is drawn — on the alternate screen where there
-        // is one, so the probe's two cells never reach the scrollback.
+        // 检测装饰字符是否需要退回 ASCII，不改变 Ratatui 的布局规则。
         crate::tui::ambiguous_width::adopt(&mut stdout);
         if lifecycle.bracketed_paste {
             execute!(stdout, EnableBracketedPaste)?;
@@ -697,12 +693,7 @@ impl TerminalGuard {
             TerminalUiSurface::Screen => Terminal::new(backend)?,
             TerminalUiSurface::Inline { height } => {
                 set_inline_viewport_height(height);
-                Terminal::with_options(
-                    backend,
-                    ratatui::TerminalOptions {
-                        viewport: Viewport::Inline(height),
-                    },
-                )?
+                super::inline_viewport::open(backend, height)?
             }
         };
         // Force-clear the alt screen before the first diff-based draw.
@@ -716,7 +707,7 @@ impl TerminalGuard {
         // padding past wrapped text) never get written, leaving pre-rebon
         // shell output visible as character residue at those positions.
         if lifecycle.clear_on_enter {
-            terminal.clear()?;
+            clear_fullscreen(&mut terminal)?;
         }
         tracing::info!(
             elapsed_ms = entered.elapsed().as_millis() as u64,
@@ -839,7 +830,7 @@ impl TerminalGuard {
             }
         }
         if self.lifecycle.clear_on_enter {
-            self.terminal.clear()?;
+            clear_fullscreen(&mut self.terminal)?;
         }
         Ok(())
     }
@@ -856,16 +847,17 @@ impl TerminalGuard {
         let terminal_height = self.terminal.size()?.height;
         let area = self.terminal.current_buffer_mut().area;
         write_inline_area_cleanup(self.terminal.backend_mut(), area, terminal_height)?;
-        invalidate_terminal_frame_buffers(&mut self.terminal);
+        super::inline_viewport::discard_frame(&mut self.terminal);
         Ok(())
     }
 }
 
-fn invalidate_terminal_frame_buffers<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) {
-    for cell in terminal.current_buffer_mut().content.iter_mut() {
-        cell.set_symbol("\0");
-    }
-    terminal.swap_buffers();
+/// 全屏重画无需恢复旧光标。上游 clear() 会先向终端发 DSR，
+/// 嵌套终端未应答时容易阻塞。resize 同时清屏和重置帧差异，无需读输入。
+pub(crate) fn clear_fullscreen<B: ratatui::backend::Backend>(
+    terminal: &mut Terminal<B>,
+) -> Result<(), B::Error> {
+    terminal.resize(terminal.size()?.into())
 }
 
 pub(crate) fn write_inline_area_cleanup<W: Write>(
@@ -951,9 +943,8 @@ impl TerminalOverlayLifecycle {
 /// Lightweight alternate-screen overlay for transient inline-mode surfaces.
 ///
 /// Unlike [`TerminalGuard::enter_surface(TerminalUiSurface::Screen)`], this
-/// guard only enters/leaves the alternate screen it owns. It deliberately does
-/// not touch raw mode, bracketed paste, mouse tracking, or kitty keyboard flags
-/// because those modes belong to the parent inline terminal session.
+/// guard leaves raw mode, bracketed paste and kitty keyboard flags to its
+/// parent. Scrollable overlays can opt in to mouse capture for their lifetime.
 pub struct AltScreenOverlayGuard {
     terminal: Terminal<CrosstermBackend<Stdout>>,
     lifecycle: TerminalOverlayLifecycle,
@@ -962,25 +953,36 @@ pub struct AltScreenOverlayGuard {
 impl AltScreenOverlayGuard {
     pub fn enter() -> anyhow::Result<Self> {
         let lifecycle = TerminalOverlayLifecycle::alt_screen_overlay();
-        let mut stdout = io::stdout();
+        let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
         if lifecycle.alternate_screen {
             let acquire = acquire_alt_screen_owner();
             if acquire.should_enter {
-                if let Err(err) = execute!(stdout, EnterAlternateScreen) {
+                if let Err(err) = execute!(terminal.backend_mut(), EnterAlternateScreen) {
                     rollback_alt_screen_owner_acquire();
                     return Err(err.into());
                 }
             }
         }
-        let backend = CrosstermBackend::new(stdout);
-        let mut terminal = Terminal::new(backend)?;
-        if lifecycle.clear_on_enter {
-            terminal.clear()?;
-        }
-        Ok(Self {
+        // 先交由 guard 持有，清屏失败也会退出备用屏幕。
+        let mut guard = Self {
             terminal,
             lifecycle,
-        })
+        };
+        if lifecycle.clear_on_enter {
+            clear_fullscreen(&mut guard.terminal)?;
+        }
+        Ok(guard)
+    }
+
+    pub fn enter_with_mouse() -> anyhow::Result<Self> {
+        let mut guard = Self::enter()?;
+        // 嵌套面板不能在退出时关掉上层已经启用的鼠标跟踪。
+        if !MOUSE_SELECTION_ENABLED.load(Ordering::SeqCst) {
+            execute!(guard.terminal.backend_mut(), EnableMouseSelection)?;
+            mark_mouse_selection_enabled();
+            guard.lifecycle.mouse_selection = true;
+        }
+        Ok(guard)
     }
 
     pub fn terminal(&mut self) -> &mut Terminal<CrosstermBackend<Stdout>> {
@@ -990,6 +992,9 @@ impl AltScreenOverlayGuard {
 
 impl Drop for AltScreenOverlayGuard {
     fn drop(&mut self) {
+        if self.lifecycle.mouse_selection && MOUSE_SELECTION_ENABLED.swap(false, Ordering::SeqCst) {
+            let _ = execute!(self.terminal.backend_mut(), DisableMouseSelection);
+        }
         if self.lifecycle.alternate_screen && release_alt_screen_owner().should_leave {
             let _ = execute!(self.terminal.backend_mut(), LeaveAlternateScreen);
         }
@@ -1207,6 +1212,31 @@ mod terminal_title_tests {
     }
 
     #[test]
+    fn fullscreen_clear_resets_the_diff_even_when_the_contents_repeat() {
+        let backend = ratatui::backend::TestBackend::new(10, 2);
+        let mut terminal = Terminal::new(backend).unwrap();
+        for width in [10, 6, 12] {
+            terminal
+                .draw(|frame| frame.render_widget("输入", frame.area()))
+                .unwrap();
+            terminal.backend_mut().resize(width, 2);
+            clear_fullscreen(&mut terminal).unwrap();
+            assert_eq!(terminal.get_frame().area().width, width);
+            assert!(terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .all(|cell| cell.symbol() == " "));
+            terminal
+                .draw(|frame| frame.render_widget("输入", frame.area()))
+                .unwrap();
+            assert_eq!(terminal.backend().buffer()[(0, 0)].symbol(), "输");
+            assert_eq!(terminal.backend().buffer()[(2, 0)].symbol(), "入");
+        }
+    }
+
+    #[test]
     fn invalidating_terminal_buffers_forces_unchanged_cells_to_redraw() {
         use ratatui::backend::TestBackend;
         use ratatui::text::Line;
@@ -1218,7 +1248,7 @@ mod terminal_title_tests {
             .draw(|frame| frame.render_widget(Paragraph::new(Line::from("border")), frame.area()))
             .expect("initial draw");
         ratatui::backend::Backend::clear(terminal.backend_mut()).expect("external clear");
-        invalidate_terminal_frame_buffers(&mut terminal);
+        crate::tui::inline_viewport::discard_frame(&mut terminal);
 
         terminal
             .draw(|frame| frame.render_widget(Paragraph::new(Line::from("border")), frame.area()))

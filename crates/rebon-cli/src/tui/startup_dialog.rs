@@ -1,8 +1,8 @@
 //! Minimal startup dialogs used before the main TUI session exists.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use ratatui::crossterm::event::{self, Event, KeyCode};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -16,6 +16,7 @@ use rebon_dialog::invalid_settings::{
 };
 use rebon_dialog::mcp_server_approval::{self, McpServerApprovalAction, McpServerApprovalValue};
 use rebon_dialog::mcp_server_multiselect::{self, McpServerMultiselectAction};
+use rebon_permission_relay::attention::{inbox_dir, Kind, Ticket};
 use rebon_tui::parse_theme_color;
 
 use crate::rebon_config::ConfigParseFailure;
@@ -214,6 +215,52 @@ pub fn run_mcp_server_multiselect_dialog(
     ))
 }
 
+/// 启动时还没有引擎会话。目录信任、配置重置和 MCP 安装可能长期
+/// 改变本机设置，只提醒用户回到启动窗口审核，不提供远程确认按钮。
+struct StartupReminder {
+    ticket: Option<Ticket>,
+    next: Instant,
+}
+
+impl StartupReminder {
+    fn new() -> Self {
+        Self {
+            ticket: None,
+            next: Instant::now() + Duration::from_millis(400),
+        }
+    }
+
+    fn tick(&mut self, title: &str) {
+        let now = Instant::now();
+        if now < self.next {
+            return;
+        }
+        self.next = now + Duration::from_secs(3);
+        if !super::forward_native_requests() {
+            return;
+        }
+        if let Some(ticket) = &mut self.ticket {
+            if ticket.poll().is_ok() {
+                return;
+            }
+        }
+        let message = if rebon_permission_relay::detect::contains_sensitive_text(title) {
+            "Review the startup request in Rebon Code."
+        } else {
+            title
+        };
+        self.ticket = Ticket::publish(
+            &inbox_dir(),
+            &format!("Startup · {}", std::process::id()),
+            "Rebon Code",
+            Kind::Confirm,
+            message,
+            &[],
+        )
+        .ok();
+    }
+}
+
 fn run_select_dialog(
     title: &str,
     color: DialogColor,
@@ -224,6 +271,7 @@ fn run_select_dialog(
 ) -> anyhow::Result<usize> {
     let mut guard = TerminalGuard::enter()?;
     let mut selected = 0usize;
+    let mut reminder = StartupReminder::new();
 
     // Drain any buffered input events (e.g. the Enter key that
     // launched the process) so they don't instantly confirm the
@@ -248,11 +296,12 @@ fn run_select_dialog(
         })?;
 
         if !event::poll(Duration::from_millis(50))? {
+            reminder.tick(title);
             continue;
         }
 
         match event::read()? {
-            Event::Key(key) => match key.code {
+            Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
                 KeyCode::Esc => return Ok(cancel_index),
                 KeyCode::Up | KeyCode::Left => {
                     selected = selected.saturating_sub(1);
@@ -280,6 +329,7 @@ fn run_multi_select_dialog(
     let mut guard = TerminalGuard::enter()?;
     let mut focused = 0usize;
     let mut selected = options.to_vec();
+    let mut reminder = StartupReminder::new();
 
     // Drain buffered input — same rationale as run_select_dialog.
     while event::poll(Duration::from_millis(0))? {
@@ -303,11 +353,12 @@ fn run_multi_select_dialog(
         })?;
 
         if !event::poll(Duration::from_millis(50))? {
+            reminder.tick(title);
             continue;
         }
 
         match event::read()? {
-            Event::Key(key) => match key.code {
+            Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
                 KeyCode::Esc => return Ok(Vec::new()),
                 KeyCode::Up => {
                     focused = focused.saturating_sub(1);
@@ -696,13 +747,13 @@ fn wrap_lines(text: &str, width: usize) -> Vec<String> {
             }
             // A word wider than the row (a long path, a URL) is broken at
             // the column instead of being clipped by the frame.
-            for ch in word.chars() {
-                let ch_width = rebon_width::terminal_char_width(ch);
+            for glyph in unicode_segmentation::UnicodeSegmentation::graphemes(word, true) {
+                let ch_width = rebon_width::str_width(glyph);
                 if used + ch_width > width && !current.is_empty() {
                     rows.push(std::mem::take(&mut current));
                     used = 0;
                 }
-                current.push(ch);
+                current.push_str(glyph);
                 used += ch_width;
             }
         }
@@ -883,6 +934,10 @@ mod tests {
             vec!["go to", r"C:\abc", "def"]
         );
         assert_eq!(wrap_lines("你好世界", 5), vec!["你好", "世界"]);
+        assert_eq!(
+            wrap_lines("甲👩‍💻e\u{301}Z", 3),
+            vec!["甲", "👩‍💻e\u{301}", "Z"]
+        );
         assert_eq!(wrap_lines("a\n\nb", 4), vec!["a", "", "b"]);
         assert!(wrap_lines("anything", 0).is_empty());
     }

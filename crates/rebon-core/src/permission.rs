@@ -309,7 +309,9 @@ impl ChannelPermissionBroker {
                 auto_mode_hooks: Arc::new(std::sync::Mutex::new(None)),
                 auto_mode_classifier: Arc::new(std::sync::Mutex::new(None)),
                 user_grant_source: Arc::new(std::sync::Mutex::new(None)),
-                protected_paths: Arc::new(std::sync::Mutex::new(ProtectedPaths::default())),
+                protected_paths: Arc::new(std::sync::Mutex::new(
+                    ProtectedPaths::default().for_broker(),
+                )),
                 kernel_ctx: Arc::new(std::sync::Mutex::new(None)),
                 kernel_ctx_resolver: Arc::new(std::sync::Mutex::new(None)),
             },
@@ -477,9 +479,9 @@ impl ChannelPermissionBroker {
     }
 
     /// What this session's file tools must never touch. Installed by the
-    /// host; replaces any earlier set.
+    /// host; replaces earlier host paths but keeps the terminal inbox private.
     pub fn set_protected_paths(&self, paths: ProtectedPaths) {
-        *self.protected_paths.lock().expect("poisoned") = paths.resolved();
+        *self.protected_paths.lock().expect("poisoned") = paths.for_broker();
     }
 
     /// `context` carrying this broker's grant source, when it has one.
@@ -1260,7 +1262,7 @@ fn inject_add_dir_allow_option(decision: &mut PermissionDecision, context: &Tool
 }
 
 const PROTECTED_ROOT_DENY_REASON: &str = "This path holds Rebon's session control records, which \
-carry other sessions' control credentials. No file tool may read, search or change them. The call \
+carry credentials or user approvals. No file tool may read, search or change them. The call \
 was NOT run. Do not try to reach these files another way; continue with the task without them.";
 
 /// The files a session's file tools may never touch.
@@ -1276,6 +1278,14 @@ pub struct ProtectedPaths {
 }
 
 impl ProtectedPaths {
+    fn for_broker(mut self) -> Self {
+        // 前台和后台都不得让文件工具读取提问或代用户写入答复。
+        // 后台任务安装自己的保护目录时，也必须保留这条规则。
+        let inbox = rebon_session::config_home::terminal_attention_dir();
+        self.dirs.push(std::path::absolute(&inbox).unwrap_or(inbox));
+        self.resolved()
+    }
+
     fn resolved(self) -> Self {
         Self {
             dirs: self
@@ -1485,7 +1495,22 @@ impl PermissionBroker for ChannelPermissionBroker {
         // Before any rule, hook or mode: a file tool aimed at a protected
         // directory is refused outright, even where a rule would allow it.
         let protected_paths = self.protected_paths.lock().expect("poisoned").clone();
-        if file_tool_touches_protected_path(tool.id().as_str(), &input, context, &protected_paths) {
+        let tool_id = tool.id();
+        let protected = |args: &Value| {
+            file_tool_touches_protected_path(tool_id.as_str(), args, context, &protected_paths)
+        };
+        // 权限检查可能改写文件目标。只比较目标字段，避免逐字节比较写入正文。
+        if protected(&input)
+            || decision.updated_input.as_ref().is_some_and(|updated| {
+                let changed = |field: &str| updated.get(field) != input.get(field);
+                let moved = match tool_id.as_str() {
+                    "Glob" | "GlobTool" => changed("path") || changed("pattern"),
+                    "Grep" | "GrepTool" => changed("path"),
+                    name => rebon_tool::file_target_field_for_name(name).is_some_and(changed),
+                };
+                moved && protected(updated)
+            })
+        {
             tracing::info!(
                 tool = tool.id().as_str(),
                 "refused a file tool call into a protected directory"
@@ -5047,6 +5072,49 @@ mod tests {
             &work,
             &protected(root)
         ));
+    }
+
+    #[tokio::test]
+    async fn terminal_attention_is_protected_before_and_after_host_setup() {
+        let inbox =
+            std::path::absolute(rebon_session::config_home::terminal_attention_dir()).unwrap();
+        let (broker, _rx) = ChannelPermissionBroker::new("sess-terminal");
+        let turn = broker.for_session("turn");
+        let jobs = tempfile::tempdir().unwrap();
+        for worker in [false, true] {
+            if worker {
+                broker.set_protected_paths(ProtectedPaths {
+                    dirs: vec![jobs.path().to_path_buf()],
+                    ..ProtectedPaths::default()
+                });
+            }
+            for (tool, input) in [
+                ("Read", json!({"file_path": inbox.join("id/notice.json")})),
+                ("Write", json!({"file_path": inbox.join("id/choice.json")})),
+                ("Glob", json!({"path": inbox, "pattern": "*"})),
+            ] {
+                let result = turn
+                    .resolve(
+                        &NamedEchoTool(tool),
+                        input.clone(),
+                        &ToolContext::new(),
+                        PermissionDecision::allow(input),
+                    )
+                    .await;
+                assert!(matches!(result, Err(ToolError::PermissionDenied { .. })));
+            }
+            let rewritten =
+                PermissionDecision::allow(json!({"file_path": inbox.join("choice.json")}));
+            let result = turn
+                .resolve(
+                    &NamedEchoTool("Write"),
+                    json!({"file_path": "ordinary.json"}),
+                    &ToolContext::new(),
+                    rewritten,
+                )
+                .await;
+            assert!(matches!(result, Err(ToolError::PermissionDenied { .. })));
+        }
     }
 
     #[tokio::test]

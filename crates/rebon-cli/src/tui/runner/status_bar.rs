@@ -10,6 +10,7 @@ use crate::session::commands::fmt_tokens;
 /// the session's fixed overhead. The background worker uses the same floor
 /// (`IDLE_COMPACTION_MIN_TOKENS`).
 pub(super) const NEW_SESSION_HINT_TOKENS_THRESHOLD: u32 = 20_000;
+pub(super) const TERMINAL_REQUEST_HINT: &str = "F6 · terminal needs input";
 pub(super) const NEW_SESSION_HINT_IDLE_DELAY: Duration = Duration::from_secs(60 * 60);
 const STALE_SESSION_WARNING_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 

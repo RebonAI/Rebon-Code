@@ -1,8 +1,8 @@
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    text::{Line, Span},
-    widgets::{Paragraph, Widget, Wrap},
+    text::Text,
+    widgets::{Paragraph, Widget},
 };
 
 use rebon_message_tui::{diff_lines_to_text, MessagesRenderTheme};
@@ -34,12 +34,28 @@ pub(super) fn measure_diff_block_height(
     area_width: u16,
     fold_long_runs: bool,
 ) -> u16 {
-    if area_width == 0 || diff_lines.is_empty() {
-        return 0;
+    let text = layout_diff_block(diff_lines, start_line, area_width, fold_long_runs);
+    u16::try_from(text.lines.len()).unwrap_or(u16::MAX)
+}
+
+fn layout_diff_block(
+    diff_lines: &[String],
+    start_line: usize,
+    area_width: u16,
+    fold_long_runs: bool,
+) -> Text<'static> {
+    let content_width = area_width.saturating_sub(GUTTER);
+    if content_width == 0 || diff_lines.is_empty() {
+        return Text::default();
     }
 
-    let width = area_width.saturating_sub(GUTTER) as usize;
-    let wrap_fn = |s: &str, _w: usize| -> Vec<String> { vec![s.to_string()] };
+    // 按正文实际可用宽度拆开长代码行，续行由 diff 格式器保留行号栏和增删标记。
+    let width = usize::from(content_width);
+    let wrap_fn = |s: &str, columns: usize| {
+        rebon_width::hard_wrapped_lines(s, columns)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
     let word_diff_fn = rebon_render::calculate_word_diff;
     let options = rebon_render::FormatOptions {
         width,
@@ -55,7 +71,7 @@ pub(super) fn measure_diff_block_height(
     };
     let theme = MessagesRenderTheme::default_styled();
     let text = diff_lines_to_text(&rendered, &theme);
-    text.lines.len().min(u16::MAX as usize) as u16
+    rebon_message_tui::widget_subtree::wrap_terminal_text(text, content_width)
 }
 
 /// Convert `DiffContent` into a `StructuredPatchHunk` with `+`/`-`
@@ -77,48 +93,19 @@ pub(super) fn render_diff_block_at(
         return 0;
     }
 
-    let width = area.width.saturating_sub(GUTTER) as usize;
-    let wrap_fn = |s: &str, _w: usize| -> Vec<String> { vec![s.to_string()] };
-    let word_diff_fn = rebon_render::calculate_word_diff;
-    let options = rebon_render::FormatOptions {
-        width,
-        dim: false,
-        wrap: &wrap_fn,
-        word_diff: &word_diff_fn,
-    };
-    let rendered = rebon_render::format_diff_lines(diff_lines, start_line, &options);
-    let rendered = if fold_long_runs {
-        fold_long_diff_runs(rendered, width)
-    } else {
-        rendered
-    };
-    let theme = MessagesRenderTheme::default_styled();
-    let text = diff_lines_to_text(&rendered, &theme);
-
-    let height = measure_diff_block_height(diff_lines, start_line, area.width, fold_long_runs)
-        .min(area.height);
+    let text = layout_diff_block(diff_lines, start_line, area.width, fold_long_runs);
+    let height = text.lines.len().min(usize::from(area.height)) as u16;
     if height == 0 {
         return 0;
     }
-    let sub = Rect {
-        x: area.x,
-        y: area.y,
-        width: area.width,
+    clear_buffer_area(buf, Rect { height, ..area });
+    let body = Rect::new(
+        area.x.saturating_add(GUTTER),
+        area.y,
+        area.width.saturating_sub(GUTTER),
         height,
-    };
-    clear_buffer_area(buf, sub);
-    // Indent diff lines to align with the tool header body.
-    let indented_lines: Vec<Line<'static>> = text
-        .lines
-        .into_iter()
-        .map(|mut line| {
-            line.spans.insert(0, Span::raw("  "));
-            line
-        })
-        .collect();
-    Paragraph::new(indented_lines)
-        .wrap(Wrap { trim: false })
-        .render(sub, buf);
+    );
+    Paragraph::new(text).render(body, buf);
     height
 }
 
@@ -135,6 +122,27 @@ mod tests {
 
     fn new_buf(w: u16, h: u16) -> Buffer {
         Buffer::empty(Rect::new(0, 0, w, h))
+    }
+
+    #[test]
+    fn measured_diff_includes_every_wrapped_code_row_and_preserves_graphemes() {
+        let diff = vec!["+中文汉字👩🏽‍💻保留末尾".to_owned()];
+        let width = 12;
+        let height = super::measure_diff_block_height(&diff, 1, width, false);
+        assert!(height > 1);
+        let mut buf = new_buf(width, height);
+        let area = buf.area;
+        assert_eq!(
+            super::render_diff_block_at(&diff, 1, area, &mut buf, false),
+            height
+        );
+        let rendered = (0..height).map(|y| row_text(&buf, y)).collect::<String>();
+        let symbols = rendered
+            .chars()
+            .filter(|ch| !ch.is_ascii())
+            .collect::<String>();
+        assert_eq!(symbols, "中文汉字👩🏽‍💻保留末尾");
+        assert!(buf.content.iter().any(|cell| cell.symbol() == "👩🏽‍💻"));
     }
 
     fn row_text(buf: &Buffer, y: u16) -> String {

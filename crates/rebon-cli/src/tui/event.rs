@@ -10,8 +10,10 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use rebon_tui::input::normalize_full_width_digit;
-use rebon_tui::promptinput::{clamp_cursor_offset, InputChangeInput, InputEventInput};
-use rebon_width::{WidthChar, WidthStr};
+use rebon_tui::promptinput::{InputChangeInput, InputEventInput};
+pub use rebon_tui::render_prompt_input::{cursor_down_visual_line, cursor_up_visual_line};
+use rebon_width::{byte_offset_at_column, floor_grapheme_boundary, WidthStr};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::tui::app::AppState;
 
@@ -189,12 +191,13 @@ pub fn translate_key(key: &KeyEvent, app: &AppState) -> KeyAction {
         return KeyAction::Undo;
     }
 
-    if matches!(key.code, KeyCode::Char('o')) && key.modifiers.contains(KeyModifiers::CONTROL) {
-        return KeyAction::ToggleToolOutput;
-    }
-
-    if matches!(key.code, KeyCode::Char('e')) && key.modifiers.contains(KeyModifiers::CONTROL) {
-        return KeyAction::ShowAllOutput;
+    // 只响应首次按下，长按展开键时避免在滚动历史与详情屏之间反复切换。
+    if key.kind == KeyEventKind::Press && key.modifiers.contains(KeyModifiers::CONTROL) {
+        match key.code {
+            KeyCode::Char('o') => return KeyAction::ToggleToolOutput,
+            KeyCode::Char('e') => return KeyAction::ShowAllOutput,
+            _ => {}
+        }
     }
 
     if matches!(key.code, KeyCode::Char('b')) && key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -276,10 +279,7 @@ pub fn translate_key(key: &KeyEvent, app: &AppState) -> KeyAction {
             // the entire chip in one press.
             let (next_value, intended_cursor) =
                 if let Some((start, end)) = paste_ref_ending_at(&app.input, app.cursor_offset) {
-                    let mut next = String::with_capacity(app.input.len() - (end - start));
-                    next.push_str(&app.input[..start]);
-                    next.push_str(&app.input[end..]);
-                    (next, start)
+                    replace_input_range(&app.input, start, end, "")
                 } else {
                     splice_backspace(&app.input, app.cursor_offset)
                 };
@@ -335,7 +335,7 @@ pub fn translate_key(key: &KeyEvent, app: &AppState) -> KeyAction {
             let has_alt = key.modifiers.contains(KeyModifiers::ALT);
             let has_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
-            let cursor = clamp_cursor_offset(&app.input, app.cursor_offset);
+            let cursor = floor_grapheme_boundary(&app.input, app.cursor_offset);
             let prev_is_backslash = cursor > 0 && app.input[..cursor].ends_with('\\');
 
             if prev_is_backslash && !has_alt && !has_ctrl && !has_shift {
@@ -507,41 +507,31 @@ fn build_event_input(app: &AppState, ch: String, flags: KeyFlags) -> InputEventI
 }
 
 pub(crate) fn splice_char_str(input: &str, cursor: usize, ch: &str) -> (String, usize) {
-    let cursor = clamp_cursor_offset(input, cursor);
-    let mut next = String::with_capacity(input.len() + ch.len());
-    next.push_str(&input[..cursor]);
-    next.push_str(ch);
-    next.push_str(&input[cursor..]);
-    (next, cursor + ch.len())
+    let cursor = floor_grapheme_boundary(input, cursor);
+    replace_input_range(input, cursor, cursor, ch)
 }
 
 pub(crate) fn splice_backspace(input: &str, cursor: usize) -> (String, usize) {
-    let cursor = clamp_cursor_offset(input, cursor);
-    if cursor == 0 {
-        return (input.to_string(), 0);
-    }
-    let mut prev = cursor - 1;
-    while !input.is_char_boundary(prev) && prev > 0 {
-        prev -= 1;
-    }
-    let mut next = String::with_capacity(input.len().saturating_sub(cursor - prev));
-    next.push_str(&input[..prev]);
-    next.push_str(&input[cursor..]);
-    (next, prev)
+    let cursor = floor_grapheme_boundary(input, cursor);
+    replace_input_range(input, cursor_left(input, cursor), cursor, "")
 }
 
 pub(crate) fn splice_delete(input: &str, cursor: usize) -> (String, usize) {
-    let cursor = clamp_cursor_offset(input, cursor);
-    if cursor >= input.len() {
-        return (input.to_string(), cursor);
-    }
-    let mut end = cursor + 1;
-    while end < input.len() && !input.is_char_boundary(end) {
-        end += 1;
-    }
-    let mut next = String::with_capacity(input.len().saturating_sub(end - cursor));
-    next.push_str(&input[..cursor]);
+    let cursor = floor_grapheme_boundary(input, cursor);
+    replace_input_range(input, cursor, cursor_right(input, cursor), "")
+}
+
+fn replace_input_range(input: &str, start: usize, end: usize, insert: &str) -> (String, usize) {
+    let mut next = String::with_capacity(input.len() - (end - start) + insert.len());
+    next.push_str(&input[..start]);
+    next.push_str(insert);
     next.push_str(&input[end..]);
+    // 拼接处可能合成新字素，例如在两个表情之间插入 ZWJ。光标应落在合成结果之后。
+    let mut cursor = start + insert.len();
+    let boundary = floor_grapheme_boundary(&next, cursor);
+    if boundary != cursor {
+        cursor = cursor_right(&next, boundary);
+    }
     (next, cursor)
 }
 
@@ -550,7 +540,7 @@ pub(crate) fn splice_delete(input: &str, cursor: usize) -> (String, usize) {
 /// `[...Truncated text #N ...]`), return `Some((start, end))` of
 /// that chip.
 fn paste_ref_ending_at(input: &str, cursor: usize) -> Option<(usize, usize)> {
-    let cursor = clamp_cursor_offset(input, cursor);
+    let cursor = floor_grapheme_boundary(input, cursor);
     let before = &input[..cursor];
     // Find the last '[' before cursor
     let bracket_start = before.rfind('[')?;
@@ -570,31 +560,23 @@ fn paste_ref_ending_at(input: &str, cursor: usize) -> Option<(usize, usize)> {
 }
 
 pub fn cursor_left(input: &str, cursor: usize) -> usize {
-    let cursor = clamp_cursor_offset(input, cursor);
-    if cursor == 0 {
-        return 0;
-    }
-    let mut prev = cursor - 1;
-    while !input.is_char_boundary(prev) && prev > 0 {
-        prev -= 1;
-    }
-    prev
+    let cursor = floor_grapheme_boundary(input, cursor);
+    input[..cursor]
+        .grapheme_indices(true)
+        .next_back()
+        .map_or(0, |(offset, _)| offset)
 }
 
 pub fn cursor_right(input: &str, cursor: usize) -> usize {
-    let cursor = clamp_cursor_offset(input, cursor);
-    if cursor >= input.len() {
-        return input.len();
-    }
-    let mut next = cursor + 1;
-    while next < input.len() && !input.is_char_boundary(next) {
-        next += 1;
-    }
-    next
+    let cursor = floor_grapheme_boundary(input, cursor);
+    input[cursor..]
+        .graphemes(true)
+        .next()
+        .map_or(cursor, |symbol| cursor + symbol.len())
 }
 
 pub fn cursor_home(input: &str, cursor: usize) -> usize {
-    let cursor = clamp_cursor_offset(input, cursor);
+    let cursor = floor_grapheme_boundary(input, cursor);
     match input[..cursor].rfind('\n') {
         Some(nl) => nl + 1,
         None => 0,
@@ -602,9 +584,10 @@ pub fn cursor_home(input: &str, cursor: usize) -> usize {
 }
 
 pub fn cursor_end(input: &str, cursor: usize) -> usize {
-    let cursor = clamp_cursor_offset(input, cursor);
+    let cursor = floor_grapheme_boundary(input, cursor);
     match input[cursor..].find('\n') {
-        Some(offset) => cursor + offset,
+        // Windows 换行符是一个字素，End 不能停在 CR 与 LF 之间。
+        Some(offset) => floor_grapheme_boundary(input, cursor + offset),
         None => input.len(),
     }
 }
@@ -625,26 +608,11 @@ pub fn is_cursor_on_last_line(input: &str, cursor: usize) -> bool {
     }
 }
 
-/// Find the byte offset in `line` that corresponds to the given
-/// visual column. When the target falls in the middle of a wide
-/// character, returns the byte offset before that character.
-fn visual_col_to_byte(line: &str, target_col: usize) -> usize {
-    let mut col = 0usize;
-    for (byte_idx, ch) in line.char_indices() {
-        let w = WidthChar::width(ch).unwrap_or(0);
-        if col + w > target_col {
-            return byte_idx;
-        }
-        col += w;
-    }
-    line.len()
-}
-
 /// Move the cursor up by one logical line, preserving **visual column**
 /// (display width) instead of byte offset. Returns `None` if already
 /// on the first line.
 pub fn cursor_up_line(input: &str, cursor: usize) -> Option<usize> {
-    let cursor = clamp_cursor_offset(input, cursor);
+    let cursor = floor_grapheme_boundary(input, cursor);
     let current_line_start = match input[..cursor].rfind('\n') {
         Some(nl) => nl + 1,
         None => return None,
@@ -654,15 +622,15 @@ pub fn cursor_up_line(input: &str, cursor: usize) -> Option<usize> {
         Some(nl) => nl + 1,
         None => 0,
     };
-    let prev_line = &input[prev_line_start..current_line_start - 1];
-    Some(prev_line_start + visual_col_to_byte(prev_line, visual_col))
+    let prev_line = input[prev_line_start..current_line_start - 1].trim_end_matches('\r');
+    Some(prev_line_start + byte_offset_at_column(prev_line, visual_col))
 }
 
 /// Move the cursor down by one logical line, preserving **visual column**
 /// (display width) instead of byte offset. Returns `None` if already
 /// on the last line.
 pub fn cursor_down_line(input: &str, cursor: usize) -> Option<usize> {
-    let cursor = clamp_cursor_offset(input, cursor);
+    let cursor = floor_grapheme_boundary(input, cursor);
     let current_line_start = match input[..cursor].rfind('\n') {
         Some(nl) => nl + 1,
         None => 0,
@@ -677,154 +645,8 @@ pub fn cursor_down_line(input: &str, cursor: usize) -> Option<usize> {
         Some(offset) => next_line_start + offset,
         None => input.len(),
     };
-    let next_line = &input[next_line_start..next_line_end];
-    Some(next_line_start + visual_col_to_byte(next_line, visual_col))
-}
-
-pub fn cursor_up_visual_line(input: &str, cursor: usize, area_width: usize) -> Option<usize> {
-    let lines = prompt_visual_lines(input, area_width);
-    let (line_idx, visual_col) = locate_visual_cursor(input, cursor, &lines)?;
-    let target_idx = line_idx.checked_sub(1)?;
-    Some(visual_line_col_to_offset(
-        input,
-        lines[target_idx],
-        visual_col,
-    ))
-}
-
-pub fn cursor_down_visual_line(input: &str, cursor: usize, area_width: usize) -> Option<usize> {
-    let lines = prompt_visual_lines(input, area_width);
-    let (line_idx, visual_col) = locate_visual_cursor(input, cursor, &lines)?;
-    let target_idx = line_idx + 1;
-    if target_idx >= lines.len() {
-        return None;
-    }
-    Some(visual_line_col_to_offset(
-        input,
-        lines[target_idx],
-        visual_col,
-    ))
-}
-
-#[derive(Debug, Clone, Copy)]
-struct PromptVisualLine {
-    start: usize,
-    end: usize,
-}
-
-fn prompt_visual_lines(input: &str, area_width: usize) -> Vec<PromptVisualLine> {
-    let width = area_width.max(1);
-    let mut lines = Vec::new();
-    let mut logical_start = 0usize;
-
-    loop {
-        let logical_end = match input[logical_start..].find('\n') {
-            Some(offset) => logical_start + offset,
-            None => input.len(),
-        };
-        push_prompt_visual_lines(input, logical_start, logical_end, width, &mut lines);
-        if logical_end == input.len() {
-            break;
-        }
-        logical_start = logical_end + 1;
-    }
-
-    lines
-}
-
-fn push_prompt_visual_lines(
-    input: &str,
-    logical_start: usize,
-    logical_end: usize,
-    area_width: usize,
-    lines: &mut Vec<PromptVisualLine>,
-) {
-    if logical_start == logical_end {
-        lines.push(PromptVisualLine {
-            start: logical_start,
-            end: logical_end,
-        });
-        return;
-    }
-
-    let mut row_start = logical_start;
-    while row_start < logical_end {
-        let mut row_width = 0usize;
-        let mut last_whitespace: Option<(usize, usize)> = None;
-        let mut row_end = logical_end;
-        let mut next_row_start = logical_end;
-
-        for (relative_idx, ch) in input[row_start..logical_end].char_indices() {
-            let byte_idx = row_start + relative_idx;
-            let next_byte_idx = byte_idx + ch.len_utf8();
-            let ch_width = WidthChar::width(ch).unwrap_or(0);
-            if ch.is_whitespace() && row_width > 0 {
-                last_whitespace = Some((byte_idx, next_byte_idx));
-            }
-            if ch_width > 0 && row_width + ch_width > area_width {
-                if ch.is_whitespace() && row_width > 0 {
-                    row_end = byte_idx;
-                    next_row_start = next_byte_idx;
-                } else if let Some((whitespace_start, whitespace_end)) = last_whitespace {
-                    row_end = whitespace_start;
-                    next_row_start = whitespace_end;
-                } else if byte_idx == row_start {
-                    row_end = next_byte_idx;
-                    next_row_start = next_byte_idx;
-                } else {
-                    row_end = byte_idx;
-                    next_row_start = byte_idx;
-                }
-                break;
-            }
-            row_width += ch_width;
-        }
-
-        lines.push(PromptVisualLine {
-            start: row_start,
-            end: row_end,
-        });
-        row_start = next_row_start;
-    }
-}
-
-fn locate_visual_cursor(
-    input: &str,
-    cursor: usize,
-    lines: &[PromptVisualLine],
-) -> Option<(usize, usize)> {
-    let cursor = clamp_cursor_offset(input, cursor);
-    if let Some((idx, _)) = lines
-        .iter()
-        .enumerate()
-        .find(|(_, line)| line.start == cursor)
-    {
-        return Some((idx, 0));
-    }
-
-    for (idx, line) in lines.iter().enumerate() {
-        if cursor >= line.start && cursor <= line.end {
-            let visual_col = input[line.start..cursor].width();
-            return Some((idx, visual_col));
-        }
-    }
-
-    lines
-        .last()
-        .map(|line| (lines.len() - 1, input[line.start..line.end].width()))
-}
-
-fn visual_line_col_to_offset(input: &str, line: PromptVisualLine, target_col: usize) -> usize {
-    let mut col = 0usize;
-    for (relative_idx, ch) in input[line.start..line.end].char_indices() {
-        let byte_idx = line.start + relative_idx;
-        let ch_width = WidthChar::width(ch).unwrap_or(0);
-        if col + ch_width > target_col {
-            return byte_idx;
-        }
-        col += ch_width;
-    }
-    line.end
+    let next_line = input[next_line_start..next_line_end].trim_end_matches('\r');
+    Some(next_line_start + byte_offset_at_column(next_line, visual_col))
 }
 
 #[cfg(test)]
@@ -896,6 +718,17 @@ mod tests {
     }
 
     #[test]
+    fn windows_line_endings_are_never_split_by_edits_or_navigation() {
+        let text = "a\r\n中文";
+        assert_eq!(cursor_end(text, 0), 1);
+        assert_eq!(cursor_up_line(text, text.len()), Some(1));
+        assert_eq!(cursor_left(text, 3), 1);
+        assert_eq!(cursor_right(text, 1), 3);
+        assert_eq!(splice_backspace(text, 3), ("a中文".into(), 1));
+        assert_eq!(splice_delete(text, 1), ("a中文".into(), 1));
+    }
+
+    #[test]
     fn cursor_movement_respects_char_boundaries() {
         let s = "a你b";
         assert_eq!(cursor_right(s, 0), 1);
@@ -904,6 +737,22 @@ mod tests {
         assert_eq!(cursor_left(s, 5), 4);
         assert_eq!(cursor_left(s, 4), 1);
         assert_eq!(cursor_left(s, 1), 0);
+    }
+
+    #[test]
+    fn edits_and_arrows_treat_extended_graphemes_as_one_unit() {
+        for symbol in ["e\u{301}", "👩🏽‍💻", "🇨🇳", "❤️", "ｶﾞ"] {
+            let text = format!("前{symbol}后");
+            let start = "前".len();
+            let end = start + symbol.len();
+            assert_eq!(cursor_left(&text, end), start);
+            assert_eq!(cursor_right(&text, start), end);
+            assert_eq!(splice_delete(&text, start), ("前后".into(), start));
+            assert_eq!(splice_backspace(&text, end), ("前后".into(), start));
+        }
+        let (joined, cursor) = splice_char_str("👩💻", "👩".len(), "\u{200d}");
+        assert_eq!(joined, "👩‍💻");
+        assert_eq!(cursor, joined.len());
     }
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
@@ -1128,6 +977,20 @@ mod tests {
         let app = app_with_input("anything", 8);
         let action = translate_key(&key(KeyCode::Char('o'), KeyModifiers::CONTROL), &app);
         assert!(matches!(action, KeyAction::ToggleToolOutput));
+    }
+
+    #[test]
+    fn holding_output_shortcuts_does_not_toggle_the_screen_repeatedly() {
+        let app = app_with_input("测试", 0);
+        assert!(matches!(
+            translate_key(&key(KeyCode::Char('e'), KeyModifiers::CONTROL), &app),
+            KeyAction::ShowAllOutput
+        ));
+        for shortcut in ['o', 'e'] {
+            let mut repeated = key(KeyCode::Char(shortcut), KeyModifiers::CONTROL);
+            repeated.kind = KeyEventKind::Repeat;
+            assert!(matches!(translate_key(&repeated, &app), KeyAction::Ignored));
+        }
     }
 
     #[test]
@@ -1429,6 +1292,16 @@ mod tests {
         let s = "你好ab";
         assert_eq!(cursor_down_visual_line(s, 3, 4), Some(8));
         assert_eq!(cursor_up_visual_line(s, 8, 4), Some(3));
+    }
+
+    #[test]
+    fn logical_and_wrapped_arrows_return_the_same_grapheme_offset() {
+        let text = "abx\n👩🏽‍💻x";
+        let expected = "abx\n👩🏽‍💻".len();
+        assert_eq!(cursor_down_line(text, 2), Some(expected));
+        assert_eq!(cursor_down_visual_line(text, 2, 10), Some(expected));
+        assert_eq!(cursor_up_line(text, expected), Some(2));
+        assert_eq!(cursor_up_visual_line(text, expected, 10), Some(2));
     }
 
     #[test]

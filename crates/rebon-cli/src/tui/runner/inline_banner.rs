@@ -6,10 +6,11 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Widget};
 use rebon_permissions::PermissionMode;
 use rebon_tui::parse_theme_color;
-use rebon_width::WidthChar;
+use rebon_width::hard_wrapped_lines;
 
+use crate::tui::ambiguous_width::{border_set, decoration};
 use crate::tui::app::AppState;
-use crate::tui::runner::inline_commit_cursor::insert_before_cjk_safe;
+use crate::tui::inline_viewport::{self, InlineBackend};
 use crate::tui::wiring::TuiEngineSession;
 
 const RELEASE_NOTES_VERSION_FILE: &str = "cli-release-notes-version";
@@ -257,9 +258,9 @@ impl InlineStartupBanner {
         let fast_style = palette.fast;
         let mut spans = vec![
             Span::styled("Rebon", palette.brand),
-            Span::styled(" · ", palette.rule),
+            Span::styled(decoration(" · ", " / "), palette.rule),
             Span::styled(self.provider_display().to_string(), value_style),
-            Span::styled(" · ", palette.rule),
+            Span::styled(decoration(" · ", " / "), palette.rule),
             Span::styled(self.model_display().to_string(), value_style),
         ];
         if self.fast_mode {
@@ -277,14 +278,14 @@ impl InlineStartupBanner {
 
         let block = Block::default()
             .borders(Borders::ALL)
-            .border_set(ratatui::symbols::border::ROUNDED)
+            .border_set(border_set())
             .border_style(palette.border)
             .title(Line::from(vec![
                 Span::raw(" "),
                 Span::styled(BRAND_GLYPH, palette.glyph),
                 Span::raw(" "),
                 Span::styled("Rebon", palette.brand),
-                Span::styled(" · ", palette.rule),
+                Span::styled(decoration(" · ", " / "), palette.rule),
                 Span::styled(self.mode_display(), value_style),
                 Span::raw(" "),
             ]));
@@ -333,7 +334,7 @@ impl InlineStartupBanner {
 
         let block = Block::default()
             .borders(Borders::ALL)
-            .border_set(ratatui::symbols::border::ROUNDED)
+            .border_set(border_set())
             .border_style(palette.border)
             .title(Line::from(vec![
                 Span::raw(" "),
@@ -341,7 +342,14 @@ impl InlineStartupBanner {
                 Span::raw(" "),
                 Span::styled("Rebon", palette.brand),
                 Span::styled(format!(" v{} ", env!("CARGO_PKG_VERSION")), title_muted),
-            ]));
+            ]))
+            .title(
+                Line::from(vec![
+                    Span::styled(" F6 ", palette.command.add_modifier(Modifier::BOLD)),
+                    Span::styled("Agent terminals ", title_muted),
+                ])
+                .right_aligned(),
+            );
         let inner = block.inner(area);
         block.render(area, buf);
 
@@ -399,7 +407,11 @@ impl InlineStartupBanner {
         ])
         .render(chunks[0], buf);
 
-        let separator_text = if gap_width >= 3 { " │ " } else { "│" };
+        let separator_text = if gap_width >= 3 {
+            decoration(" │ ", " | ")
+        } else {
+            decoration("│", "|")
+        };
         Paragraph::new(
             (0..5)
                 .map(|_| Line::from(Span::styled(separator_text, palette.rule)))
@@ -455,27 +467,9 @@ impl PageBanner {
         if width == 0 {
             return Vec::new();
         }
-        let width = width as usize;
-        let mut lines = Vec::new();
-        for logical_line in self.name.split('\n') {
-            let mut line = String::new();
-            let mut line_width: usize = 0;
-            for ch in logical_line.chars() {
-                let ch_width = WidthChar::width(ch).unwrap_or(0);
-                if !line.is_empty() && line_width.saturating_add(ch_width) > width {
-                    lines.push(std::mem::take(&mut line));
-                    line_width = 0;
-                }
-                if line.is_empty() && ch_width > width {
-                    lines.push(ch.to_string());
-                    continue;
-                }
-                line.push(ch);
-                line_width = line_width.saturating_add(ch_width);
-            }
-            lines.push(line);
-        }
-        lines
+        hard_wrapped_lines(&self.name, usize::from(width))
+            .map(str::to_owned)
+            .collect()
     }
 
     pub(in crate::tui::runner) fn height_for_width(&self, width: u16) -> u16 {
@@ -672,46 +666,42 @@ fn action_line<'a>(
     ])
 }
 
-pub(super) fn prepare_inline_viewport_for_startup_banner<B: ratatui::backend::Backend>(
+pub(super) fn prepare_inline_viewport_for_startup_banner<B: InlineBackend>(
     terminal: &mut ratatui::Terminal<B>,
-) -> std::io::Result<u16> {
+) -> Result<u16, B::Error> {
     let size = terminal.size()?;
     if size.width == 0 || size.height == 0 {
         return Ok(0);
     }
     let insert_height = InlineStartupBanner::insert_height_for_size(size.width, size.height);
     let viewport_height = size.height.saturating_sub(insert_height).max(1);
-    terminal.set_viewport_height(viewport_height)?;
-    Ok(viewport_height)
+    inline_viewport::resize(terminal, viewport_height)
 }
 
-pub(in crate::tui::runner) fn prepare_inline_viewport_for_page_banner<
-    B: ratatui::backend::Backend,
->(
+pub(in crate::tui::runner) fn prepare_inline_viewport_for_page_banner<B: InlineBackend>(
     terminal: &mut ratatui::Terminal<B>,
     banner: &PageBanner,
-) -> std::io::Result<u16> {
+) -> Result<u16, B::Error> {
     let size = terminal.size()?;
     if size.width == 0 || size.height == 0 {
         return Ok(0);
     }
     let insert_height = banner.insert_height_for_size(size.width, size.height);
     let viewport_height = size.height.saturating_sub(insert_height).max(1);
-    terminal.set_viewport_height(viewport_height)?;
-    Ok(viewport_height)
+    inline_viewport::resize(terminal, viewport_height)
 }
 
-pub(in crate::tui::runner) fn emit_inline_page_banner<B: ratatui::backend::Backend>(
+pub(in crate::tui::runner) fn emit_inline_page_banner<B: InlineBackend>(
     terminal: &mut ratatui::Terminal<B>,
     banner: &PageBanner,
-) -> std::io::Result<()> {
+) -> Result<(), B::Error> {
     let size = terminal.size()?;
     let insert_height = banner.insert_height_for_size(size.width, size.height);
     if insert_height == 0 {
         return Ok(());
     }
     let banner_height = banner.height_for_width(size.width).min(insert_height);
-    insert_before_cjk_safe(terminal, insert_height, |buf| {
+    inline_viewport::insert(terminal, insert_height, |buf| {
         banner.render(
             Rect {
                 height: banner_height.min(buf.area.height),
@@ -724,7 +714,7 @@ pub(in crate::tui::runner) fn emit_inline_page_banner<B: ratatui::backend::Backe
 
 /// Emit an already-built startup banner — the session's, or the preview's
 /// while there is no session yet.
-pub(super) fn emit_inline_startup_banner_from<B: ratatui::backend::Backend>(
+pub(super) fn emit_inline_startup_banner_from<B: InlineBackend>(
     terminal: &mut ratatui::Terminal<B>,
     banner: &InlineStartupBanner,
 ) -> anyhow::Result<()> {
@@ -735,7 +725,7 @@ pub(super) fn emit_inline_startup_banner_from<B: ratatui::backend::Backend>(
         return Ok(());
     }
     let banner_height = InlineStartupBanner::height_for_width(width).min(insert_height);
-    insert_before_cjk_safe(terminal, insert_height, |buf| {
+    inline_viewport::insert(terminal, insert_height, |buf| {
         let area = Rect {
             height: banner_height.min(buf.area.height),
             ..buf.area
@@ -752,14 +742,19 @@ pub(super) fn emit_inline_startup_banner_from<B: ratatui::backend::Backend>(
     }
     Ok(())
 }
-pub(super) fn refresh_inline_startup_banner<B: ratatui::backend::Backend>(
+pub(super) fn refresh_inline_startup_banner<B: InlineBackend>(
     terminal: &mut ratatui::Terminal<B>,
     banner: &InlineStartupBanner,
 ) -> anyhow::Result<u16> {
-    terminal.backend_mut().clear()?;
-    terminal.backend_mut().set_cursor_position((0, 0))?;
-    terminal.reseed_inline_viewport_after_clear()?;
-    let height = prepare_inline_viewport_for_startup_banner(terminal)?;
+    // 空会话切换提供方或缩放时，只重绘启动横幅和输入框，不触碰更早的 shell 输出。
+    let previous = terminal.get_frame().area();
+    let size = terminal.size()?;
+    let old_height = InlineStartupBanner::height_for_width(previous.width)
+        .saturating_add(InlineStartupBanner::BOTTOM_GAP);
+    let top = previous.y.saturating_sub(old_height);
+    let new_height = InlineStartupBanner::insert_height_for_size(size.width, size.height);
+    let live = previous.height.min(size.height.saturating_sub(new_height));
+    let height = inline_viewport::rewind(terminal, top, live)?;
     emit_inline_startup_banner_from(terminal, banner)?;
     Ok(height)
 }
@@ -767,6 +762,7 @@ pub(super) fn refresh_inline_startup_banner<B: ratatui::backend::Backend>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::buffer::CellWidth;
     fn buffer_text(buf: &ratatui::buffer::Buffer) -> String {
         let area = buf.area;
         let mut out = String::new();
@@ -775,7 +771,7 @@ mod tests {
             while x < area.x.saturating_add(area.width) {
                 let cell = &buf[(x, y)];
                 out.push_str(cell.symbol());
-                x += rebon_width::str_width(cell.symbol()).max(1) as u16;
+                x += cell.cell_width().max(1);
             }
             out.push('\n');
         }
@@ -808,18 +804,11 @@ mod tests {
     #[test]
     fn prepare_inline_viewport_for_startup_banner_places_inserted_banner_at_top() {
         let backend = ratatui::backend::TestBackend::new(80, 20);
-        let mut terminal = ratatui::Terminal::with_options(
-            backend,
-            ratatui::TerminalOptions {
-                viewport: ratatui::Viewport::Inline(4),
-            },
-        )
-        .expect("inline terminal constructs");
-        terminal
-            .insert_before(16, |buf| {
-                Paragraph::new(vec![Line::raw("history"); 16]).render(buf.area, buf);
-            })
-            .expect("move inline viewport to bottom");
+        let mut terminal = inline_viewport::open(backend, 4).expect("inline terminal constructs");
+        inline_viewport::insert(&mut terminal, 16, |buf| {
+            Paragraph::new(vec![Line::raw("history"); 16]).render(buf.area, buf);
+        })
+        .expect("move inline viewport to bottom");
         assert_eq!(terminal.get_frame().area().y, 16);
 
         let prepared_height = prepare_inline_viewport_for_startup_banner(&mut terminal)
@@ -827,7 +816,7 @@ mod tests {
         assert_eq!(prepared_height, 12);
         assert_eq!(terminal.get_frame().area(), Rect::new(0, 8, 80, 12));
 
-        insert_before_cjk_safe(&mut terminal, 8, |buf| {
+        inline_viewport::insert(&mut terminal, 8, |buf| {
             let area = Rect {
                 height: 7,
                 ..buf.area
@@ -857,13 +846,7 @@ mod tests {
     #[test]
     fn refresh_inline_banner_replaces_old_values_without_duplicate_rows() {
         for width in [60, 120] {
-            let mut terminal = ratatui::Terminal::with_options(
-                ratatui::backend::TestBackend::new(width, 24),
-                ratatui::TerminalOptions {
-                    viewport: ratatui::Viewport::Inline(4),
-                },
-            )
-            .unwrap();
+            let mut terminal = full_width_terminal(width, 24);
             let mut banner = InlineStartupBanner {
                 provider: "old-provider".into(),
                 model: "old-model".into(),
@@ -942,6 +925,7 @@ mod tests {
         let rendered = buffer_text(&buf);
 
         assert!(rendered.contains("╭ ✻ Rebon v"), "{rendered}");
+        assert!(rendered.contains("F6 Agent terminals"), "{rendered}");
         assert!(rendered.contains("Session"), "{rendered}");
         assert!(rendered.contains("mode       normal"), "{rendered}");
         assert!(!rendered.contains("Rebon Agent"), "{rendered}");
@@ -970,13 +954,7 @@ mod tests {
         width: u16,
         height: u16,
     ) -> ratatui::Terminal<ratatui::backend::TestBackend> {
-        ratatui::Terminal::with_options(
-            ratatui::backend::TestBackend::new(width, height),
-            ratatui::TerminalOptions {
-                viewport: ratatui::Viewport::Inline(4),
-            },
-        )
-        .unwrap()
+        inline_viewport::open(ratatui::backend::TestBackend::new(width, height), 4).unwrap()
     }
 
     #[test]
@@ -1063,13 +1041,9 @@ mod tests {
         );
         banner.release_notes = SAMPLE_NOTES.to_vec();
         for (width, height) in [(20, 24), (45, 24), (120, 6)] {
-            let mut terminal = ratatui::Terminal::with_options(
-                ratatui::backend::TestBackend::new(width, height),
-                ratatui::TerminalOptions {
-                    viewport: ratatui::Viewport::Inline(1),
-                },
-            )
-            .unwrap();
+            let mut terminal =
+                inline_viewport::open(ratatui::backend::TestBackend::new(width, height), 1)
+                    .unwrap();
             emit_inline_startup_banner_from(&mut terminal, &banner).unwrap();
             assert!(!buffer_text(terminal.backend().buffer()).contains("Release Notes"));
             assert!(!home.path().join(RELEASE_NOTES_VERSION_FILE).exists());
@@ -1354,24 +1328,12 @@ mod tests {
     #[test]
     fn page_banner_reseed_places_banner_at_top_and_viewport_below_it() {
         let backend = ratatui::backend::TestBackend::new(80, 20);
-        let mut terminal = ratatui::Terminal::with_options(
-            backend,
-            ratatui::TerminalOptions {
-                viewport: ratatui::Viewport::Inline(4),
-            },
-        )
-        .expect("inline terminal constructs");
-        terminal
-            .insert_before(10, |buf| {
-                Paragraph::new(vec![Line::raw("old-page"); 10]).render(buf.area, buf);
-            })
-            .expect("seed old page");
-        terminal
-            .set_cursor_position(ratatui::layout::Position::ORIGIN)
-            .expect("home cursor after clear");
-        terminal
-            .reseed_inline_viewport_after_clear()
-            .expect("reseed cleared viewport");
+        let mut terminal = inline_viewport::open(backend, 4).expect("inline terminal constructs");
+        inline_viewport::insert(&mut terminal, 10, |buf| {
+            Paragraph::new(vec![Line::raw("old-page"); 10]).render(buf.area, buf);
+        })
+        .expect("seed old page");
+        inline_viewport::rewind(&mut terminal, 0, 1).expect("reset page");
 
         let banner = PageBanner::new("Agent: Beta");
         let prepared = prepare_inline_viewport_for_page_banner(&mut terminal, &banner)

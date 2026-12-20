@@ -31,6 +31,11 @@ pub fn default_config_home_dir() -> PathBuf {
     config_home_with_env(|name| std::env::var_os(name)).unwrap_or_else(|| PathBuf::from(".rebon"))
 }
 
+/// 同一用户的终端确认收件箱。转发端和文件工具的保护规则必须指向同一路径。
+pub fn terminal_attention_dir() -> PathBuf {
+    default_config_home_dir().join("terminal-attention-v1")
+}
+
 /// Resolve the config home from an injected environment reader.
 ///
 /// `None` means no override was set *and* no platform home could be found.

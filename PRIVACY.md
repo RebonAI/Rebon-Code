@@ -93,6 +93,18 @@ All of it stays on your disk, unencrypted and readable by you:
 - `~/.rebon/sessions/` — full transcripts
 - `~/.rebon/skills/`, `~/.rebon/agents/`, `~/.rebon/memory/` — your assets
 - `$REBON_LOG_DIR/rebon.log` — the TUI log
+- `~/.rebon/terminal-attention-v1/` — temporary, local records shared with
+  Rebon Desktop. Live terminal registrations contain a random ID, the agent and
+  session label, absolute working directory and status. They omit terminal input
+  and screen contents. Separate requests can include prompt text,
+  a proposed command or file edit, and available choices. Desktop sends back
+  a selected option index. Brief delivery receipts for nested terminals
+  contain only the request ID and write status. The terminal withdraws the request on answer,
+  replacement or normal exit. Files left by a crash are ignored once the
+  process lock is released. Use `rebon terminals --no-desktop` or start Rebon
+  with `REBON_TERMINAL_LOCAL_ONLY=1` to disable registration and forwarding.
+
+Each external CLI you start controls its own network requests and local history.
 
 Nothing here is uploaded, synced, or backed up anywhere by Rebon. Deleting
 the directory is a complete uninstall of your data.

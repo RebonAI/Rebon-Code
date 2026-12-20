@@ -1,4 +1,5 @@
 use super::*;
+use rebon_message_tui::widget_subtree::{line_content, wrap_terminal_text};
 
 #[allow(dead_code)]
 pub(super) fn tool_status_label(status: ToolCallStatus) -> &'static str {
@@ -35,206 +36,178 @@ pub(super) fn is_image_generation_tool(name: &str) -> bool {
     matches!(name, "ImageGeneration" | "image_generation")
 }
 
-/// Strip OSC-8 wrappers before layout. Hyperlink metadata is attached to
-/// rendered cells after the visible text has been painted.
-pub(super) fn strip_osc8_sequences(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek().copied() == Some(']') {
-            chars.next();
-            if chars.next() == Some('8') && chars.next() == Some(';') && chars.next() == Some(';') {
-                for ch in chars.by_ref() {
-                    if ch == '\x07' {
-                        break;
-                    }
+/// 先去掉 OSC-8，再用可见文本的字节偏移标注完整链接。BEL 与 ST 都是合法结束符。
+fn parse_osc8(text: &str, mut link: impl FnMut(usize, usize, &str)) -> String {
+    let mut visible = String::with_capacity(text.len());
+    let mut active = None;
+    let mut rest = text;
+    while let Some((before, sequence)) = rest.split_once("\x1b]8;") {
+        visible.push_str(before);
+        let Some((end, len)) = sequence
+            .match_indices(['\x07', '\x1b'])
+            .find_map(|(i, ch)| {
+                if ch == "\x07" {
+                    Some((i, 1))
+                } else if sequence[i..].starts_with("\x1b\\") {
+                    Some((i, 2))
+                } else {
+                    None
                 }
-                continue;
+            })
+        else {
+            // 未结束的控制序列不能把残缺的目标地址漏到屏幕上。
+            return visible;
+        };
+        rest = &sequence[end + len..];
+        let Some((_, target)) = sequence[..end].split_once(';') else {
+            active = None;
+            continue;
+        };
+        if target.is_empty() {
+            if let Some((start, url)) = active.take() {
+                link(start, visible.len(), url);
             }
+        } else {
+            active = Some((visible.len(), target));
         }
-        out.push(ch);
     }
-    out
+    visible.push_str(rest);
+    visible
 }
 
 pub(super) fn wrap_height_visible(text: &str, width: u16) -> u16 {
-    wrap_height(&strip_osc8_sequences(text), width)
+    if text.contains("\x1b]8;") {
+        wrap_height(&parse_osc8(text, |_, _, _| {}), width)
+    } else {
+        wrap_height(text, width)
+    }
 }
 
-pub(super) fn string_display_width_without_osc8(text: &str) -> u16 {
-    WidthStr::width(strip_osc8_sequences(text).as_str()) as u16
-}
-
-/// Attach hyperlink metadata to already-rendered cells. The Crossterm
-/// backend emits OSC-8 separately from the visible symbol, so hyperlink
-/// control bytes never participate in ratatui's width or diff calculations.
 pub(super) fn apply_line_hyperlinks(lines: &[Line<'_>], area: Rect, buf: &mut Buffer) {
-    if area.height == 0 || area.width == 0 {
+    if area.is_empty()
+        || !lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .any(|span| span.content.contains("\x1b]8;"))
+    {
         return;
     }
 
-    let mut y = area.y;
-    let mut x = area.x;
-    let right = area.x.saturating_add(area.width);
-    let bottom = area.y.saturating_add(area.height);
-
-    for line in lines {
-        for span in &line.spans {
-            let content = span.content.as_ref();
-            let mut rest = content;
-            while let Some(start) = rest.find("\x1b]8;;") {
-                let after_start = &rest[start + "\x1b]8;;".len()..];
-                let Some(end_url) = after_start.find('\x07') else {
-                    break;
-                };
-                let url = &after_start[..end_url];
-                let after_url = &after_start[end_url + 1..];
-                let Some(close_rel) = after_url.find("\x1b]8;;\x07") else {
-                    break;
-                };
-                let display = &after_url[..close_rel];
-                let before = &rest[..start];
-                x = x.saturating_add(string_display_width_without_osc8(before));
-                let start_x = x;
-                let display_width = string_display_width_without_osc8(display);
-                if display_width > 0 && y < bottom && start_x < right {
-                    let end_x = start_x
-                        .saturating_add(display_width.saturating_sub(1))
-                        .min(right.saturating_sub(1));
-                    for cell_x in start_x..=end_x {
-                        if let Some(cell) = buf.cell_mut((cell_x, y)) {
-                            cell.set_hyperlink(url);
-                        }
-                    }
-                }
-                x = x.saturating_add(display_width);
-                rest = &after_url[close_rel + "\x1b]8;;\x07".len()..];
-            }
-            x = x.saturating_add(string_display_width_without_osc8(rest));
-        }
-        y = y.saturating_add(1);
-        if y >= bottom {
-            break;
-        }
-        x = area.x;
-    }
+    let mut links = Vec::new();
+    let plain = lines
+        .iter()
+        .enumerate()
+        .map(|(line, source)| {
+            let visible = parse_osc8(&line_content(source), |start_byte, end_byte, target| {
+                links.push(rebon_message_tui::HyperlinkRange {
+                    line,
+                    start_byte,
+                    end_byte,
+                    target: target.to_owned(),
+                });
+            });
+            let mut plain = Line::raw(visible);
+            plain.alignment = source.alignment;
+            plain
+        })
+        .collect::<Vec<_>>();
+    paint_hyperlinks(&plain, &links, area, buf);
 }
 
 pub(super) fn apply_markdown_hyperlink_layers(
     layers: &[rebon_message_tui::HyperlinkPaintLayer],
     buf: &mut Buffer,
 ) {
-    const MARKER: Color = Color::Indexed(1);
-
     for layer in layers {
-        if layer.area.width == 0 || layer.area.height == 0 {
-            continue;
-        }
-        for hyperlink in &layer.hyperlinks {
-            let Some(target) = terminal_hyperlink_target(&hyperlink.target) else {
-                continue;
-            };
-            let Some(mask_text) = hyperlink_mask_text(&layer.text, hyperlink, MARKER) else {
-                continue;
-            };
-            let mask_area = Rect::new(0, 0, layer.area.width, layer.area.height);
-            let mut mask = Buffer::empty(mask_area);
-            Paragraph::new(mask_text)
-                .wrap(Wrap { trim: false })
-                .render(mask_area, &mut mask);
-
-            for mask_y in 0..layer.area.height {
-                let mut run_start = None;
-                let mut marked_until = 0;
-                for mask_x in 0..=layer.area.width {
-                    let marked = if mask_x < layer.area.width {
-                        let cell = &mask[(mask_x, mask_y)];
-                        if cell.fg == MARKER {
-                            let symbol_width = WidthStr::width(cell.symbol()).max(1) as u16;
-                            marked_until = marked_until.max(mask_x.saturating_add(symbol_width));
-                        }
-                        mask_x < marked_until
-                    } else {
-                        false
-                    };
-                    match (run_start, marked) {
-                        (None, true) => run_start = Some(mask_x),
-                        (Some(start), false) => {
-                            patch_hyperlink_cell_run(
-                                buf,
-                                layer.area.x.saturating_add(start),
-                                layer.area.x.saturating_add(mask_x.saturating_sub(1)),
-                                layer.area.y.saturating_add(mask_y),
-                                &target,
-                            );
-                            run_start = None;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
+        paint_hyperlinks(&layer.text.lines, &layer.hyperlinks, layer.area, buf);
     }
 }
 
-fn hyperlink_mask_text(
-    text: &ratatui::text::Text<'static>,
-    hyperlink: &rebon_message_tui::HyperlinkRange,
-    marker: Color,
-) -> Option<ratatui::text::Text<'static>> {
-    let line = text.lines.get(hyperlink.line)?;
-    let visible = line
-        .spans
-        .iter()
-        .map(|span| span.content.as_ref())
-        .collect::<String>();
-    if hyperlink.start_byte >= hyperlink.end_byte
-        || hyperlink.end_byte > visible.len()
-        || !visible.is_char_boundary(hyperlink.start_byte)
-        || !visible.is_char_boundary(hyperlink.end_byte)
-    {
-        return None;
-    }
+/// 工具卡和 Markdown 都按原矩形重新排一次带索引的遮罩。长链接换行时，
+/// 只在真正画出字素的格子上附加控制序列，不改宽字符的后续占位格。
+fn paint_hyperlinks(
+    lines: &[Line<'_>],
+    links: &[rebon_message_tui::HyperlinkRange],
+    area: Rect,
+    buf: &mut Buffer,
+) {
+    use ratatui::buffer::{CellDiffOption, CellWidth};
+    use std::num::NonZeroU16;
 
-    let lines = text
-        .lines
-        .iter()
-        .enumerate()
-        .map(|(line_index, line)| {
-            let content = line
-                .spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect::<String>();
-            if line_index != hyperlink.line {
-                return Line::raw(content);
-            }
-            Line::from(vec![
-                Span::raw(content[..hyperlink.start_byte].to_string()),
-                Span::styled(
-                    content[hyperlink.start_byte..hyperlink.end_byte].to_string(),
-                    Style::new().fg(marker),
-                ),
-                Span::raw(content[hyperlink.end_byte..].to_string()),
-            ])
-        })
-        .collect::<Vec<_>>();
-    Some(ratatui::text::Text::from(lines))
-}
-
-fn patch_hyperlink_cell_run(buf: &mut Buffer, start_x: u16, end_x: u16, y: u16, target: &str) {
-    if start_x > end_x || !buf.area().contains((start_x, y).into()) {
+    if area.is_empty() || links.is_empty() {
         return;
     }
-    for x in start_x..=end_x {
-        if let Some(cell) = buf.cell_mut((x, y)) {
-            cell.set_hyperlink(target);
+    let mut links = links
+        .iter()
+        .filter_map(|link| terminal_hyperlink_target(&link.target).map(|target| (link, target)))
+        .collect::<Vec<_>>();
+    links.sort_unstable_by_key(|(link, _)| (link.line, link.start_byte));
+
+    // Indexed 色只存在于遮罩，单次排版最多标记 256 个不同的链接。
+    for batch in links.chunks(256) {
+        let mut remaining = batch.iter().enumerate().peekable();
+        let masked_lines = lines
+            .iter()
+            .enumerate()
+            .map(|(row, line)| {
+                let text = line_content(line);
+                let mut spans = Vec::new();
+                let mut offset = 0;
+                while let Some((index, (link, _))) =
+                    remaining.next_if(|(_, (link, _))| link.line == row)
+                {
+                    let Some(label) = text.get(link.start_byte..link.end_byte) else {
+                        continue;
+                    };
+                    if label.is_empty() || link.start_byte < offset {
+                        continue;
+                    }
+                    if offset < link.start_byte {
+                        spans.push(Span::raw(text[offset..link.start_byte].to_owned()));
+                    }
+                    spans.push(Span::styled(
+                        label.to_owned(),
+                        Style::new().fg(Color::Indexed(index as u8)),
+                    ));
+                    offset = link.end_byte;
+                }
+                if offset < text.len() {
+                    spans.push(Span::raw(text[offset..].to_owned()));
+                }
+                let mut masked = Line::from(spans);
+                masked.alignment = line.alignment;
+                masked
+            })
+            .collect::<Vec<_>>();
+        let mut mask = Buffer::empty(area);
+        let wrapped = wrap_terminal_text(masked_lines.into(), area.width);
+        Paragraph::new(wrapped).render(area, &mut mask);
+
+        for (i, mark) in mask.content.iter().enumerate() {
+            let Color::Indexed(index) = mark.fg else {
+                continue;
+            };
+            let Some(cell) = buf.cell_mut(mask.pos_of(i)) else {
+                continue;
+            };
+            if cell.symbol() != mark.symbol() || cell.symbol().chars().any(char::is_control) {
+                continue;
+            }
+            let Some(width) = NonZeroU16::new(cell.cell_width()) else {
+                continue;
+            };
+            let target = &batch[usize::from(index)].1;
+            // 每格独立闭合，局部重绘或只变更 URL 时也不会把链接延伸到相邻字符。
+            let linked = rebon_shell::create_hyperlink(target, Some(cell.symbol()), true);
+            cell.set_symbol(&linked)
+                .set_diff_option(CellDiffOption::ForcedWidth(width));
         }
     }
 }
 
 fn terminal_hyperlink_target(target: &str) -> Option<String> {
-    if target.is_empty() || target.chars().any(char::is_control) {
+    // 每个可点击字素都要附带一次 URL，限制异常长的目标，仍显示原标签。
+    if target.is_empty() || target.len() > 4096 || target.chars().any(char::is_control) {
         return None;
     }
     if !target.chars().any(char::is_whitespace)
@@ -245,73 +218,41 @@ fn terminal_hyperlink_target(target: &str) -> Option<String> {
                 .get(..7)
                 .is_some_and(|p| p.eq_ignore_ascii_case("http://")))
     {
-        return Some(target.to_owned());
+        let url = url::Url::parse(target).ok()?;
+        return url.has_host().then(|| target.to_owned());
     }
-    if target
+    let url = if target
         .get(..5)
         .is_some_and(|p| p.eq_ignore_ascii_case("file:"))
     {
         if target.chars().any(char::is_whitespace) {
             return None;
         }
-        let url = url::Url::parse(target).ok()?;
-        // Do not turn remote file shares into implicitly trusted local links.
-        if url
-            .host_str()
-            .is_some_and(|host| !host.eq_ignore_ascii_case("localhost"))
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || url.to_file_path().is_err()
-        {
-            return None;
-        }
-        return Some(url.to_string());
+        url::Url::parse(target).ok()?
+    } else {
+        url::Url::from_file_path(target).ok()?
+    };
+    // 显式文件 URL 和由本地绝对路径转换的 URL 都要排除远程共享。
+    if url
+        .host_str()
+        .is_some_and(|host| !host.eq_ignore_ascii_case("localhost"))
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.to_file_path().is_err()
+    {
+        return None;
     }
-    super::file_url::file_path_url(std::path::Path::new(target))
-}
-
-#[cfg(test)]
-mod hyperlink_target_tests {
-    use super::terminal_hyperlink_target;
-
-    #[test]
-    fn local_file_targets_are_safe_and_encoded() {
-        let path = std::env::current_dir().unwrap().join("recording #1.mp4");
-        let target = terminal_hyperlink_target(path.to_str().unwrap()).unwrap();
-        assert!(target.starts_with("file:"));
-        assert!(target.contains("%20%23"));
-        assert_eq!(terminal_hyperlink_target(&target), Some(target.clone()));
-    }
-
-    #[test]
-    fn unsafe_or_relative_targets_are_rejected() {
-        for target in [
-            "javascript:alert(1)",
-            "relative/video.mp4",
-            "file://remote/video.mp4",
-            "file:///video.mp4#fragment",
-            "file:///video\u{1b}x",
-            "https://host/a b",
-        ] {
-            assert_eq!(terminal_hyperlink_target(target), None, "{target:?}");
-        }
-    }
+    Some(url.to_string())
 }
 
 pub(super) fn strip_osc8_from_lines(lines: &[Line<'static>]) -> Vec<Line<'static>> {
-    lines
-        .iter()
-        .map(|line| {
-            Line::from(
-                line.spans
-                    .iter()
-                    .map(|span| {
-                        Span::styled(strip_osc8_sequences(span.content.as_ref()), span.style)
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .collect()
+    let mut plain = lines.to_vec();
+    for span in plain.iter_mut().flat_map(|line| &mut line.spans) {
+        if span.content.contains("\x1b]8;") {
+            span.content = parse_osc8(&span.content, |_, _, _| {}).into();
+        }
+    }
+    plain
 }
 
 // Compact JSON value formatting moved to the shared `rebon-render` so
@@ -445,4 +386,36 @@ pub(super) fn agent_final_text_lines(raw_output: &HashMap<String, Value>) -> Vec
         .map(|text| text.lines().map(str::to_string).collect::<Vec<_>>())
         .filter(|lines| lines.iter().any(|line| !line.trim().is_empty()))
         .unwrap_or_else(|| vec![agent_final_summary_line(raw_output)])
+}
+
+#[cfg(test)]
+mod hyperlink_target_tests {
+    use super::terminal_hyperlink_target;
+
+    #[test]
+    fn local_file_targets_are_safe_and_encoded() {
+        let path = std::env::current_dir().unwrap().join("recording #1.mp4");
+        let target = terminal_hyperlink_target(path.to_str().unwrap()).unwrap();
+        assert!(target.starts_with("file:"));
+        assert!(target.contains("%20%23"));
+        assert_eq!(terminal_hyperlink_target(&target), Some(target.clone()));
+    }
+
+    #[test]
+    fn unsafe_or_relative_targets_are_rejected() {
+        for target in [
+            "javascript:alert(1)",
+            "relative/video.mp4",
+            "file://remote/video.mp4",
+            "file:///video.mp4#fragment",
+            "file:///video\u{1b}x",
+            "https://host/a b",
+            "https://",
+            "https://host/\u{7}a",
+            "https://host/\u{1b}]52;c;bad",
+            r"\\server\share\remote.txt",
+        ] {
+            assert_eq!(terminal_hyperlink_target(target), None, "{target:?}");
+        }
+    }
 }

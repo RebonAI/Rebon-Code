@@ -1,12 +1,8 @@
-//! Small prompt-input helpers: UTF-8 boundary cursor clamping.
+//! 提示输入、粘贴和历史恢复使用统一的光标边界。
 
-/// Clamp a byte cursor to the nearest UTF-8 character boundary at or before it.
+/// 将字节偏移向前对齐到完整字素簇，保持与输入框绘制和方向键导航一致。
 pub fn clamp_cursor_offset(input: &str, requested: usize) -> usize {
-    let mut cursor = requested.min(input.len());
-    while cursor > 0 && !input.is_char_boundary(cursor) {
-        cursor -= 1;
-    }
-    cursor
+    rebon_width::floor_grapheme_boundary(input, requested)
 }
 
 #[cfg(test)]
@@ -25,5 +21,8 @@ mod tests {
         assert_eq!(clamp_cursor_offset("你a", 2), 0);
         assert_eq!(clamp_cursor_offset("你a", 3), 3);
         assert_eq!(clamp_cursor_offset("你a", 4), 4);
+        assert_eq!(clamp_cursor_offset("ae\u{301}b", 2), 1);
+        assert_eq!(clamp_cursor_offset("a👩‍💻b", "a👩".len()), 1);
+        assert_eq!(clamp_cursor_offset("a\r\nb", 2), 1);
     }
 }

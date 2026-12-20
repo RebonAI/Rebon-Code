@@ -48,6 +48,8 @@ pub(in crate::tui::runner) fn render_transcript_area(
         app.is_loading,
         rebon_tui::TranscriptRenderExtras {
             leading_segment_margin: false,
+            // 详情页沿用内联历史的可见行，避免展开后已显示的独立步骤反而消失。
+            render_thinking_only_rows: app.ui_mode == crate::ui_config::UiMode::Inline,
             force_verbose_edit_tool_previews: true,
             ..transcript_render_extras(
                 app.foregrounded_task_id.as_deref(),
@@ -69,10 +71,9 @@ pub(in crate::tui::runner) fn render_transcript_area(
             .get(anchor.row_index)
             .and_then(rebon_tui::Message::sticky_anchor_preview_text)
     });
-    let vh = area.height as usize;
-    if app.follow_transcript_tail {
-        app.scroll_offset = result.total_lines.saturating_sub(vh);
-    }
+    // 展开、收起或重排后，下一次滚动必须从本帧实际绘制的位置起算。
+    app.scroll_offset =
+        effective_scroll.min(result.total_lines.saturating_sub(area.height as usize));
 
     // ── Selection scroll compensation ────────────────────────────
     // Detect scroll delta (from keyboard scroll, mouse wheel, or

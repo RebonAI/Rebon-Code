@@ -81,34 +81,51 @@ pub(in crate::tui::runner) fn landing_prompt_width(width: u16) -> u16 {
     }
 }
 
-pub(in crate::tui::runner) fn render_landing_logo(frame: &mut Frame, area: Rect, elapsed_ms: u64) {
+fn render_landing_logo(frame: &mut Frame, area: Rect, elapsed_ms: u64, status: &StatusBarInfo<'_>) {
     if area.width == 0 || area.height == 0 {
         return;
     }
 
     let ds = rebon_design_system::theme::get_active_theme();
-    let asterisk_frame = animated_asterisk_state(false, elapsed_ms);
+    let asterisk_frame = animated_asterisk_state(!crate::tui::effects::enabled(), elapsed_ms);
     let rgb = asterisk_frame.color;
     let asterisk_color = Color::Rgb(rgb.r, rgb.g, rgb.b);
     let brand_color = parse_theme_color(ds.rebon);
 
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
+    let logo = Line::from(vec![
+        Span::styled(
+            " ✻",
+            Style::default()
+                .fg(asterisk_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            " Rebon",
+            Style::default()
+                .fg(brand_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ]);
+    frame.render_widget(logo, area);
+    if area.width >= 31 {
+        let waiting =
+            status.footer_action_hint == Some(super::super::status_bar::TERMINAL_REQUEST_HINT);
+        let (label, tone) = if waiting {
+            (" needs input ", ds.warning)
+        } else {
+            (" Agent terminals ", ds.rebon)
+        };
+        let badge = Line::from(vec![
             Span::styled(
-                "*",
-                Style::default()
-                    .fg(asterisk_color)
-                    .add_modifier(Modifier::BOLD),
+                " F6",
+                rebon_tui::chip_style(tone).add_modifier(Modifier::BOLD),
             ),
-            Span::styled(
-                " Rebon",
-                Style::default()
-                    .fg(brand_color)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ])),
-        area,
-    );
+            Span::styled(label, rebon_tui::chip_style(tone)),
+            Span::raw(" "),
+        ])
+        .right_aligned();
+        frame.render_widget(badge, area);
+    }
 }
 
 pub(in crate::tui::runner) fn render_landing_prompt_surface(
@@ -132,6 +149,7 @@ pub(in crate::tui::runner) fn render_landing_prompt_surface(
             frame,
             Rect::new(area.x, area.y, area.width, logo_height),
             elapsed_ms,
+            status,
         );
     }
 

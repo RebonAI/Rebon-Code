@@ -7,6 +7,9 @@ use crate::message::{
 use crate::StreamingToolUse;
 use serde_json::json;
 
+/// 同一进程只共享一套主题。切换明暗的测试和对比前后帧颜色的测试须互斥。
+pub(super) static THEME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub(crate) fn new_buf(w: u16, h: u16) -> Buffer {
     Buffer::empty(Rect::new(0, 0, w, h))
 }

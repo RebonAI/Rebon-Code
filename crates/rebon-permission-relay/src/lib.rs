@@ -32,6 +32,13 @@
 //!
 //! Both halves are here because one writes what the other reads: the hook
 //! ([`run_hook`]) and the app ([`pending`], [`answer`]).
+//!
+//! [`attention`] is the separate, nonblocking relay for standalone Rebon
+//! terminals. A terminal can keep accepting keyboard input while Desktop
+//! offers the same options, and can withdraw a question as its screen changes.
+
+pub mod attention;
+pub mod detect;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};

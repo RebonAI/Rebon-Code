@@ -399,7 +399,7 @@ pub fn apply_selection_overlay(selection: &SelectionState, buf: &mut Buffer, are
 /// continuation cells (ratatui fills the second cell of a CJK /
 /// emoji character with `" "`), and trims trailing whitespace.
 fn extract_row_text(buf: &Buffer, area: Rect, row: u16) -> String {
-    use rebon_width::WidthStr;
+    use ratatui::buffer::CellWidth;
 
     let mut text = String::new();
     let col_start = area.x;
@@ -414,16 +414,18 @@ fn extract_row_text(buf: &Buffer, area: Rect, row: u16) -> String {
             continue;
         }
         if let Some(cell) = buf.cell((col, row)) {
-            let sym = cell.symbol();
-            if sym.is_empty() || sym == "\0" {
-                continue;
-            }
-            text.push_str(sym);
-            // If this grapheme is wider than 1 column, skip the
-            // continuation cells that follow it.
-            let w = WidthStr::width(sym);
-            if w > 1 {
-                skip_continuation = (w as u16) - 1;
+            // OSC-8 的目标和定界符不能进入剪贴板，跳格只按实际显示宽度计算。
+            let symbol = cell.symbol();
+            let visible = if let Some(link) = symbol.strip_prefix("\x1b]8;;") {
+                link.split_once('\x07')
+                    .and_then(|(_, body)| body.strip_suffix("\x1b]8;;\x07"))
+                    .unwrap_or_default()
+            } else {
+                symbol
+            };
+            if !visible.is_empty() && !visible.chars().any(char::is_control) {
+                text.push_str(visible);
+                skip_continuation = cell.cell_width().saturating_sub(1);
             }
         }
     }
@@ -634,6 +636,27 @@ mod tests {
         s.update(19, 0);
         let text = s.get_selected_text(&buf, area);
         assert_eq!(text, "A🎉B");
+    }
+
+    #[test]
+    fn selection_copies_osc8_labels_without_skipping_adjacent_text() {
+        use ratatui::buffer::{CellDiffOption, CellWidth};
+        use std::num::NonZeroU16;
+
+        let (mut buf, area) = buf_with_lines(20, &["a中e\u{301}🙂b"]);
+        for x in [1, 3, 4] {
+            let cell = &mut buf[(x, 0)];
+            let width = NonZeroU16::new(cell.cell_width()).unwrap();
+            let linked =
+                rebon_shell::create_hyperlink("https://example.org", Some(cell.symbol()), true);
+            cell.set_symbol(&linked)
+                .set_diff_option(CellDiffOption::ForcedWidth(width));
+        }
+        let mut selection = SelectionState::new();
+        selection.start(0, 0);
+        selection.update(19, 0);
+        assert_eq!(selection.get_selected_text(&buf, area), "a中e\u{301}🙂b");
+        assert_eq!(snapshot_area_text(&buf, area), ["a中e\u{301}🙂b"]);
     }
 
     // ── Text extraction: trailing whitespace trimmed ────────────

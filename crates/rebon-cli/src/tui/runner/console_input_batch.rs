@@ -49,13 +49,15 @@
 //!    for exactly those. Everything else (control codes needing a
 //!    keyboard-layout lookup, surrogate halves, Alt codes, function and
 //!    navigation keys, mouse, resize, focus) is left to crossterm.
+//!    The nested terminal's [TerminalInput] additionally joins UTF-16
+//!    surrogate pairs and ConPTY's synthetic Alt-code records.
 //!
 //! ## Where the batch goes
 //!
 //! Events land in the runner's existing `stashed_events` queue, which
 //! every drain and the outer loop already drain before touching the
-//! terminal. Nothing is buffered privately here, so a modal flow that
-//! takes over the terminal sees the same picture it does today.
+//! terminal. The main runner keeps no private batch here. Only the nested
+//! terminal reader retains a high surrogate until its matching code unit.
 //!
 //! One documented seam: crossterm clears its internal surrogate buffer
 //! whenever it parses a valid key event, and records we consume never
@@ -70,6 +72,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::mem;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
@@ -81,8 +84,11 @@ use winapi::um::wincon::{
 };
 use winapi::um::winuser::{
     VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F24, VK_HOME, VK_INSERT,
-    VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
+    VK_LEFT, VK_MENU, VK_NEXT, VK_NUMPAD0, VK_NUMPAD9, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT,
+    VK_TAB, VK_UP,
 };
+use windows_sys::Win32::Foundation::{WAIT_FAILED, WAIT_TIMEOUT};
+use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
 /// Don't bother batching below this many queued records. Ordinary
 /// typing never queues more than a couple of records (one key-down plus
@@ -335,6 +341,127 @@ fn paste_run_event(record: &KEY_EVENT_RECORD) -> RecordOutcome {
     RecordOutcome::Emit(Event::Key(KeyEvent::new_with_kind(code, modifiers, kind)))
 }
 
+/// 按下和释放记录可能交替出现，也可能跨两次 ReadConsoleInputW。
+/// 只合并按下的 UTF-16 码元。ConPTY 的模拟 Alt 数字输入是个例外，
+/// 真正的字符在 VK_MENU 抬起时提交。
+#[derive(Default)]
+pub(in crate::tui) struct TerminalInput {
+    high: Option<u16>,
+}
+
+impl TerminalInput {
+    fn accepts(key: &KEY_EVENT_RECORD) -> bool {
+        let vk = i32::from(key.wVirtualKeyCode);
+        let unit = unsafe { *key.uChar.UnicodeChar() };
+        // Windows Terminal 在无法直接输入某个字符时，会给每个 UTF-16 码元
+        // 依次注入 Alt 按下、数字小键盘、带值的 Alt 抬起。中间记录不产生文本。
+        if vk == VK_MENU && (unit == 0 || key.bKeyDown == 0 && unit >= 0x20) {
+            return true;
+        }
+        let ctrl = key.dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED) != 0;
+        let alt = key.dwControlKeyState & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED) != 0;
+        if alt && !ctrl && unit == 0 && (VK_NUMPAD0..=VK_NUMPAD9).contains(&vk) {
+            return true;
+        }
+        !ctrl && !alt && (0xd800..=0xdfff).contains(&unit)
+    }
+
+    fn push(&mut self, key: &KEY_EVENT_RECORD, out: &mut VecDeque<Event>) {
+        let unit = unsafe { *key.uChar.UnicodeChar() };
+        let alt_code =
+            i32::from(key.wVirtualKeyCode) == VK_MENU && key.bKeyDown == 0 && unit >= 0x20;
+        if (0xd800..=0xdfff).contains(&unit) {
+            if key.bKeyDown == 0 && !alt_code {
+                return;
+            }
+            if unit < 0xdc00 {
+                self.high = Some(unit);
+            } else if let Some(first) = self.high.take() {
+                if let Some(Ok(ch)) = char::decode_utf16([first, unit]).next() {
+                    out.push_back(Event::Key(KeyCode::Char(ch).into()));
+                }
+            }
+        } else if alt_code {
+            self.high = None;
+            if let Some(ch) = char::from_u32(u32::from(unit)) {
+                out.push_back(Event::Key(KeyCode::Char(ch).into()));
+            }
+        } else if let RecordOutcome::Emit(event) = paste_run_event(key) {
+            self.high = None;
+            out.push_back(event);
+        }
+    }
+
+    /// 等待原始记录，避免先用 Crossterm 消费一半代理项。粘贴的末尾短片段与
+    /// 长段走相同解码器；导航、组合键和鼠标仍由 Crossterm 处理。
+    pub(in crate::tui) fn refill(
+        &mut self,
+        out: &mut VecDeque<Event>,
+        timeout: Duration,
+    ) -> io::Result<()> {
+        use ratatui::crossterm::event;
+        debug_assert!(out.is_empty());
+        let mut wait = timeout;
+        if !batching_disabled() {
+            let handled = with_conin(|handle| -> io::Result<bool> {
+                if !timeout.is_zero() {
+                    // handle 的生命周期由 with_conin 覆盖，等待不消费任何记录。
+                    let status = unsafe {
+                        WaitForSingleObject(**handle as isize, timeout.as_millis() as u32)
+                    };
+                    match status {
+                        WAIT_TIMEOUT => return Ok(true),
+                        WAIT_FAILED => return Err(io::Error::last_os_error()),
+                        _ => wait = Duration::ZERO,
+                    }
+                }
+                let records = read_prefix(handle, 1, true)?;
+                for record in &records {
+                    self.push(unsafe { record.Event.KeyEvent() }, out);
+                }
+                Ok(!records.is_empty())
+            });
+            if handled.transpose()?.unwrap_or(false) {
+                return Ok(());
+            }
+        }
+        if event::poll(wait)? {
+            self.high = None;
+            out.push_back(event::read()?);
+        }
+        Ok(())
+    }
+}
+
+/// 只取能解码的连续前缀。按实际读取数解析，短读不会提前改变代理项状态，
+/// 也不会把后续快捷键拼进粘贴。
+fn read_prefix(handle: &Handle, minimum: u32, utf16: bool) -> io::Result<Vec<INPUT_RECORD>> {
+    let queued = queued_records(handle)?;
+    if queued < minimum {
+        return Ok(Vec::new());
+    }
+    let window = (queued as usize).min(MAX_BATCH_RECORDS);
+    let mut records: Vec<INPUT_RECORD> = vec![unsafe { mem::zeroed() }; window];
+    let peeked = peek_records(handle, &mut records)?;
+    let count = records[..peeked]
+        .iter()
+        .take_while(|record| {
+            if record.EventType != KEY_EVENT {
+                return false;
+            }
+            let key = unsafe { record.Event.KeyEvent() };
+            (utf16 && TerminalInput::accepts(key))
+                || !matches!(paste_run_event(key), RecordOutcome::Stop)
+        })
+        .count();
+    if count < minimum as usize {
+        return Ok(Vec::new());
+    }
+    let consumed = consume_records(handle, &mut records[..count])?;
+    records.truncate(consumed);
+    Ok(records)
+}
+
 /// Pull the queued pasted run into `out` in one console read.
 ///
 /// Returns the number of events appended — `0` means "nothing batchable
@@ -347,56 +474,19 @@ pub(super) fn refill_stashed_events(out: &mut VecDeque<Event>) -> io::Result<usi
     }
 
     let Some(result) = with_conin(|handle| -> io::Result<usize> {
-        let queued = queued_records(handle)?;
-        if queued < MIN_BATCH_RECORDS {
-            note_probe_missed();
-            return Ok(0);
-        }
-
-        let window = (queued as usize).min(MAX_BATCH_RECORDS);
-        let mut records: Vec<INPUT_RECORD> = vec![unsafe { mem::zeroed() }; window];
-        let peeked = peek_records(handle, &mut records)?;
-
-        // Longest prefix we can translate with certainty. `scanned`
-        // counts records while `events` counts what they produce; the
-        // two differ because some records are consumed silently, so
-        // remember which record each event came from for the short-read
-        // fixup below.
-        let mut events: Vec<Event> = Vec::with_capacity(peeked);
-        let mut event_record_index: Vec<usize> = Vec::with_capacity(peeked);
-        let mut scanned = 0usize;
-        for (index, record) in records.iter().take(peeked).enumerate() {
-            if record.EventType != KEY_EVENT {
-                break;
-            }
-            let key = unsafe { record.Event.KeyEvent() };
-            match paste_run_event(key) {
-                RecordOutcome::Emit(event) => {
-                    events.push(event);
-                    event_record_index.push(index);
-                    scanned = index + 1;
-                }
-                RecordOutcome::Skip => scanned = index + 1,
-                RecordOutcome::Stop => break,
-            }
-        }
-
-        // Too short to be worth a second console call — and, more to the
-        // point, too short to be a paste. Leave the queue untouched.
-        if scanned < MIN_BATCH_RECORDS as usize {
+        let records = read_prefix(handle, MIN_BATCH_RECORDS, false)?;
+        if records.is_empty() {
             note_probe_missed();
             return Ok(0);
         }
         note_probe_hit();
-
-        let consumed = consume_records(handle, &mut records[..scanned])?;
-        // `ReadConsoleInputW` returns as soon as it has records and can
-        // stop short; only publish the events whose records it actually
-        // took, and leave the rest queued.
-        let kept = event_record_index.partition_point(|index| *index < consumed);
-        events.truncate(kept);
-        out.extend(events);
-        Ok(kept)
+        out.extend(records.iter().filter_map(|record| {
+            match paste_run_event(unsafe { record.Event.KeyEvent() }) {
+                RecordOutcome::Emit(event) => Some(event),
+                _ => None,
+            }
+        }));
+        Ok(out.len())
     }) else {
         return Ok(0);
     };
@@ -591,6 +681,60 @@ mod tests {
             *control_code.uChar.UnicodeChar_mut() = 0x01;
         }
         assert_eq!(paste_run_event(&control_code), RecordOutcome::Stop);
+    }
+
+    #[test]
+    fn terminal_utf16_pairs_survive_interleaved_key_up_and_split_reads() {
+        let mut input = TerminalInput::default();
+        let mut queue = VecDeque::new();
+        for ch in ['🙂', '👩', '💻'] {
+            for &unit in ch.encode_utf16(&mut [0; 2]).iter() {
+                for down in [true, false] {
+                    let mut record = key_record(' ', down, 0, 0);
+                    unsafe {
+                        *record.uChar.UnicodeChar_mut() = unit;
+                    }
+                    input.push(&record, &mut queue);
+                }
+            }
+            assert_eq!(
+                queue.pop_front(),
+                Some(Event::Key(KeyCode::Char(ch).into()))
+            );
+            assert!(queue.is_empty());
+        }
+    }
+
+    #[test]
+    fn conpty_alt_code_commits_each_surrogate_on_menu_release() {
+        let mut input = TerminalInput::default();
+        let mut queue = VecDeque::new();
+        for unit in "é🙂".encode_utf16() {
+            let mut commit = key_record('\0', false, VK_MENU, 0);
+            unsafe {
+                *commit.uChar.UnicodeChar_mut() = unit;
+            }
+            for record in [
+                key_record('\0', true, VK_MENU, LEFT_ALT_PRESSED),
+                key_record('\0', true, VK_NUMPAD0, LEFT_ALT_PRESSED),
+                key_record('\0', false, VK_NUMPAD0, LEFT_ALT_PRESSED),
+                commit,
+            ] {
+                assert!(TerminalInput::accepts(&record));
+                input.push(&record, &mut queue);
+            }
+        }
+        let expected: VecDeque<_> = "é🙂"
+            .chars()
+            .map(|ch| Event::Key(KeyCode::Char(ch).into()))
+            .collect();
+        assert_eq!(queue, expected);
+        assert!(!TerminalInput::accepts(&key_record(
+            'x',
+            true,
+            0x58,
+            LEFT_ALT_PRESSED
+        )));
     }
 
     #[test]

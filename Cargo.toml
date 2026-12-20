@@ -25,6 +25,7 @@ members = [
     "crates/rebon-acp-client",
     "crates/rebon-acp-registry",
     "crates/rebon-agent-core",
+    "crates/rebon-agent-terminal",
     "crates/rebon-api",
     "crates/rebon-automation",
     "crates/rebon-bridge",
@@ -142,7 +143,7 @@ getrandom = "0.2"
 webbrowser = "1"
 
 # Unicode terminal text layout
-unicode-width = "0.1"
+unicode-width = "0.2.2"
 unicode-segmentation = "1"
 pulldown-cmark = { version = "0.12", default-features = false }
 
@@ -154,8 +155,10 @@ ratex-svg = { version = "=0.1.13", default-features = false }
 ratex-katex-fonts = "=0.1.13"
 resvg = { version = "=0.45.1", default-features = false, features = ["text"] }
 
-# Terminal image protocols plus the portable Unicode half-block fallback.
-ratatui-image = { version = "=3.0.0", default-features = false, features = ["crossterm"] }
+# Keep the painter, effects and terminal image protocols on one cell model.
+ratatui = { version = "0.30.2", default-features = false, features = ["std", "layout-cache"] }
+ratatui-image = { version = "12.0.0", default-features = false, features = ["crossterm"] }
+tachyonfx = { version = "0.25.3", default-features = false, features = ["std", "std-duration"] }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 
 # Date/time
@@ -180,6 +183,7 @@ rebon-acp-client = { path = "crates/rebon-acp-client" }
 rebon-acp-registry = { path = "crates/rebon-acp-registry" }
 rebon-proto = { path = "crates/rebon-proto" }
 rebon-agent-core = { path = "crates/rebon-agent-core" }
+rebon-agent-terminal = { path = "crates/rebon-agent-terminal" }
 rebon-automation = { path = "crates/rebon-automation" }
 rebon-work = { path = "crates/rebon-work" }
 rebon-session = { path = "crates/rebon-session" }
@@ -250,16 +254,7 @@ rebon-code-runner = { path = "crates/rebon-code-runner" }
 rebon-i18n-gen = { path = "crates/rebon-i18n-gen" }
 sandbox-win = { path = "crates/plugins/sandbox-win" }
 
-# Tactical fork of ratatui 0.29.0 with two local extensions:
-# `Terminal::set_viewport_height` (the API from upstream PR #1964, not yet
-# released) and cell-level hyperlink metadata emitted by the Crossterm backend.
-# The inline TUI runner uses the viewport method to grow/shrink the inline
-# viewport during streaming so live content isn't cropped from the top; cell
-# metadata keeps OSC-8 bytes out of symbol width and buffer diff calculations.
-# Drop this patch and remove `vendor/ratatui-0.29.0-rebon/` once upstream
-# ships equivalent APIs in a tagged release.
 [patch.crates-io]
-ratatui = { path = "vendor/ratatui-0.29.0-rebon" }
 # Verve's Boa 0.22, with the fixes it carries, kept in Verve's repository under
 # `boa/`. Patched here because a dependency's own patches do not reach the
 # build that uses it.

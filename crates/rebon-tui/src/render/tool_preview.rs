@@ -9,71 +9,30 @@ use super::ToolOutputVerbosity;
 pub(super) const TOOL_PREVIEW_MAX_LINES: usize = 4;
 
 pub(super) fn hard_wrap_text_lines(text: &[String], width: u16) -> Vec<String> {
-    use rebon_width::WidthChar;
-
-    let width = width.max(1) as usize;
-    let mut lines = Vec::new();
-    for logical in text.iter().flat_map(|text| text.split('\n')) {
-        let mut current = String::new();
-        let mut current_width = 0usize;
-        for ch in logical.chars() {
-            let ch_width = ch.width().unwrap_or(0);
-            if current_width > 0 && current_width.saturating_add(ch_width) > width {
-                lines.push(std::mem::take(&mut current));
-                current_width = 0;
-            }
-            current.push(ch);
-            current_width = current_width.saturating_add(ch_width);
-        }
-        lines.push(current);
-    }
-    lines
-}
-
-fn push_tail_line(
-    lines: &mut std::collections::VecDeque<String>,
-    current: &mut String,
-    limit: usize,
-    hidden: &mut bool,
-) {
-    if limit == 0 {
-        current.clear();
-        *hidden = true;
-        return;
-    }
-    if lines.len() == limit {
-        let mut recycled = lines.pop_front().expect("tail is at capacity");
-        std::mem::swap(&mut recycled, current);
-        current.clear();
-        lines.push_back(recycled);
-        *hidden = true;
-    } else {
-        lines.push_back(std::mem::take(current));
-    }
+    text.iter()
+        .flat_map(|line| rebon_width::hard_wrapped_lines(line, usize::from(width)))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn hard_wrap_text_tail_lines(text: &[String], width: u16, limit: usize) -> (Vec<String>, bool) {
-    use rebon_width::WidthChar;
-
-    let width = width.max(1) as usize;
+    // 流式输出只保存最后几行的切片。滚出预览的内容无需分配和复制字符串。
     let mut lines = std::collections::VecDeque::with_capacity(limit);
-    let mut current = String::new();
     let mut hidden = false;
-    for logical in text.iter().flat_map(|text| text.split('\n')) {
-        current.clear();
-        let mut current_width = 0usize;
-        for ch in logical.chars() {
-            let ch_width = ch.width().unwrap_or(0);
-            if current_width > 0 && current_width.saturating_add(ch_width) > width {
-                push_tail_line(&mut lines, &mut current, limit, &mut hidden);
-                current_width = 0;
+    for line in text
+        .iter()
+        .flat_map(|line| rebon_width::hard_wrapped_lines(line, usize::from(width)))
+    {
+        if lines.len() == limit {
+            hidden = true;
+            if limit == 0 {
+                break;
             }
-            current.push(ch);
-            current_width = current_width.saturating_add(ch_width);
+            lines.pop_front();
         }
-        push_tail_line(&mut lines, &mut current, limit, &mut hidden);
+        lines.push_back(line);
     }
-    (lines.into_iter().collect(), hidden)
+    (lines.into_iter().map(str::to_owned).collect(), hidden)
 }
 
 pub(super) fn visual_preview_lines(tool_name: &str, lines: &[String], width: u16) -> Vec<String> {
@@ -209,6 +168,17 @@ mod tests {
 
     fn new_buf(w: u16, h: u16) -> Buffer {
         Buffer::empty(Rect::new(0, 0, w, h))
+    }
+
+    #[test]
+    fn shell_preview_and_full_output_share_grapheme_boundaries() {
+        let source = vec!["中文  👩🏽‍💻ｶﾞe\u{301}".to_owned()];
+        let full = super::hard_wrap_text_lines(&source, 3);
+        let (tail, omitted) = super::hard_wrap_text_tail_lines(&source, 3, 2);
+        assert!(omitted);
+        assert_eq!(tail, full[full.len() - 2..]);
+        assert_eq!(full.concat(), source[0]);
+        assert!(tail.iter().any(|row| row.contains("👩🏽‍💻")));
     }
 
     fn row_text(buf: &Buffer, y: u16) -> String {

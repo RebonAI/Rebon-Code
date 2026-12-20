@@ -32,6 +32,7 @@ rebon-session.workspace = true
 rebon-tools-core.workspace = true
 tracing.workspace = true
 tokio = { workspace = true }
+mio = { version = "1", features = ["net", "os-poll"] }
 
 [target.'cfg(unix)'.dependencies]
 # setsid at spawn (workers/supervisor outlive the terminal) and

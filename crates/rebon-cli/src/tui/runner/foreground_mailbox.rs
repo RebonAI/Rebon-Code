@@ -855,7 +855,7 @@ pub(super) fn current_streaming_activity(app: &AppState) -> Option<String> {
 /// than misattributed), and a non-`None` `option_id` must name a real option.
 /// Returns `Err(reason)` on any guard miss so the caller can surface it as the
 /// command's ack error.
-fn answer_pending_permission(
+pub(super) fn answer_pending_permission(
     app: &mut AppState,
     session: &TuiEngineSession,
     pending_permission: &mut Option<PendingPermission>,
@@ -941,7 +941,7 @@ fn ask_user_questions_snapshot(kind: &PermissionKind) -> Option<Vec<ForegroundQu
 /// AskUserQuestion, and an answer count matching the question count. Returns
 /// `Err(reason)` (recorded as the command's ack error) on any guard miss or when
 /// the supplied answers don't fully satisfy every question.
-fn answer_ask_user_questions(
+pub(super) fn answer_ask_user_questions(
     app: &mut AppState,
     session: &TuiEngineSession,
     pending_permission: &mut Option<PendingPermission>,

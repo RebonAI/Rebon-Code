@@ -19,9 +19,10 @@ use crate::session::mcp::TuiMcpLoadEvent;
 use crate::session::mcp::TuiMcpLoadStatus;
 use crate::tui::app::AppState;
 use crate::tui::event::{translate_key, KeyAction};
+use crate::tui::inline_viewport::{self, InlineBackend};
 use crate::tui::permission_modal::{PendingPermission, PermissionKind, PermissionModalView};
 use crate::tui::terminal::{
-    terminal_title_for_request_state, AltScreenOverlayGuard, TerminalGuard,
+    clear_fullscreen, terminal_title_for_request_state, AltScreenOverlayGuard, TerminalGuard,
 };
 use crate::tui::wiring::TuiEngineSession;
 use crate::ui_config::UiMode;
@@ -46,7 +47,7 @@ use super::inline_banner::{
     startup_banner_for_slot, PageBanner,
 };
 use super::inline_commit_cursor::{
-    flush_inline_commits, inline_resize_repaint_budget, measure_inline_commit_batches_for_prefix,
+    flush_inline_commits, measure_inline_commit_batches_for_prefix, replay_inline_history,
     InlineRuntimeState,
 };
 use super::key_actions::{handle_key_action, handle_key_action_without_session};
@@ -147,10 +148,10 @@ fn rust_lsp_load_hint(details: &str) -> Option<&'static str> {
     Some("Rust LSP unavailable: run /mcp for details")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub(super) enum EventLoopOutcome {
     Exit,
-    InlineFullscreenRequested,
+    InlineFullscreenRequested(InlineRuntimeState),
     InlineFullscreenClosed,
 }
 
@@ -390,7 +391,7 @@ pub(super) fn event_loop(
 }
 
 /// What one phase of an event-loop pass decided.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 enum PhaseFlow {
     /// Fall through to the next phase of the same pass.
     Continue,
@@ -422,6 +423,7 @@ struct LoopState {
     file_list_tx: UnboundedSender<FileListUpdate>,
     active_prompt: Option<ActivePrompt>,
     pending_permission: Option<PendingPermission>,
+    native_attention: super::native_attention::NativeAttention,
     /// Foreground command mailbox: lets the desktop app inject prompts, stop the
     /// turn, and answer permissions for this live session. No-op unless this
     /// session holds its on-disk active lock. Drops (and clears its sidecar) when
@@ -460,6 +462,8 @@ struct LoopState {
     /// conpty batching jitter produce two adjacent chips.
     last_paste_flush_at: Option<Instant>,
     inline_runtime: InlineRuntimeState,
+    /// 详情独占备用屏幕，原生滚动历史和提交游标保留在当前事件循环内。
+    details_overlay: Option<AltScreenOverlayGuard>,
     custom_status_line_runtime: super::custom_status_line::CustomStatusLineRuntime,
     /// What the Claude Code mods have shown on this surface.
     mods_surface: super::mods_surface::ModsSurfaceState,
@@ -522,6 +526,7 @@ pub(in crate::tui::runner) fn event_loop_with_mode(
         file_list_tx,
         active_prompt: None,
         pending_permission: None,
+        native_attention: Default::default(),
         foreground_control: None,
         global_search_worker: None,
         suggestion_runtime: Default::default(),
@@ -534,6 +539,7 @@ pub(in crate::tui::runner) fn event_loop_with_mode(
         input_probe: super::input_latency_probe::InputLatencyProbe::from_env(),
         last_paste_flush_at: None,
         inline_runtime: initial_inline_runtime.unwrap_or_default(),
+        details_overlay: None,
         custom_status_line_runtime: super::custom_status_line::CustomStatusLineRuntime::default(),
         mods_surface: super::mods_surface::ModsSurfaceState::default(),
         rc_status_runtime: crate::tui::bridge_dialog::RcStatusRuntime::default(),
@@ -552,9 +558,46 @@ pub(in crate::tui::runner) fn event_loop_with_mode(
         passes_before_session: 0,
     };
 
+    let mut terminal_overlay: Option<AltScreenOverlayGuard> = None;
+    let mut next_session_poll = Instant::now();
     loop {
         if !slot.is_ready() {
             state.passes_before_session += 1;
+        }
+        if let Some(overlay) = terminal_overlay.as_mut() {
+            // 快速绘制 PTY，同时继续消费主 Agent 的消息和权限请求，
+            // 不让主会话的文件扫描或建议系统占用每一次键盘事件。
+            if Instant::now() >= next_session_poll {
+                phase!(session_pipeline(
+                    app,
+                    slot,
+                    handle,
+                    file_list_rx,
+                    prefix_file_list_rx,
+                    &mut state
+                )?);
+                next_session_poll = Instant::now() + Duration::from_millis(100);
+            }
+            let workspace = slot
+                .terminals
+                .as_mut()
+                .expect("workspace opened before overlay");
+            if workspace.step(
+                overlay.terminal(),
+                &mut state.stashed_events,
+                state.pending_permission.is_some(),
+            )? {
+                terminal_overlay = None;
+                if let Some(details) = &mut state.details_overlay {
+                    clear_fullscreen(details.terminal())?;
+                } else if state.ui_mode == UiMode::Screen {
+                    clear_fullscreen(guard.terminal())?;
+                }
+            }
+            continue;
+        }
+        if let Some(workspace) = slot.terminals.as_mut() {
+            workspace.pump();
         }
         settle_paste_buffers(guard, app, &mut state)?;
         phase!(inline_surface_gates(
@@ -596,6 +639,22 @@ pub(in crate::tui::runner) fn event_loop_with_mode(
         let Event::Key(key) = evt else {
             continue;
         };
+        if key.code == KeyCode::F(6)
+            && key.modifiers.is_empty()
+            && key.kind == KeyEventKind::Press
+            && !state.paste_burst.has_pending()
+            && !app.has_modal_overlay()
+            && state.pending_permission.is_none()
+            && !app.help_open
+        {
+            let cwd = Path::new(slot.cwd()).to_owned();
+            slot.terminals
+                .get_or_insert_with(|| crate::tui::terminals::Workspace::new(cwd, true, false))
+                .resume();
+            terminal_overlay = Some(AltScreenOverlayGuard::enter_with_mouse()?);
+            next_session_poll = Instant::now();
+            continue;
+        }
         if (key.kind == KeyEventKind::Press || key.kind == KeyEventKind::Repeat)
             && state.new_session_hint_idle_since.elapsed()
                 < super::status_bar::NEW_SESSION_HINT_IDLE_DELAY
@@ -618,8 +677,8 @@ pub(in crate::tui::runner) fn event_loop_with_mode(
             continue;
         };
         phase!(dispatch_key_action(
-            app, theme, slot, handle, &mut state, action
-        ));
+            guard, app, theme, slot, handle, &mut state, action
+        )?);
     }
 }
 /// Flushes an idle paste burst, retires a spent echo suppressor, and lets the
@@ -739,13 +798,23 @@ fn inline_surface_gates(
         return Ok(PhaseFlow::Exit(EventLoopOutcome::InlineFullscreenClosed));
     }
 
+    if state.ui_mode == UiMode::Inline && app.uses_screen_transcript() {
+        // 详情页已能绘制所有全屏对话框，不可再启动第二个备用屏幕循环。
+        return Ok(PhaseFlow::Continue);
+    }
+    if has_inline_fullscreen_surface(app) {
+        // 同一批按键可能先收起详情，再打开另一个全屏页面。
+        state.details_overlay = None;
+    }
     if state.ui_mode == UiMode::Inline
         && state.active_prompt.is_none()
         && has_inline_fullscreen_surface(app)
     {
         reset_inline_viewport_if_pending(guard, app, &mut state.inline_runtime)?;
         emit_inline_startup_banner_if_pending(guard, app, slot, &mut state.inline_runtime)?;
-        return Ok(PhaseFlow::Exit(EventLoopOutcome::InlineFullscreenRequested));
+        return Ok(PhaseFlow::Exit(
+            EventLoopOutcome::InlineFullscreenRequested(std::mem::take(&mut state.inline_runtime)),
+        ));
     }
     if state.ui_mode == UiMode::Inline
         && state.active_prompt.is_some()
@@ -841,7 +910,7 @@ fn background_pipeline(
     // `stashed_or_queued` check above.
     if !state.paste_burst.has_pending() {
         render_pass(guard, app, theme, slot, state, &frame_inputs)?;
-        if state.ui_mode == UiMode::Inline && app.agent_view.is_none() {
+        if !app.uses_screen_transcript() && app.agent_view.is_none() {
             if let Some(remote) = slot
                 .session_mut()
                 .and_then(|session| session.remote_background_attachment.as_mut())
@@ -1091,6 +1160,9 @@ fn session_pipeline(
             handle,
             suggestion_idle && !session.engine_half.compact_runtime.is_running(),
         );
+        state
+            .native_attention
+            .tick(app, session, &mut state.pending_permission);
         sync_permission_view(app, &state.pending_permission);
         // Publish this session's live status (busy + pending permission + what
         // the running turn is working on) so the desktop app can render controls
@@ -1116,6 +1188,7 @@ fn session_pipeline(
         drain_ultraplan_reviewer_verdicts(app, session);
     } else {
         // No session yet: the local resources the first frame owns.
+        state.native_attention = Default::default();
         drain_file_list(app, file_list_rx);
         drain_file_list(app, prefix_file_list_rx);
         drain_update_check(app);
@@ -1328,7 +1401,16 @@ fn derive_frame_inputs<'slot>(
         state.last_agent_view_left_press_at,
         app.last_ctrl_c_exit_press_ms,
     )
-    .or_else(|| slot.hosted_wait_footer_hint());
+    .or_else(|| slot.hosted_wait_footer_hint())
+    .or_else(|| {
+        slot.terminals.as_ref().map(|terminals| {
+            if terminals.waiting() {
+                super::status_bar::TERMINAL_REQUEST_HINT
+            } else {
+                "F6 · terminals"
+            }
+        })
+    });
     let status = StatusBarInfo {
         provider: slot.provider_name(),
         model: slot.model_name(),
@@ -1367,18 +1449,21 @@ fn render_pass(
     state: &mut LoopState,
     frame_inputs: &FrameInputs<'_>,
 ) -> anyhow::Result<()> {
-    // Open a DEC 2026 synchronized frame around the WHOLE frame —
-    // title push, viewport resize, `insert_before` commits, the
-    // `draw`, and the out-of-band cursor `MoveTo`/`Show`. Without
-    // it the terminal repaints each of those terminal writes as it
-    // sees them, so the inline composer's per-frame
-    // `resize → insert_before → draw` flashes through half-drawn
-    // intermediate states (the "stutter" flicker). The guard's drop
-    // emits the matching `EndSynchronizedUpdate`, so the frame is
-    // closed atomically even when any `?` below bails out early.
+    // 标题、视口、历史、实时绘制与 IME 光标在同一帧提交，避免暴露重排中间态。
     let _sync_frame = super::terminal_capabilities::begin_synchronized_frame();
-    let input_changed =
-        inline_input_should_scroll_into_view(state.ui_mode, &app.input, &state.last_rendered_input);
+    // 只在需要绘制时切屏，避免一批连续切换按键在两帧之间闪过空白页。
+    let inline_details = state.ui_mode == UiMode::Inline && app.uses_screen_transcript();
+    if inline_details && state.details_overlay.is_none() {
+        state.details_overlay = Some(AltScreenOverlayGuard::enter_with_mouse()?);
+    } else if !inline_details {
+        state.details_overlay = None;
+    }
+    let input_changed = !inline_details
+        && inline_input_should_scroll_into_view(
+            state.ui_mode,
+            &app.input,
+            &state.last_rendered_input,
+        );
     let input_scroll_active = if input_changed {
         guard
             .begin_inline_input_scroll()
@@ -1420,42 +1505,40 @@ fn render_pass(
     }
 
     let mut cursor_hint: Option<(u16, u16)> = None;
-    match state.ui_mode {
-        UiMode::Screen => {
-            if app.pending_page_hard_refresh.take().is_some() {
-                reset_page_layout_state(app, &mut state.inline_runtime);
-                guard
-                    .terminal()
-                    .clear()
-                    .context("clear alternate-screen TUI for hard refresh")?;
-            }
-            guard
-                .terminal()
-                .draw(|frame| {
-                    render_frame(
-                        frame,
-                        app,
-                        &frame_inputs.runtime_state,
-                        theme,
-                        frame_inputs.is_loading,
-                        &frame_inputs.status,
-                        slot.session(),
-                        &mut cursor_hint,
-                    );
-                })
-                .context("draw alternate-screen TUI frame")?;
+    if app.uses_screen_transcript() {
+        // 内联页切换请求要留给原生视口，详情页只读完整的内存记录。
+        if state.ui_mode == UiMode::Screen && app.pending_page_hard_refresh.take().is_some() {
+            reset_page_layout_state(app, &mut state.inline_runtime);
+            clear_fullscreen(guard.terminal())
+                .context("clear alternate-screen TUI for hard refresh")?;
         }
-        UiMode::Inline => {
-            render_inline_pass(
-                guard,
-                app,
-                theme,
-                slot,
-                state,
-                frame_inputs,
-                &mut cursor_hint,
-            )?;
-        }
+        state
+            .details_overlay
+            .as_mut()
+            .map_or_else(|| guard.terminal(), AltScreenOverlayGuard::terminal)
+            .draw(|frame| {
+                render_frame(
+                    frame,
+                    app,
+                    &frame_inputs.runtime_state,
+                    theme,
+                    frame_inputs.is_loading,
+                    &frame_inputs.status,
+                    slot.session(),
+                    &mut cursor_hint,
+                );
+            })
+            .context("draw alternate-screen TUI frame")?;
+    } else {
+        render_inline_pass(
+            guard,
+            app,
+            theme,
+            slot,
+            state,
+            frame_inputs,
+            &mut cursor_hint,
+        )?;
     }
     if !state.first_frame_drawn {
         state.first_frame_drawn = true;
@@ -1470,15 +1553,6 @@ fn render_pass(
         use ratatui::crossterm::cursor::{MoveTo, Show};
         use ratatui::crossterm::execute;
         let _ = execute!(std::io::stdout(), MoveTo(x, y), Show);
-        // Keep the terminal's tracked cursor consistent with the
-        // caret we just placed out-of-band. The next `resize()`
-        // derives the inline viewport's new top from
-        // `last_known_cursor_pos - viewport_top`; left at the last
-        // buffer-diff cell (a row or two below the caret) that math
-        // places the viewport too high and clears into the
-        // committed banner above it. The cursor is already at
-        // (x, y), so this only updates bookkeeping — no extra write.
-        guard.terminal().note_cursor_position((x, y));
     }
     guard
         .end_inline_input_scroll(input_scroll_active)
@@ -1504,29 +1578,14 @@ fn render_inline_pass(
     frame_inputs: &FrameInputs<'_>,
     cursor_hint: &mut Option<(u16, u16)>,
 ) -> anyhow::Result<()> {
-    // A terminal WIDTH change reflows the committed rows the
-    // inline arm already pushed into real scrollback: the terminal
-    // re-wraps every scrollback row to the new width, mangling the
-    // startup banner's box-drawing borders into stray `┌───┌───`
-    // fragments. We never repaint scrollback, so the incremental
-    // autoresize path below — which only touches the live viewport
-    // — can't fix them. Instead, still INSIDE the frame's BSU/ESU
-    // synchronized-output bracket (`_sync_frame` above), wipe screen
-    // + scrollback and rebuild every committed row at the new width.
-    // The sync bracket makes the wipe+rebuild swap in atomically, so
-    // — unlike a bare clear — it never flashes blank.
-    //
-    // Two bounds keep that rebuild from BECOMING the flicker on long
-    // transcripts (a BSU/ESU frame is only atomic for a BOUNDED
-    // paint): a height change — grow OR shrink — no longer triggers
-    // it (fixed-width scrollback does not reflow on height; the live
-    // viewport follows height on the incremental path), and past
-    // `inline_resize_repaint_budget()` the repaint itself falls back
-    // to a bounded light path (see `inline_full_repaint_for_resize`).
+    // 已提交行交由外层终端重排。普通缩放只调整实时区域，避免清除用户的 shell 历史。
     let term_size = guard
         .terminal()
         .size()
         .context("query terminal size before inline repaint")?;
+    if term_size.width == 0 || term_size.height == 0 {
+        return Ok(());
+    }
     if let Some(page_name) = app.pending_page_hard_refresh.take() {
         let pinned_live_prefix = inline_pinned_live_prefix(
             state.active_prompt.as_ref(),
@@ -1548,85 +1607,18 @@ fn render_inline_pass(
             &page_name,
             pinned_live_prefix,
         )?;
-    } else if state
-        .inline_runtime
-        .resize_needs_full_repaint((term_size.width, term_size.height))
-    {
-        let pinned_live_prefix = inline_pinned_live_prefix(
-            state.active_prompt.as_ref(),
-            app.rebon_tui.transcript.rows(),
-            state.inline_runtime.commit_cursor.committed_row_count(),
-            app.rebon_tui.overlay.is_empty(),
-            remote_attachment_live_prefix(
-                slot.session()
-                    .and_then(|session| session.remote_background_attachment.as_ref()),
-                app.rebon_tui.transcript.rows(),
-            ),
-        )
-        .min(super::task_runtime::inline_shell_live_prefix(app));
-        inline_full_repaint_for_resize(
-            guard,
-            app,
-            theme,
-            slot,
-            &mut state.inline_runtime,
-            pinned_live_prefix,
-        )?;
+    } else if guard.terminal().get_frame().area().width != term_size.width {
+        app.clear_all_transcript_measure_caches();
+        app.refresh_empty_startup_banner();
     }
     reset_inline_viewport_if_pending(guard, app, &mut state.inline_runtime)?;
     emit_inline_startup_banner_if_pending(guard, app, slot, &mut state.inline_runtime)?;
-    // Reconcile the terminal to any pending OS resize BEFORE we
-    // flush commits or resize the viewport below. A bare
-    // `Event::Resize` falls through the loop (`continue`) without
-    // redrawing, so by the time we reach here the backend size can
-    // already differ from the terminal's `last_known_area`.
-    // `flush_inline_commits`' `insert_before` and the
-    // `set_viewport_height` / `shrink_inline_viewport_keeping_top`
-    // reconciliation all position the viewport relative to
-    // `last_known_area`; if it is still the OLD geometry they move
-    // against stale bounds, and the `autoresize()` inside the
-    // trailing `draw()` then repositions a SECOND time against the
-    // new bounds. The two moves disagree and `resize()`'s targeted
-    // clear (derived from the stale `previous_viewport_area`) misses
-    // the old prompt/notice rows, which survive on screen as the
-    // resize ghost ("double image"). Running `autoresize()` up front settles
-    // `last_known_area` and clears the old live region once, so every
-    // geometry computation below — and the now-no-op autoresize inside
-    // `draw()` — sees consistent bounds. Cheap no-op when the size is
-    // unchanged (the overwhelmingly common case).
-    guard
-        .terminal()
-        .autoresize()
-        .context("autoresize inline terminal before commit")?;
-    if let Some(actual_height) = guard.terminal().inline_viewport_height() {
-        // A resize onto a shorter screen clamps the inline height
-        // down; keep our tracked height in lockstep so the reconcile
-        // below measures the real delta instead of chasing a phantom
-        // shrink/grow against the pre-resize height.
-        state.inline_runtime.current_viewport_height = actual_height;
-    }
-    // Live content can grow past the available transcript area in
-    // two ways: (a) streaming Read/Search tool chains accumulate in
-    // the held overlay cluster, (b) dynamic prompt input / queue /
-    // picker rows grow and squeeze the transcript area below them.
-    // Resolution order:
-    //   1. If the live demand exceeds the *whole terminal* even with
-    //      the inline viewport grown to its cap, no amount of resizing
-    //      helps — force-drain the held sealed prefix into transcript →
-    //      scrollback so the overflowing blocks deposit into real
-    //      scrollback before draw.
-    //   2. After draining, compute the desired inline viewport height
-    //      (floored at the user-configured initial height, capped at
-    //      terminal height) and call `Terminal::set_viewport_height()`
-    //      so the viewport itself grows/shrinks to fit. With ratatui
-    //      PR#1964 backported in our vendored fork this is the
-    //      load-bearing fix; before it landed the viewport was fixed
-    //      and step 1 was the only escape, which silently sacrificed
-    //      grouping every time live content got tall.
-    let terminal_area_pre_flush = guard
-        .terminal()
-        .size()
-        .context("query terminal size for inline overflow measurement")?;
+    // 在写入历史前先对齐新尺寸，防止按上一次的列数裁切消息。
+    let current_height = guard.terminal().get_frame().area().height;
+    state.inline_runtime.current_viewport_height =
+        inline_viewport::resize(guard.terminal(), current_height)
+            .context("resize inline terminal before commit")?;
+    let terminal_area_pre_flush = term_size;
     let pre_flush_committed_rows = state.inline_runtime.commit_cursor.committed_row_count();
     let viewport_floor = state.inline_runtime.initial_viewport_height.max(1);
     let pending_prefix = inline_pinned_live_prefix(
@@ -1822,8 +1814,7 @@ fn inline_force_drain_overflow(
         }
     }
 }
-/// The commit-driven shrink that has to run *before* `insert_before`, so the
-/// rows the commit frees become its landing zone instead of scrollback churn.
+/// 先释放即将提交的历史行，再写入定稿消息，避免反复将空白行推入历史。
 #[allow(clippy::too_many_arguments)]
 fn inline_shrink_before_commit(
     guard: &mut TerminalGuard,
@@ -1836,25 +1827,6 @@ fn inline_shrink_before_commit(
     pinned_live_prefix: usize,
     elapsed_ms: u64,
 ) -> anyhow::Result<()> {
-    // A *commit-driven* shrink must be applied BEFORE the
-    // flush, not after. When the live tail is about to lose
-    // rows because they are being committed, the viewport
-    // has to shrink by that much; doing it first — keeping
-    // the viewport's top fixed so the freed rows open up at
-    // the bottom — makes the freed rows the exact landing
-    // zone for the commit's `insert_before`, which then
-    // re-anchors the viewport to the screen bottom with zero
-    // scrollback churn. Shrinking *after* the flush instead
-    // forces `insert_before` to over-scroll the still-tall
-    // viewport, pushing still-visible committed rows
-    // irreversibly into scrollback and leaving the
-    // mid-history blank band (plus per-frame streaming
-    // flicker). `predicted_committed_rows` mirrors the commit
-    // cursor's `max_committable` (`pinned_live_prefix` capped
-    // by the transcript length): when it advances past the
-    // current committed count the flush *will* paint, so the
-    // top-anchored shrink is safe; the post-flush reconcile
-    // below corrects any residual delta with the real count.
     let predicted_committed_rows = pinned_live_prefix.min(app.rebon_tui.transcript.len());
     if predicted_committed_rows > pre_flush_committed_rows {
         let predicted_desired_height = render::desired_inline_viewport_height(
@@ -1884,14 +1856,9 @@ fn inline_shrink_before_commit(
                 expected_insert_height,
             );
             if bounded_desired_height < state.inline_runtime.current_viewport_height {
-                guard
-                    .terminal()
-                    .shrink_inline_viewport_keeping_top_for_insert_before(
-                        bounded_desired_height,
-                        expected_insert_height,
-                    )
-                    .context("shrink inline viewport before committed-row insert")?;
-                state.inline_runtime.current_viewport_height = bounded_desired_height;
+                state.inline_runtime.current_viewport_height =
+                    inline_viewport::resize(guard.terminal(), bounded_desired_height)
+                        .context("shrink inline viewport before committed-row insert")?;
             }
         }
     }
@@ -1910,14 +1877,6 @@ fn inline_reconcile_viewport(
     committed_rows: usize,
     elapsed_ms: u64,
 ) -> anyhow::Result<()> {
-    // Reconcile against the *real* post-flush committed count.
-    // Grows (more live content or a picker opening) are applied here;
-    // so is any small residual from the pre-flush estimate. For
-    // non-fullscreen commit-less shrinks (picker/queue/overlay closing),
-    // keep the viewport top fixed and release rows below; otherwise every
-    // open/close cycle at the screen bottom pushes the prompt down and
-    // leaves another blank band above it. Full-height inline surfaces still
-    // use `set_viewport_height` so closing them returns the UI to the bottom.
     let desired_viewport_height = render::desired_inline_viewport_height(
         app,
         theme,
@@ -1933,62 +1892,19 @@ fn inline_reconcile_viewport(
         && desired_viewport_height > 0
     {
         let shrinking = desired_viewport_height < state.inline_runtime.current_viewport_height;
-        let current_is_full_height =
-            state.inline_runtime.current_viewport_height >= terminal_area_for_resize.height;
-        // Held only while the drop looks like a dip. A drop that is both large
-        // and durable is a long command's output tail retreating, not a dip, and
-        // holding the peak for it strands the rest of the turn behind a
-        // screen-tall blank band — so the release below drops through to the
-        // same shrink the idle reconcile would have run at end of turn.
-        let hold_streaming_high_water = shrinking
+        // 流式更新中的短暂高度回落会使输入框上下跳动。仅长时间空出多行时提前收缩。
+        if shrinking
             && app.is_loading
             && !state
                 .inline_runtime
-                .streaming_shrink_release(desired_viewport_height, Instant::now());
-        if !hold_streaming_high_water {
-            state.inline_runtime.clear_streaming_slack();
+                .streaming_shrink_release(desired_viewport_height, Instant::now())
+        {
+            return Ok(());
         }
-        if hold_streaming_high_water {
-            // While the request is still streaming, never chase a measured-height
-            // *drop* by shrinking the viewport — at ANY height, not only once it
-            // has filled to the terminal bottom. The commit-driven shrink that
-            // pairs with `insert_before` already ran *before* the flush
-            // (`shrink_inline_viewport_keeping_top_for_insert_before` above), so
-            // every drop that reaches here is a transient measurement dip: a
-            // closed thinking/tool block draining into scrollback, a tool card
-            // collapsing, an animation row dropping. Shrinking for it moves the
-            // prompt's bottom anchor up and the next streamed delta grows it right
-            // back — the "scroll down then repaint" bottom-edge wobble.
-            //
-            // This guard used to be gated on `current_is_full_height`. The engine
-            // fix that closes the thinking stream on a tool/image/search block
-            // start (not just on text) made closed prefix blocks drain — and the
-            // measured live tail therefore shrink — at *every tool boundary* of a
-            // reasoning turn, well below full height, so the wobble surfaced at
-            // mid heights the full-height-only guard never covered. Hold the
-            // viewport at its streaming high-water mark; the idle reconcile (this
-            // same block with `app.is_loading == false`) shrinks it to fit once
-            // the turn ends.
-            //
-            // The hold is no longer unconditional: `streaming_shrink_release`
-            // above lets go once the unused rows are both many and durable —
-            // the shape a `cargo test`/`cargo build` tail leaves behind after
-            // its rows commit to scrollback, which the peak-until-end-of-turn
-            // rule otherwise turned into a screen-tall blank band for the rest
-            // of the turn.
-        } else if shrinking && !current_is_full_height {
-            guard
-                .terminal()
-                .shrink_inline_viewport_keeping_top(desired_viewport_height)
-                .context("shrink inline live viewport")?;
-            state.inline_runtime.current_viewport_height = desired_viewport_height;
-        } else {
-            guard
-                .terminal()
-                .set_viewport_height(desired_viewport_height)
+        state.inline_runtime.clear_streaming_slack();
+        state.inline_runtime.current_viewport_height =
+            inline_viewport::resize(guard.terminal(), desired_viewport_height)
                 .context("resize inline live viewport")?;
-            state.inline_runtime.current_viewport_height = desired_viewport_height;
-        }
     }
     Ok(())
 }
@@ -3053,13 +2969,14 @@ fn drain_batched_scroll(
 /// The last stop: hand the action to the key-action dispatcher and honour an
 /// exit request.
 fn dispatch_key_action(
+    guard: &mut TerminalGuard,
     app: &mut AppState,
     theme: &mut RenderTheme,
     slot: &mut SessionSlot,
     handle: &Handle,
     state: &mut LoopState,
     action: KeyAction,
-) -> PhaseFlow {
+) -> anyhow::Result<PhaseFlow> {
     let exit = match slot.session_mut() {
         Some(session) => handle_key_action(
             app,
@@ -3074,6 +2991,24 @@ fn dispatch_key_action(
         None => handle_key_action_without_session(app, action, slot, state.ui_mode),
     };
     if exit {
+        if let Some(workspace) = slot
+            .terminals
+            .as_mut()
+            .filter(|workspace| workspace.running())
+        {
+            let approved = {
+                let mut overlay = AltScreenOverlayGuard::enter_with_mouse()?;
+                workspace.confirm_host_exit(overlay.terminal(), &mut state.stashed_events)?
+            };
+            if !approved {
+                if let Some(details) = &mut state.details_overlay {
+                    clear_fullscreen(details.terminal())?;
+                } else if state.ui_mode == UiMode::Screen {
+                    clear_fullscreen(guard.terminal())?;
+                }
+                return Ok(PhaseFlow::NextIteration);
+            }
+        }
         // Leaving on purpose, so say so instead of just going quiet. The
         // owner otherwise cannot tell this apart from a terminal that
         // died, waits out the lease and then lingers, and a `/exit` costs
@@ -3086,9 +3021,9 @@ fn dispatch_key_action(
         {
             remote.mark_exit_deliberate();
         }
-        return PhaseFlow::Exit(EventLoopOutcome::Exit);
+        return Ok(PhaseFlow::Exit(EventLoopOutcome::Exit));
     }
-    PhaseFlow::Continue
+    Ok(PhaseFlow::Continue)
 }
 
 fn is_agent_view_left_press_candidate(app: &AppState, key: &event::KeyEvent) -> bool {
@@ -3377,13 +3312,7 @@ mod tests {
             crate::tui::update::force_drain_overlay_sealed_prefix(&mut app);
         }
         let backend = ratatui::backend::TestBackend::new(80, 20);
-        let mut terminal = ratatui::Terminal::with_options(
-            backend,
-            ratatui::TerminalOptions {
-                viewport: ratatui::Viewport::Inline(4),
-            },
-        )
-        .expect("inline terminal constructs");
+        let mut terminal = inline_viewport::open(backend, 4).expect("inline terminal constructs");
         let mut runtime = InlineRuntimeState::with_initial_viewport_height(4);
         flush_inline_commits(&mut terminal, &mut app, &theme, &mut runtime, 1)
             .expect("commit the prompt");
@@ -3872,13 +3801,7 @@ mod tests {
     #[test]
     fn running_remote_page_switch_and_refresh_commit_one_collapsed_group() {
         let backend = ratatui::backend::TestBackend::new(80, 12);
-        let mut terminal = ratatui::Terminal::with_options(
-            backend,
-            ratatui::TerminalOptions {
-                viewport: ratatui::Viewport::Inline(4),
-            },
-        )
-        .expect("inline terminal constructs");
+        let mut terminal = inline_viewport::open(backend, 4).expect("inline terminal constructs");
         let recap = pin_system_row("s-local", "attached supervisor recap marker");
         let mut rows = vec![
             pin_user_row("u1"),
@@ -4019,13 +3942,7 @@ mod tests {
     #[test]
     fn terminal_remote_follow_up_can_move_local_suffix_without_recommitting_history() {
         let backend = ratatui::backend::TestBackend::new(80, 12);
-        let mut terminal = ratatui::Terminal::with_options(
-            backend,
-            ratatui::TerminalOptions {
-                viewport: ratatui::Viewport::Inline(4),
-            },
-        )
-        .expect("inline terminal constructs");
+        let mut terminal = inline_viewport::open(backend, 4).expect("inline terminal constructs");
         let recap = pin_system_row("s-local", "attached supervisor recap");
         let mut rows = vec![
             pin_user_row("u1"),
@@ -4356,13 +4273,7 @@ mod tests {
     #[test]
     fn inline_page_switch_rewinds_and_repaints_the_complete_selected_transcript() {
         let backend = ratatui::backend::TestBackend::new(40, 12);
-        let mut terminal = ratatui::Terminal::with_options(
-            backend,
-            ratatui::TerminalOptions {
-                viewport: ratatui::Viewport::Inline(4),
-            },
-        )
-        .expect("inline terminal constructs");
+        let mut terminal = inline_viewport::open(backend, 4).expect("inline terminal constructs");
         terminal
             .draw(|frame| {
                 frame.render_widget(
@@ -4424,13 +4335,7 @@ mod tests {
     #[test]
     fn inline_page_switch_keeps_short_history_next_to_the_banner() {
         let backend = ratatui::backend::TestBackend::new(40, 12);
-        let mut terminal = ratatui::Terminal::with_options(
-            backend,
-            ratatui::TerminalOptions {
-                viewport: ratatui::Viewport::Inline(4),
-            },
-        )
-        .expect("inline terminal constructs");
+        let mut terminal = inline_viewport::open(backend, 4).expect("inline terminal constructs");
         let mut app = AppState::default();
         app.rebon_tui.transcript.push(pin_user_row_with_text(
             "agent-short-row",
@@ -4663,7 +4568,7 @@ fn reset_page_layout_state(app: &mut AppState, inline_runtime: &mut InlineRuntim
     reset_transcript_page_state(app);
 }
 
-fn rewind_inline_page_switch<B: ratatui::backend::Backend>(
+fn rewind_inline_page_switch<B: InlineBackend>(
     terminal: &mut ratatui::Terminal<B>,
     app: &mut AppState,
     theme: &RenderTheme,
@@ -4671,25 +4576,8 @@ fn rewind_inline_page_switch<B: ratatui::backend::Backend>(
     page_name: &str,
     pinned_live_prefix: usize,
 ) -> anyhow::Result<()> {
-    use ratatui::crossterm::{
-        cursor::MoveTo,
-        execute,
-        terminal::{Clear, ClearType},
-    };
-
-    terminal
-        .clear()
-        .context("clear inline terminal for page switch")?;
-    execute!(
-        std::io::stdout(),
-        Clear(ClearType::All),
-        Clear(ClearType::Purge),
-        MoveTo(0, 0),
-    )
-    .context("purge terminal scrollback for inline page switch")?;
-    terminal
-        .reseed_inline_viewport_after_clear()
-        .context("reseed inline viewport after page-switch clear")?;
+    // 切换页面只清除可见内容，保留原生终端中更早的滚动记录。
+    inline_viewport::rewind(terminal, 0, 1).context("reset inline viewport for page switch")?;
     reset_page_layout_state(app, inline_runtime);
     app.pending_inline_startup_banner = false;
     app.pending_inline_viewport_reset = false;
@@ -4700,271 +4588,8 @@ fn rewind_inline_page_switch<B: ratatui::backend::Backend>(
             .context("prepare inline viewport for page banner")?;
     emit_inline_page_banner(terminal, &banner).context("emit inline page banner")?;
 
-    if app.rebon_tui.transcript.rows().is_empty() {
-        return Ok(());
-    }
-
-    // Keep the viewport prepared for the page banner while rebuilding history.
-    // Shrinking it back to the configured launch height here moves the viewport
-    // away from the banner before `insert_before` runs; a short Agent transcript
-    // then lands near the bottom of that viewport and leaves a large blank band
-    // between the page title and its opening prompt. The normal post-rebuild
-    // reconcile sizes the live viewport to its content on this same frame.
-
-    // Commit the immutable prefix in BOUNDED chunks. The repo's iron rule
-    // (see `inline_full_repaint_for_resize`'s "hard limit" / `# Budget` sections)
-    // is that any O(transcript) repaint must carry a budget: a single giant
-    // flush both overruns a BSU/ESU frame's implementation-defined size limit
-    // AND clips at `measure_inline_commit_batch`'s `u16::MAX` line clamp once the
-    // transcript exceeds ~65535 physical lines. Committing at most
-    // `inline_resize_repaint_budget()` rows per flush — each in its own
-    // synchronized frame — keeps every batch's measure well under the clamp and
-    // presents progressively instead of overrunning one frame. Unlike the resize
-    // path there is no light fallback: a page switch must physically emit the
-    // selected immutable history, so we loop until the pinned prefix is committed.
-    let target_row_count = pinned_live_prefix.min(app.rebon_tui.transcript.len());
-    let budget = inline_resize_repaint_budget().max(1);
-    loop {
-        let committed = inline_runtime.commit_cursor.committed_row_count();
-        if committed >= target_row_count {
-            break;
-        }
-        let target = committed.saturating_add(budget).min(target_row_count);
-        let _batch_sync = super::terminal_capabilities::begin_synchronized_frame();
-        flush_inline_commits(terminal, app, theme, inline_runtime, target)
-            .context("rebuild inline transcript after page switch")?;
-    }
-    Ok(())
-}
-
-/// Full-repaint the inline surface on a terminal resize: wipe screen +
-/// scrollback and rebuild every committed row from the transcript at the new
-/// width, in place. This is the fix for the inline resize-ghosting bug (width
-/// changes leaving mangled `┌──┌──` box-border fragments in scrollback); the
-/// sections below are the full record of why it is shaped this way, including
-/// the two regressions that shaped it.
-///
-/// # Why a full repaint is necessary
-///
-/// Inline mode pushes every committed transcript row into the terminal's REAL
-/// scrollback via `insert_before` and then never repaints it again — only the
-/// live bottom viewport is managed. That is fine until the terminal is resized:
-///
-/// - **Width change**: the terminal reflows all that scrollback we no longer
-///   touch. The startup banner's box-drawing borders (and any wrapped row) get
-///   re-wrapped by the terminal itself, leaving mangled `┌──┌──` fragments we
-///   cannot repaint — they live above the viewport, outside what we redraw.
-/// - **Height shrink**: the cursor / viewport anchor drifts relative to the
-///   rows already on screen.
-///
-/// The only robust fix is to discard the reflowed scrollback and rebuild from
-/// our own source of truth (the transcript) at the new width: on width-change
-/// OR height-shrink, clear scrollback (`ESC[2J ESC[3J ESC[H`) and redraw the
-/// whole transcript from (0,0).
-///
-/// # When it runs — and when it must NOT
-///
-/// Gated by [`InlineRuntimeState::resize_needs_full_repaint`]: a width change in
-/// EITHER direction, or a height *shrink*. A height *grow* deliberately stays on
-/// the cheap incremental viewport path — growing only adds blank rows below
-/// without reflowing existing scrollback, so there is nothing to rebuild and a
-/// full repaint there would clear scrollback for no reason.
-///
-/// # Why it does not flicker — and the hard limit on that claim
-///
-/// MUST run inside the frame's `begin_synchronized_frame()` BSU/ESU bracket
-/// (DEC 2026 synchronized output, opened above in the event loop). The
-/// `ESC[2J ESC[3J` wipe blanks the whole screen; the synchronized-output
-/// wrapper buffers the wipe AND the rebuild and presents them as one atomic
-/// frame, so the blank intermediate never reaches the glass. Outside the
-/// bracket this flickers hard on every width change. The BSU/ESU bracket is
-/// what makes this path flicker-free.
-///
-/// Synchronized output's atomicity **has a ceiling**, though: BSU/ESU must not
-/// be misread as "wrapping it makes it atomic". A synchronized update is only
-/// meant to protect one **bounded** draw, never to act as a transaction that
-/// hides an **unbounded** whole-transcript rebuild. A terminal puts
-/// implementation-defined time/size limits on the writes inside a single BSU/ESU
-/// frame, so once an O(transcript) rebuild outgrows them, the half-rebuilt
-/// intermediate state shows through anyway — that is the root cause of the
-/// long-context resize flicker. Hence one iron rule: **any repaint that scales
-/// linearly with the transcript's length must carry a budget cap or a
-/// fallback**, and a synchronized frame alone is not enough. Where this function
-/// lands on that rule is the `# Budget` section below.
-///
-/// # Budget — when it must NOT run a full rebuild
-///
-/// Gated additionally by `inline_resize_repaint_budget()`: the work below is
-/// O(transcript), so on a transcript longer than the budget (default 500 logical
-/// rows, env-tunable) this function early-returns a *light* repaint that does
-/// NOT purge scrollback, reset the commit cursor, or replay history. It only
-/// drops the width-keyed measure cache; the incremental autoresize path then
-/// re-anchors and fully redraws the LIVE viewport at the new width, while the
-/// committed scrollback above it is left for the terminal to reflow on its own
-/// (mangled banner borders included). That cosmetic reflow is the deliberate
-/// price of never flashing on long transcripts; small transcripts keep the
-/// full-fidelity rebuild below. This is the concrete application of the
-/// budget-or-fallback rule stated in `# Why it does not flicker`.
-///
-/// # Why it rebuilds everything itself — regression #1: "history got cleared"
-///
-/// It does NOT re-arm the pending-banner / viewport-reset flags and let the
-/// trailing inline steps rebuild. Those are the *incremental* per-frame path,
-/// and routing a whole-transcript rebuild through them is wrong twice over:
-///
-/// 1. They feed the commit-driven
-///    `shrink_inline_viewport_keeping_top_for_insert_before` an
-///    `expected_insert_height` equal to the ENTIRE history. That step is sized
-///    for a handful of streamed rows, so the oversized value mangles the
-///    viewport geometry and the rebuilt rows never reach scrollback — this was
-///    the "history got cleared on resize" regression.
-/// 2. The trailing banner step re-emits a banner that `insert_before` then
-///    chops mid-render once the rebuilt content exceeds `viewport_top`.
-///
-/// Instead we mirror the launch-time [`prime_inline_scrollback_from_transcript`]
-/// path directly: commit the whole transcript in one pass with the full row
-/// count, leaving the commit cursor at `row_count` so the inline arm's later
-/// commit-driven shrink and trailing `flush_inline_commits` both see
-/// `pre_flush_committed_rows == row_count` and no-op.
-///
-/// # The banner, in each branch
-///
-/// - **Empty transcript** → re-emit the banner, like a fresh start; it is all
-///   there is to draw. Note the `ESC[3J` also wipes whatever the shell showed
-///   before rebon launched (the command line, earlier output). That is the
-///   unavoidable cost of clearing scrollback, and it is NOT a bug — it was once
-///   mis-reported as "resize leaves only the banner", but an empty session
-///   genuinely has nothing else to redraw.
-/// - **Non-empty transcript** → re-emit the banner as history's ROW 0, then
-///   rebuild the transcript below it. The launch-time resume path (in
-///   `run_blocking_entry`) SKIPS the banner, because there the pre-existing
-///   shell content makes `insert_before` chop it mid-render. A resize repaint is
-///   different: it begins from a freshly cleared screen and a re-seeded top-row
-///   viewport, so the geometry is clean and the banner renders whole. The
-///   history flush then scrolls the banner into the top of scrollback (long
-///   history) or leaves it visible at the top (short history). Either way the
-///   banner ends up as history's row 0 — exactly like a fresh start — so it
-///   SURVIVES every resize instead of vanishing the moment the transcript goes
-///   non-empty. (Regression #2: before this emit, any resize with history made
-///   the banner disappear.)
-///
-/// # Steps
-///
-/// 1. `ESC[2J ESC[3J ESC[H` — erase screen, erase scrollback, home the cursor.
-/// 2. Re-seed ratatui's inline viewport (a single top row) against the
-///    now-empty homed screen so its tracked geometry stops describing the
-///    pre-wipe layout.
-/// 3. Reset the commit cursor + measure cache and clear the pending-flag steps
-///    so `reset_inline_viewport_if_pending` /
-///    `emit_inline_startup_banner_if_pending` don't re-fire on top of this
-///    rebuild.
-/// 4. Empty → banner only. Non-empty → banner as row 0, then seed the viewport
-///    to the configured inline height and rebuild the immutable transcript prefix.
-fn inline_full_repaint_for_resize(
-    guard: &mut TerminalGuard,
-    app: &mut AppState,
-    theme: &RenderTheme,
-    slot: &SessionSlot,
-    inline_runtime: &mut InlineRuntimeState,
-    pinned_live_prefix: usize,
-) -> anyhow::Result<()> {
-    use ratatui::crossterm::{
-        cursor::MoveTo,
-        execute,
-        terminal::{Clear, ClearType},
-    };
-    // Over-budget fallback (option 2). A full repaint is O(transcript): it
-    // purges native scrollback and rebuilds the whole history row by row, and
-    // the more rows there are, the more writes are packed into one BSU/ESU
-    // frame — the easier it is to overrun the terminal's time/size limit for a
-    // synchronized update, and so the blank post-clear intermediate state gets
-    // drawn = the long-context resize flash. Above the budget we no longer
-    // purge/replay: we only drop the width-keyed measurement cache and let the
-    // incremental path below (`autoresize` → `resize`) re-anchor and fully
-    // redraw the **live region** at the new width; the history above the
-    // viewport is left to the terminal to reflow on its own (mangled banner
-    // borders included). That visual cost buys never flashing, on purpose. A
-    // short transcript still takes the full-fidelity rebuild below.
-    if app.rebon_tui.transcript.len() > inline_resize_repaint_budget() {
-        app.clear_all_transcript_measure_caches();
-        return Ok(());
-    }
-    // ESC[2J ESC[3J ESC[H — erase screen, erase scrollback, home the cursor.
-    execute!(
-        std::io::stdout(),
-        Clear(ClearType::All),
-        Clear(ClearType::Purge),
-        MoveTo(0, 0),
-    )
-    .context("purge terminal scrollback for inline resize repaint")?;
-    // ratatui's tracked geometry still describes the pre-wipe layout; re-seed
-    // it against the now-empty homed screen (a single top row) so the rebuild
-    // below lands at the new width.
-    guard
-        .terminal()
-        .reseed_inline_viewport_after_clear()
-        .context("reseed inline viewport after resize clear")?;
-    inline_runtime.commit_cursor.reset();
-    app.clear_all_transcript_measure_caches();
-    // This helper rebuilds everything itself; make sure the trailing
-    // pending-flag steps in the inline arm don't re-fire on top of it.
-    app.pending_inline_startup_banner = false;
-    app.pending_inline_banner_refresh = false;
-    app.pending_inline_viewport_reset = false;
-
-    if app.rebon_tui.transcript.rows().is_empty() {
-        // No transcript to rebuild — re-emit the banner at the new width,
-        // exactly like a fresh inline start. `prepare_…` grows the re-seeded
-        // single-row viewport to `H - banner - gap`; `emit_…`'s `insert_before`
-        // then pushes the banner and trailing gap to the top and re-anchors the
-        // viewport below it.
-        // The post-flush reconcile in the inline arm shrinks it to the prompt.
-        inline_runtime.current_viewport_height =
-            prepare_inline_viewport_for_startup_banner(guard.terminal())
-                .context("prepare inline viewport after empty resize repaint")?;
-        let banner = startup_banner_for_slot(slot, app);
-        emit_inline_startup_banner_from(guard.terminal(), &banner)
-            .context("emit inline startup banner after empty resize repaint")?;
-        return Ok(());
-    }
-
-    // Transcript present: re-emit the banner as history's row 0, then rebuild
-    // the whole transcript below it. The launch-time resume path
-    // (run_blocking_entry.rs:203) skips the banner because the pre-existing
-    // shell content there makes `insert_before` chop it mid-render; a resize
-    // repaint instead starts from a freshly cleared screen and a re-seeded
-    // single top row, so the geometry is clean. `emit_inline_startup_banner`
-    // lands the banner plus its trailing gap at rows [0, banner + gap) off the
-    // row-0 viewport; the history flush below then scrolls it into the top of
-    // scrollback (long history) or leaves it visible at the top (short history).
-    // Either way the banner ends up as history's row 0 — exactly like a fresh
-    // start — so it survives every resize instead of vanishing the moment the
-    // transcript goes non-empty.
-    let banner = startup_banner_for_slot(slot, app);
-    emit_inline_startup_banner_from(guard.terminal(), &banner)
-        .context("emit inline startup banner before transcript resize rebuild")?;
-
-    // Seed the viewport to the configured inline height (a top-anchored grow off
-    // the post-banner viewport, no scroll), then rebuild only the immutable
-    // transcript prefix. A running remote attachment may still insert persisted
-    // rows before its local recap or extend a trailing collapsed tool group, so
-    // that suffix must remain in the repaintable viewport after the purge.
-    let initial = inline_runtime.initial_viewport_height.max(1);
-    guard
-        .terminal()
-        .set_viewport_height(initial)
-        .context("seed inline viewport before resize transcript rebuild")?;
-    inline_runtime.current_viewport_height = initial;
-    let target_row_count = pinned_live_prefix.min(app.rebon_tui.transcript.len());
-    flush_inline_commits(
-        guard.terminal(),
-        app,
-        theme,
-        inline_runtime,
-        target_row_count,
-    )
-    .context("rebuild inline transcript after terminal resize")?;
-    Ok(())
+    replay_inline_history(terminal, app, theme, inline_runtime, pinned_live_prefix)
+        .context("rebuild inline transcript after page switch")
 }
 
 fn pending_footer_action_hint(

@@ -276,7 +276,8 @@ jobs:
         run: >-
           cargo test --locked --no-fail-fast
           -p rebon-core -p rebon-harness -p rebon-tool -p rebon-acp
-          -p rebon-agent-core -p rebon-slash-commands -p rebon-acp-client -p rebon-acp-registry -p rebon-config
+          -p rebon-agent-core -p rebon-agent-terminal -p rebon-width
+          -p rebon-slash-commands -p rebon-acp-client -p rebon-acp-registry -p rebon-config
           -p rebon-proto
           -p rebon-types -p rebon-npx -p rebon-hooks -p rebon-plugin-package
           -p rebon-schema-gen -p rebon-i18n-gen

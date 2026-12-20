@@ -12,9 +12,7 @@ description = "The ratatui half of the message stack: turns the projections rebo
 # projection that needed a terminal type would stop being usable by
 # non-terminal front-ends.
 rebon-render = { workspace = true }
-# ratatui, resolved through the workspace's [patch.crates-io] to the vendored
-# 0.29.0 fork in `vendor/ratatui-0.29.0-rebon`.
-ratatui = { version = "0.29", default-features = false }
+ratatui.workspace = true
 # Markdown token walking. Deliberately on this side of the split -- picking a
 # parser is a rendering decision, and rebon-render's streaming boundary takes
 # its lexer as an injected callback so it stays parser-agnostic.

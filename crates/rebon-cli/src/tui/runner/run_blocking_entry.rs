@@ -488,11 +488,7 @@ pub fn run_blocking(
                         tracing::info!("rebon startup: inline startup banner emitted");
                     }
                     let initial_inline_runtime = Some(if had_loaded_transcript {
-                        // ratatui 0.29's insert_before scroll-region path pushes
-                        // the entire above-viewport area into scrollback when the
-                        // new chunk's total height exceeds viewport_top, which chops
-                        // the banner mid-render. The replayed content already
-                        // identifies the session; the banner adds nothing useful here.
+                        // 恢复的历史本身已标识当前会话。
                         prime_inline_scrollback_from_transcript(
                             guard.terminal(),
                             &mut app,
@@ -537,72 +533,76 @@ pub fn run_blocking(
     );
     theme.math_display = terminal_math_display_mode(ui_config.math_rendering, active_ui_mode);
 
-    while result.is_ok() && active_ui_mode == UiMode::Inline {
-        match result.as_ref().unwrap() {
-            EventLoopOutcome::InlineFullscreenRequested => {
-                result = (|| -> anyhow::Result<EventLoopOutcome> {
-                    let mut screen_guard = TerminalGuard::enter_surface(TerminalUiSurface::Screen)?;
-                    event_loop_with_mode(
-                        &mut screen_guard,
-                        &mut app,
-                        &mut theme,
-                        &mut slot,
-                        &handle,
-                        &mut file_list_rx,
-                        &mut prefix_file_list_rx,
-                        file_list_tx.clone(),
-                        UiMode::Screen,
-                        false,
-                        true,
-                        None,
-                    )
-                })();
-            }
-            EventLoopOutcome::InlineFullscreenClosed => {
-                result = (|| -> anyhow::Result<EventLoopOutcome> {
-                    let mut inline_guard =
-                        TerminalGuard::enter_surface(TerminalUiSurface::Inline {
-                            height: ui_config.inline.viewport_height,
-                        })?;
-                    let has_replayed_transcript = !app.rebon_tui.transcript.rows().is_empty();
-                    // Same banner-cut concern as the initial inline entry: skip
-                    // the banner when there's already transcript content above to
-                    // avoid ratatui's insert_before scroll-region from chopping it.
-                    if !inline_startup_banner_emitted && !has_replayed_transcript {
-                        let banner = startup_banner_for_slot(&slot, &app);
-                        emit_inline_startup_banner_from(inline_guard.terminal(), &banner)?;
-                        inline_startup_banner_emitted = true;
-                    }
-                    let initial_inline_runtime = Some(if has_replayed_transcript {
-                        prime_inline_scrollback_from_transcript(
-                            inline_guard.terminal(),
+    if active_ui_mode == UiMode::Inline {
+        let mut suspended_inline = None;
+        loop {
+            match result {
+                Ok(EventLoopOutcome::InlineFullscreenRequested(runtime)) => {
+                    suspended_inline = Some(runtime);
+                    result = (|| -> anyhow::Result<EventLoopOutcome> {
+                        let mut screen_guard =
+                            TerminalGuard::enter_surface(TerminalUiSurface::Screen)?;
+                        event_loop_with_mode(
+                            &mut screen_guard,
                             &mut app,
-                            &theme,
-                            ui_config.inline.viewport_height,
-                        )?
-                    } else {
-                        InlineRuntimeState::with_initial_viewport_height(
-                            ui_config.inline.viewport_height,
+                            &mut theme,
+                            &mut slot,
+                            &handle,
+                            &mut file_list_rx,
+                            &mut prefix_file_list_rx,
+                            file_list_tx.clone(),
+                            UiMode::Screen,
+                            false,
+                            true,
+                            None,
                         )
-                    });
-                    let outcome = inline_event_loop(
-                        &mut inline_guard,
-                        &mut app,
-                        &mut theme,
-                        &mut slot,
-                        &handle,
-                        &mut file_list_rx,
-                        &mut prefix_file_list_rx,
-                        file_list_tx.clone(),
-                        initial_inline_runtime,
-                    );
-                    if let Err(err) = inline_guard.clear_inline_viewport_for_resume() {
-                        tracing::debug!(%err, "rebon-cli: failed to clear inline prompt before resume hint");
-                    }
-                    outcome
-                })();
+                    })();
+                }
+                Ok(EventLoopOutcome::InlineFullscreenClosed) => {
+                    result = (|| -> anyhow::Result<EventLoopOutcome> {
+                        let mut inline_guard =
+                            TerminalGuard::enter_surface(TerminalUiSurface::Inline {
+                                height: ui_config.inline.viewport_height,
+                            })?;
+                        let has_replayed_transcript = !app.rebon_tui.transcript.rows().is_empty();
+                        // 离开全屏后不要重复打印启动横幅。
+                        if !inline_startup_banner_emitted && !has_replayed_transcript {
+                            let banner = startup_banner_for_slot(&slot, &app);
+                            emit_inline_startup_banner_from(inline_guard.terminal(), &banner)?;
+                            inline_startup_banner_emitted = true;
+                        }
+                        let resumed = if let Some(mut runtime) = suspended_inline.take() {
+                            // 备用屏幕不会清除原生历史。只校验原有前缀，下一帧提交新增行。
+                            runtime.resume_after_fullscreen(app.rebon_tui.transcript.rows());
+                            runtime
+                        } else {
+                            // 首次启动向导完成后直接进入内联模式，没有可恢复的视口。
+                            prime_inline_scrollback_from_transcript(
+                                inline_guard.terminal(),
+                                &mut app,
+                                &theme,
+                                ui_config.inline.viewport_height,
+                            )?
+                        };
+                        let outcome = inline_event_loop(
+                            &mut inline_guard,
+                            &mut app,
+                            &mut theme,
+                            &mut slot,
+                            &handle,
+                            &mut file_list_rx,
+                            &mut prefix_file_list_rx,
+                            file_list_tx.clone(),
+                            Some(resumed),
+                        );
+                        if let Err(err) = inline_guard.clear_inline_viewport_for_resume() {
+                            tracing::debug!(%err, "rebon-cli: failed to clear inline prompt before resume hint");
+                        }
+                        outcome
+                    })();
+                }
+                Ok(EventLoopOutcome::Exit) | Err(_) => break,
             }
-            EventLoopOutcome::Exit => break,
         }
     }
 

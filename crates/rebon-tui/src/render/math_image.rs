@@ -4,19 +4,20 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-use image::{DynamicImage, Rgb, RgbImage};
+use image::{DynamicImage, RgbImage};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::{Color, Style},
     text::{Line, Span, Text},
-    widgets::{Paragraph, Widget, Wrap},
+    widgets::{Paragraph, Widget},
 };
 use ratatui_image::{
     picker::{Picker, ProtocolType},
     protocol::Protocol,
     Image as RatatuiImage, Resize,
 };
+use rebon_message_tui::widget_subtree::{line_content, wrap_terminal_text};
 use rebon_width::WidthStr;
 
 const MATH_IMAGE_CACHE_MAX_ENTRIES: usize = 128;
@@ -180,7 +181,10 @@ impl MathImageCache {
         {
             index
         } else {
-            let mut picker = Picker::from_fontsize(cell_size);
+            // 事件循环已经接管 stdin。使用启动时测得的尺寸，避免绘制公式时
+            // 再次查询终端，误读正在到达的键盘输入。
+            #[allow(deprecated)]
+            let mut picker = Picker::from_fontsize(cell_size.into());
             picker.set_protocol_type(protocol_type(protocol));
             self.pickers.push(MathImagePicker {
                 protocol,
@@ -190,10 +194,11 @@ impl MathImageCache {
             self.pickers.len() - 1
         };
         let picker = &mut self.pickers[picker_index].picker;
-        picker.set_background_color(Some(Rgb(background)));
+        let [red, green, blue] = background;
+        picker.set_background_color(Some([red, green, blue, 255]));
         let Ok(encoded) = picker.new_protocol(
             image,
-            Rect::new(0, 0, area.width, area.height),
+            area.as_size(),
             Resize::Fit(Some(image::imageops::FilterType::Triangle)),
         ) else {
             return false;
@@ -270,9 +275,8 @@ fn formula_paint_area(
     let mask_text = formula_mask_text(&layer.text, formula)?;
     let mask_area = Rect::new(0, 0, layer.area.width, layer.area.height);
     let mut mask = Buffer::empty(mask_area);
-    Paragraph::new(mask_text)
-        .wrap(Wrap { trim: false })
-        .render(mask_area, &mut mask);
+    let wrapped = wrap_terminal_text(mask_text, mask_area.width);
+    Paragraph::new(wrapped).render(mask_area, &mut mask);
 
     let mut found: Option<Rect> = None;
     for y in 0..mask_area.height {
@@ -321,11 +325,7 @@ fn formula_mask_text(
     let mut lines = Vec::with_capacity(text.lines.len());
 
     for (line_index, line) in text.lines.iter().enumerate() {
-        let content = line
-            .spans
-            .iter()
-            .map(|span| span.content.as_ref())
-            .collect::<String>();
+        let content = line_content(line);
         let line_ranges = ranges
             .iter()
             .copied()

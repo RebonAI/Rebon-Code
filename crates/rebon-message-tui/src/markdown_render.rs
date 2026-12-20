@@ -450,13 +450,12 @@ fn wrap_with_hanging_indent(
                 continue;
             }
             // A single word wider than a row: break it at the column.
-            for ch in token.chars() {
-                let ch_width = rebon_width::terminal_char_width(ch);
-                if rows.used + ch_width > width && rows.has_content() {
+            for symbol in token.graphemes(true) {
+                let cells = display_width(symbol);
+                if rows.used + cells > width && rows.has_content() {
                     rows.break_row(continuation, continuation_width);
                 }
-                let mut buf = [0u8; 4];
-                rows.push(ch.encode_utf8(&mut buf), style, ch_width);
+                rows.push(symbol, style, cells);
             }
         }
     }
@@ -481,10 +480,10 @@ fn wrap_tokens(text: &str) -> Vec<&str> {
     let mut tokens = Vec::new();
     let mut start = 0;
     let mut kind: Option<u8> = None;
-    for (idx, ch) in text.char_indices() {
-        let this = if ch.is_whitespace() {
+    for (idx, symbol) in text.grapheme_indices(true) {
+        let this = if symbol.chars().all(char::is_whitespace) {
             0
-        } else if rebon_width::terminal_char_width(ch) > 1 {
+        } else if display_width(symbol) > 1 {
             2
         } else {
             1
@@ -3943,6 +3942,10 @@ let x = 1;
         assert_eq!(wrap_styled_line(Line::from("anything"), 0).len(), 1);
         let cjk = wrap_styled_line(Line::from("一二三四五六"), 5);
         assert_eq!(cjk.len(), 3);
+        let emoji = wrap_styled_line(Line::from("a👩🏽‍💻中e\u{301}"), 3);
+        assert_eq!(emoji.len(), 2);
+        assert_eq!(emoji[0].to_string(), "a👩🏽‍💻");
+        assert_eq!(emoji[1].to_string(), "中e\u{301}");
     }
 
     #[test]

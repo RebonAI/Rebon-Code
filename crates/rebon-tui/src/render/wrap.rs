@@ -1,24 +1,14 @@
 // Text width / wrapping helpers
 // ---------------------------------------------------------------------------
 
-/// Terminal-column-width aware wrap calculation.
-///
-/// Uses `unicode-width` so CJK / emoji / combining-mark cells
-/// measure correctly. An earlier cut of this function used
-/// `chars().count()` which is ASCII-only.
+/// 由实际绘制使用的字素范围计数，避免宽字符在行尾留下的空列导致高度偏小。
 pub fn wrap_height(text: &str, width: u16) -> u16 {
-    use rebon_width::WidthStr;
     if width == 0 {
         return 1;
     }
-    let w = width as usize;
-    let mut count = 0u16;
-    for logical in text.split('\n') {
-        let dw = WidthStr::width(logical).max(1);
-        let lines = dw.div_ceil(w);
-        count = count.saturating_add(lines as u16);
-    }
-    count.max(1)
+    rebon_width::wrapped_line_ranges(text, usize::from(width))
+        .take(usize::from(u16::MAX))
+        .count() as u16
 }
 
 #[cfg(test)]
@@ -29,6 +19,16 @@ mod tests {
     fn wrap_height_cjk_display_width() {
         assert_eq!(wrap_height("你好", 4), 1);
         assert_eq!(wrap_height("你好", 3), 2);
+        assert_eq!(wrap_height("中文汉", 3), 3);
+        assert_eq!(wrap_height("ab汉字ab", 3), 4);
+    }
+
+    #[test]
+    fn wrap_height_accounts_for_word_boundaries_and_empty_rows() {
+        assert_eq!(wrap_height("abc def ghi", 6), 3);
+        assert_eq!(wrap_height("\n中文汉\n", 3), 5);
+        assert_eq!(wrap_height("", 0), 1);
+        assert_eq!(wrap_height(&"\n".repeat(70_000), 4), u16::MAX);
     }
 
     #[test]

@@ -161,7 +161,8 @@ retry "rebon-cli" cargo test -q -p rebon-cli --locked
 
 say "the crates the plugin-first refactor touches"
 retry "the plugin-first crates" cargo test -q --locked -p rebon-core -p rebon-harness -p rebon-tool -p rebon-acp \
-    -p rebon-agent-core -p rebon-slash-commands -p rebon-acp-client -p rebon-acp-registry -p rebon-config \
+    -p rebon-agent-core -p rebon-agent-terminal -p rebon-width -p rebon-permission-relay \
+    -p rebon-slash-commands -p rebon-acp-client -p rebon-acp-registry -p rebon-config \
     -p rebon-proto -p rebon-types -p rebon-npx -p rebon-hooks -p rebon-plugin-package \
     -p rebon-schema-gen -p rebon-i18n-gen -p rebon-session-state \
     -p rebon-kernel -p rebon-kernel-seats -p rebon-provider -p rebon-plugin-host \

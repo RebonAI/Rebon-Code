@@ -45,7 +45,7 @@ use crate::input::{
     filter_and_remap_highlights, render_placeholder, HighlightViewportInput, PlaceholderInput,
     PlaceholderStyle, TextHighlight,
 };
-use crate::promptinput::{clamp_cursor_offset, PromptInputRuntimeState, PromptSurfaceHighlight};
+use crate::promptinput::{PromptInputRuntimeState, PromptSurfaceHighlight};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -54,8 +54,7 @@ use ratatui::{
     widgets::{Paragraph, Widget},
 };
 use rebon_design_system::theme;
-use rebon_width::WidthStr;
-use unicode_linebreak::linebreaks;
+use rebon_width::{byte_offset_at_column, floor_grapheme_boundary, wrapped_line_ranges, WidthStr};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::render::{parse_theme_color, RenderTheme};
@@ -82,31 +81,29 @@ pub struct PromptInputLineLayout {
     pub cursor: Option<(u16, u16)>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WrapToken {
-    Grapheme {
-        start: usize,
-        end: usize,
-        width: u16,
-        break_after: bool,
-    },
-    Cursor,
+#[derive(Debug)]
+struct WrappedLineLayout<'a> {
+    text: &'a str,
+    rows: Vec<std::ops::Range<usize>>,
+    cursor_row: usize,
+    cursor_col: u16,
 }
 
-impl WrapToken {
-    fn width(self) -> u16 {
-        match self {
-            Self::Grapheme { width, .. } => width,
-            Self::Cursor => 0,
+#[derive(Default)]
+struct PromptMetrics {
+    rows: usize,
+    cursor_row: usize,
+    cursor_col: u16,
+}
+
+impl PromptMetrics {
+    fn height(&self, show_cursor: bool) -> usize {
+        if show_cursor {
+            self.rows.max(self.cursor_row + 1)
+        } else {
+            self.rows
         }
     }
-}
-
-#[derive(Debug)]
-struct WrappedLineLayout {
-    rows: Vec<Vec<WrapToken>>,
-    cursor_row: u16,
-    cursor_col: u16,
 }
 
 impl PromptInputRenderResult {
@@ -132,17 +129,24 @@ pub fn layout_prompt_input_line(
         };
     }
 
-    let cursor_byte_offset = cursor_byte_offset.map(|offset| clamp_cursor_offset(value, offset));
+    let cursor_byte_offset =
+        cursor_byte_offset.map(|offset| floor_grapheme_boundary(value, offset));
     let layout = wrap_line(value, cursor_byte_offset, usize::from(width));
-    let cursor = cursor_byte_offset.map(|_| (layout.cursor_col, layout.cursor_row));
+    let cursor = cursor_byte_offset.map(|_| {
+        (
+            layout.cursor_col,
+            layout.cursor_row.min(usize::from(u16::MAX - 1)) as u16,
+        )
+    });
     let lines_used = cursor
         .map(|(_, row)| row.saturating_add(1))
         .unwrap_or(0)
-        .max(layout.rows.len() as u16);
+        .max(u16::try_from(layout.rows.len()).unwrap_or(u16::MAX));
     let mut rows: Vec<String> = layout
         .rows
         .iter()
-        .map(|row| wrapped_row_text(value, row))
+        .take(usize::from(lines_used))
+        .map(|range| value[range.clone()].to_owned())
         .collect();
     rows.resize(usize::from(lines_used), String::new());
 
@@ -150,6 +154,101 @@ pub fn layout_prompt_input_line(
         rows,
         lines_used,
         cursor,
+    }
+}
+
+/// 测量和绘制共用一遍换行规则，包括空行、单词回退和最后一列后的光标行。
+fn visit_prompt_rows(
+    value: &str,
+    cursor: Option<usize>,
+    width: usize,
+    mut visit: impl FnMut(std::ops::Range<usize>),
+) -> PromptMetrics {
+    let width = width.clamp(1, usize::from(u16::MAX));
+    let mut metrics = PromptMetrics::default();
+    let mut last_end = 0;
+    for range in wrapped_line_ranges(value, width) {
+        // 软换行的前行终点和后行起点可能是同一字节，后行的第 0 列优先。
+        if let Some(cursor) = cursor.filter(|pos| (range.start..=range.end).contains(pos)) {
+            let col = value[range.start..cursor].width();
+            metrics.cursor_row = metrics.rows + usize::from(col >= width);
+            metrics.cursor_col = if col >= width { 0 } else { col as u16 };
+        }
+        metrics.rows += 1;
+        last_end = range.end;
+        visit(range);
+    }
+    if cursor.is_some_and(|pos| pos > last_end) {
+        // 末尾的空格恰好折到行外，仍需给输入光标留一行。
+        metrics.cursor_row = metrics.rows;
+        metrics.cursor_col = 0;
+    }
+    metrics
+}
+
+/// 提示框和鼠标命中区域所需的行数。终端坐标最多能表示 u16::MAX 行。
+pub fn visual_lines_with_cursor(text: &str, cursor_byte: usize, area_width: usize) -> usize {
+    let cursor = floor_grapheme_boundary(text, cursor_byte);
+    visit_prompt_rows(text, Some(cursor), area_width, |_| {})
+        .height(true)
+        .min(usize::from(u16::MAX))
+}
+
+/// 向上一行移动光标，列号与换行位置均来自实际绘制的字素布局。
+pub fn cursor_up_visual_line(text: &str, cursor: usize, width: usize) -> Option<usize> {
+    adjacent_visual_offset(text, cursor, width, true)
+}
+
+/// 向下一行移动光标，跨越显式换行时保留屏幕列号。
+pub fn cursor_down_visual_line(text: &str, cursor: usize, width: usize) -> Option<usize> {
+    adjacent_visual_offset(text, cursor, width, false)
+}
+
+fn adjacent_visual_offset(text: &str, cursor: usize, width: usize, up: bool) -> Option<usize> {
+    // 只排版本行和必要时的相邻逻辑行，长粘贴不需要每按一次方向键都重排全文。
+    let cursor = floor_grapheme_boundary(text, cursor);
+    let start = text[..cursor].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[cursor..].find('\n').map_or(text.len(), |i| cursor + i);
+    let layout = wrap_line(&text[start..end], Some(cursor - start), width);
+    let column = layout.cursor_col;
+    let row = layout
+        .cursor_row
+        .checked_add_signed(if up { -1 } else { 1 });
+    if let Some(row) = row.filter(|&i| i < layout.rows.len()) {
+        return Some(start + layout.offset_at_column(row, column));
+    }
+    if up {
+        let previous_end = start.checked_sub(1)?;
+        let previous_start = text[..previous_end].rfind('\n').map_or(0, |i| i + 1);
+        let previous = wrap_line(&text[previous_start..previous_end], None, width);
+        Some(previous_start + previous.offset_at_column(previous.rows.len() - 1, column))
+    } else {
+        let next_start = end + 1;
+        let next_line = text.get(next_start..)?.split('\n').next()?;
+        let next = wrap_line(next_line, None, width);
+        Some(next_start + next.offset_at_column(0, column))
+    }
+}
+
+impl WrappedLineLayout<'_> {
+    fn offset_at_column(&self, row: usize, column: u16) -> usize {
+        let range = &self.rows[row];
+        let line = &self.text[range.clone()];
+        let offset = byte_offset_at_column(line, usize::from(column));
+        // 若行尾同时是下一行的起点，必须停在本行最后一个字素前，避免上下键原地打转。
+        if offset == line.len()
+            && self
+                .rows
+                .get(row + 1)
+                .is_some_and(|next| next.start == range.end)
+        {
+            return range.start
+                + line
+                    .grapheme_indices(true)
+                    .next_back()
+                    .map_or(0, |(i, _)| i);
+        }
+        range.start + offset
     }
 }
 
@@ -184,8 +283,11 @@ pub fn render_prompt_input(
     // `rebon-tui::render::clear_buffer_area` for the transcript surface.
     crate::render::buffer_util::clear_buffer_area(buf, area);
 
-    let effective_cursor = state.snapped_cursor_offset.unwrap_or(cursor_offset);
     let displayed = state.text_input_view.displayed_value.as_str();
+    let effective_cursor = floor_grapheme_boundary(
+        displayed,
+        state.snapped_cursor_offset.unwrap_or(cursor_offset),
+    );
 
     // Empty-input + placeholder branch. Uses the `input` module's full
     // placeholder decision tree (dim, inverse-first-char, voice cursor,
@@ -283,96 +385,46 @@ pub fn render_prompt_input(
         })
         .collect();
 
-    let logical_lines: Vec<&str> = displayed.split('\n').collect();
-    let mut rendered_lines: Vec<Line<'static>> = Vec::with_capacity(logical_lines.len());
+    let mut row_ranges = Vec::new();
+    let metrics = visit_prompt_rows(
+        displayed,
+        Some(effective_cursor),
+        usize::from(area.width),
+        |range| row_ranges.push(range),
+    );
 
-    // Single pass: detect the cursor line, compute visual wrapping, and
-    // build the styled rows from the same layout used for cursor placement.
-    let aw = area.width.max(1) as usize;
-    let mut line_start_offset = 0usize;
-    let mut visual_total: u16 = 0;
-    let mut cursor_visual_row: u16 = 0;
-    let mut cursor_visual_col: u16 = 0;
-    let mut cursor_found = false;
-
-    for (idx, logical) in logical_lines.iter().enumerate() {
-        let line_end_offset = line_start_offset + logical.len();
-
-        let cursor_in_line = if !cursor_found
-            && effective_cursor >= line_start_offset
-            && effective_cursor <= line_end_offset
-        {
-            cursor_found = true;
-            Some(effective_cursor - line_start_offset)
-        } else {
-            None
-        };
-
-        let layout = wrap_line(logical, cursor_in_line, aw);
-        let vrows = layout.rows.len() as u16;
-
-        if cursor_in_line.is_some() {
-            cursor_visual_row = visual_total + layout.cursor_row;
-            cursor_visual_col = layout.cursor_col;
-        } else if !cursor_found && idx == logical_lines.len() - 1 {
-            // Fallback: cursor past all lines → end of last line.
-            let end_layout = wrap_line(logical, Some(logical.len()), aw);
-            cursor_visual_row = visual_total + end_layout.cursor_row;
-            cursor_visual_col = end_layout.cursor_col;
-        }
-
-        visual_total += vrows;
-
-        rendered_lines.extend(layout.rows.iter().map(|row| {
-            Line::from(build_wrapped_row_spans(
-                logical,
-                line_start_offset,
-                row,
+    // 滚动量保留为 usize，避免超长粘贴超过 u16 行后坐标回绕。
+    let show_cursor = state.text_input_view.show_cursor;
+    let total = metrics.height(show_cursor);
+    let scroll_y = (metrics.cursor_row + 1)
+        .min(total)
+        .saturating_sub(usize::from(area.height));
+    let lines_used = total.saturating_sub(scroll_y).min(usize::from(area.height)) as u16;
+    let draw_area = Rect {
+        height: lines_used,
+        ..area
+    };
+    // 只为可见区创建带样式文本，避免长粘贴在每次重绘时逐行分配字符串。
+    let rendered_lines = row_ranges
+        .into_iter()
+        .skip(scroll_y)
+        .take(usize::from(lines_used))
+        .map(|range| {
+            Line::from(build_line_spans(
+                &displayed[range.clone()],
+                range.start,
                 &filtered_highlights,
                 theme,
             ))
-        }));
+        })
+        .collect::<Vec<_>>();
+    Paragraph::new(rendered_lines).render(draw_area, buf);
 
-        // `+ 1` to account for the `\n` we split on.
-        line_start_offset = line_end_offset + 1;
-    }
-
-    // Include the cursor row in the effective total so that when the
-    // cursor sits at the exact wrap boundary of the last content row
-    // (col == area_width) the extra empty row is allocated and the
-    // cursor isn't clamped onto the content row above.
-    let effective_total = if state.text_input_view.show_cursor {
-        visual_total.max(cursor_visual_row + 1)
-    } else {
-        visual_total
-    };
-
-    // Scroll to keep the cursor row visible within the area.
-    let scroll_y = if cursor_visual_row >= area.height {
-        cursor_visual_row - area.height + 1
-    } else {
-        0
-    };
-
-    let lines_used = effective_total.saturating_sub(scroll_y).min(area.height);
-    let draw_area = Rect {
-        x: area.x,
-        y: area.y,
-        width: area.width,
-        height: lines_used,
-    };
-    Paragraph::new(rendered_lines)
-        .scroll((scroll_y, 0))
-        .render(draw_area, buf);
-
-    let cursor = if state.text_input_view.show_cursor {
-        let vrow_screen = cursor_visual_row.saturating_sub(scroll_y);
-        let vrow_clamped = vrow_screen.min(lines_used.saturating_sub(1));
-        let vcol_clamped = cursor_visual_col.min(area.width.saturating_sub(1));
-        Some((area.x + vcol_clamped, area.y + vrow_clamped))
-    } else {
-        None
-    };
+    let cursor = show_cursor.then(|| {
+        let row = (metrics.cursor_row - scroll_y) as u16;
+        let col = metrics.cursor_col.min(area.width - 1);
+        (area.x + col, area.y + row)
+    });
 
     PromptInputRenderResult { lines_used, cursor }
 }
@@ -384,149 +436,23 @@ fn wrap_metrics(logical: &str, cursor_byte_in_line: Option<usize>, aw: usize) ->
     let layout = wrap_line(logical, cursor_byte_in_line, aw);
     (
         layout.rows.len() as u16,
-        layout.cursor_row,
+        layout.cursor_row as u16,
         layout.cursor_col,
     )
 }
 
-fn wrap_line(logical: &str, cursor_byte_in_line: Option<usize>, aw: usize) -> WrappedLineLayout {
-    let max_line_width = aw.max(1) as u16;
-    let break_offsets: Vec<usize> = linebreaks(logical).map(|(offset, _)| offset).collect();
-    let mut rows: Vec<Vec<WrapToken>> = Vec::new();
-    let mut current: Vec<WrapToken> = Vec::new();
-    let mut current_width = 0u16;
-    let mut last_break = None;
-    let mut cursor_inserted = false;
-
-    for (start, symbol) in UnicodeSegmentation::grapheme_indices(logical, true) {
-        if !cursor_inserted && cursor_byte_in_line == Some(start) {
-            current.push(WrapToken::Cursor);
-            cursor_inserted = true;
-        }
-
-        let width = WidthStr::width(symbol) as u16;
-        if width > max_line_width {
-            continue;
-        }
-
-        let end = start + symbol.len();
-        let break_after = break_offsets.binary_search(&end).is_ok();
-        let is_whitespace = symbol.chars().all(char::is_whitespace);
-
-        if width > 0 && current_width + width > max_line_width && is_whitespace {
-            rows.push(std::mem::take(&mut current));
-            current_width = 0;
-            last_break = None;
-            continue;
-        }
-
-        while width > 0 && current_width + width > max_line_width {
-            if let Some(split_at) = last_break.filter(|split_at| *split_at > 0) {
-                let carry = current.split_off(split_at);
-                rows.push(std::mem::take(&mut current));
-                current = carry;
-            } else if current
-                .iter()
-                .any(|token| matches!(token, WrapToken::Grapheme { .. }))
-            {
-                rows.push(std::mem::take(&mut current));
-            } else {
-                break;
-            }
-
-            current_width = row_width(&current);
-            last_break = last_break_index(&current);
-        }
-
-        current.push(WrapToken::Grapheme {
-            start,
-            end,
-            width,
-            break_after,
-        });
-        current_width += width;
-        if break_after {
-            last_break = Some(current.len());
-        }
-    }
-
-    if !cursor_inserted && cursor_byte_in_line.is_some() {
-        current.push(WrapToken::Cursor);
-    }
-
-    let trailing = if current
-        .iter()
-        .any(|token| matches!(token, WrapToken::Grapheme { .. }))
-    {
-        rows.push(current);
-        Vec::new()
-    } else {
-        current
-    };
-
-    let (cursor_row, cursor_col) = cursor_position(&rows, &trailing, max_line_width);
-    if rows.is_empty() {
-        rows.push(Vec::new());
-    }
-
+fn wrap_line(
+    logical: &str,
+    cursor_byte_in_line: Option<usize>,
+    aw: usize,
+) -> WrappedLineLayout<'_> {
+    let mut rows = Vec::new();
+    let metrics = visit_prompt_rows(logical, cursor_byte_in_line, aw, |range| rows.push(range));
     WrappedLineLayout {
+        text: logical,
         rows,
-        cursor_row,
-        cursor_col,
-    }
-}
-
-fn row_width(tokens: &[WrapToken]) -> u16 {
-    tokens.iter().copied().map(WrapToken::width).sum()
-}
-
-fn last_break_index(tokens: &[WrapToken]) -> Option<usize> {
-    tokens.iter().enumerate().rev().find_map(|(index, token)| {
-        matches!(
-            token,
-            WrapToken::Grapheme {
-                break_after: true,
-                ..
-            }
-        )
-        .then_some(index + 1)
-    })
-}
-
-fn cursor_position(
-    rows: &[Vec<WrapToken>],
-    trailing: &[WrapToken],
-    max_line_width: u16,
-) -> (u16, u16) {
-    for (row_index, row) in rows.iter().enumerate() {
-        if let Some(col) = cursor_col(row) {
-            return normalize_cursor(row_index as u16, col, max_line_width);
-        }
-    }
-
-    if let Some(col) = cursor_col(trailing) {
-        return normalize_cursor(rows.len() as u16, col, max_line_width);
-    }
-
-    (0, 0)
-}
-
-fn cursor_col(tokens: &[WrapToken]) -> Option<u16> {
-    let mut col = 0u16;
-    for token in tokens {
-        match token {
-            WrapToken::Cursor => return Some(col),
-            WrapToken::Grapheme { width, .. } => col += *width,
-        }
-    }
-    None
-}
-
-fn normalize_cursor(row: u16, col: u16, max_line_width: u16) -> (u16, u16) {
-    if col >= max_line_width {
-        (row + 1, 0)
-    } else {
-        (row, col)
+        cursor_row: metrics.cursor_row,
+        cursor_col: metrics.cursor_col,
     }
 }
 
@@ -546,49 +472,6 @@ fn render_single_line(line: Line<'static>, area: Rect, buf: &mut Buffer) -> u16 
     1
 }
 
-fn wrapped_row_ranges(row: &[WrapToken]) -> Vec<(usize, usize)> {
-    let mut ranges: Vec<(usize, usize)> = Vec::new();
-
-    for token in row {
-        let WrapToken::Grapheme { start, end, .. } = token else {
-            continue;
-        };
-        match ranges.last_mut() {
-            Some((_, range_end)) if *range_end == *start => *range_end = *end,
-            _ => ranges.push((*start, *end)),
-        }
-    }
-
-    ranges
-}
-
-fn wrapped_row_text(logical: &str, row: &[WrapToken]) -> String {
-    wrapped_row_ranges(row)
-        .into_iter()
-        .map(|(start, end)| &logical[start..end])
-        .collect()
-}
-
-fn build_wrapped_row_spans(
-    logical: &str,
-    line_start_offset: usize,
-    row: &[WrapToken],
-    highlights: &[PromptSurfaceHighlight],
-    theme: &RenderTheme,
-) -> Vec<Span<'static>> {
-    wrapped_row_ranges(row)
-        .into_iter()
-        .flat_map(|(start, end)| {
-            build_line_spans(
-                &logical[start..end],
-                line_start_offset + start,
-                highlights,
-                theme,
-            )
-        })
-        .collect()
-}
-
 /// Build the spans for one logical line of the displayed value,
 /// applying every highlight whose range overlaps the logical
 /// `[line_start_offset, line_start_offset + logical.len())` range.
@@ -600,6 +483,9 @@ fn build_line_spans(
 ) -> Vec<Span<'static>> {
     if logical.is_empty() {
         return Vec::new();
+    }
+    if highlights.is_empty() {
+        return vec![Span::raw(logical.to_owned())];
     }
 
     // Step 1: compute a per-byte style override by walking
@@ -619,31 +505,29 @@ fn build_line_spans(
             continue;
         }
         let style = highlight_style(hl, theme);
-        for pos in (clip_start - line_start_offset)..(clip_end - line_start_offset) {
-            byte_style[pos] = Some(style);
-        }
+        byte_style[clip_start - line_start_offset..clip_end - line_start_offset].fill(Some(style));
     }
 
-    // Step 2: walk chars and coalesce adjacent same-style runs.
+    // 同一字素簇必须放在同一 Span，避免高亮范围把 ZWJ 表情或重音拆开。
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut buf = String::new();
     let mut current: Option<Style> = None;
     let mut started = false;
 
-    for (byte_idx, ch) in logical.char_indices() {
+    for (byte_idx, symbol) in logical.grapheme_indices(true) {
         let style = byte_style[byte_idx];
         if !started {
             current = style;
-            buf.push(ch);
+            buf.push_str(symbol);
             started = true;
             continue;
         }
         if style == current {
-            buf.push(ch);
+            buf.push_str(symbol);
         } else {
             spans.push(make_span(std::mem::take(&mut buf), current));
             current = style;
-            buf.push(ch);
+            buf.push_str(symbol);
         }
     }
     if !buf.is_empty() {
@@ -1047,6 +931,82 @@ mod tests {
     }
 
     #[test]
+    fn cursor_and_highlighting_do_not_split_graphemes() {
+        for symbol in ["e\u{301}", "👩🏽‍💻", "🇨🇳", "❤️", "ｶﾞ"] {
+            let text = format!("a{symbol}b");
+            let inside = 1 + symbol.chars().next().unwrap().len_utf8();
+            let layout = layout_prompt_input_line(&text, Some(inside), 8);
+            assert_eq!(layout.cursor, Some((1, 0)));
+            let highlights = vec![PromptSurfaceHighlight {
+                start: 1,
+                end: inside,
+                color: None,
+                shimmer_color: None,
+                dim_color: true,
+                inverse: false,
+                priority: 5,
+            }];
+            let state = state_with(&text, None, true, None, highlights);
+            let mut buf = new_buf(8, 1);
+            let result = render_prompt_input(
+                &state,
+                inside,
+                Rect::new(0, 0, 8, 1),
+                &mut buf,
+                &RenderTheme::plain(),
+            );
+            assert_eq!(result.cursor, Some((1, 0)));
+            assert_eq!(buf[(1, 0)].symbol(), symbol);
+            assert_eq!(buf[(1 + symbol.width() as u16, 0)].symbol(), "b");
+        }
+    }
+
+    #[test]
+    fn measured_and_painted_prompt_share_word_and_grapheme_breaks() {
+        for (text, width) in [
+            ("abc def ghi", 6),
+            ("中文汉字abc", 3),
+            ("👩🏽‍💻abｶﾞ\n\ne\u{301}🇨🇳", 4),
+            ("ab👩‍💻\n", 4),
+        ] {
+            let state = state_with(text, None, true, None, vec![]);
+            for cursor in 0..=text.len() {
+                let mut buf = new_buf(width, 12);
+                let result = render_prompt_input(
+                    &state,
+                    cursor,
+                    Rect::new(0, 0, width, 12),
+                    &mut buf,
+                    &RenderTheme::plain(),
+                );
+                assert_eq!(
+                    usize::from(result.lines_used),
+                    visual_lines_with_cursor(text, cursor, width.into()),
+                    "text = {text:?}, cursor = {cursor}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn vertical_navigation_uses_the_same_rows_as_the_prompt() {
+        let text = "👩‍💻a你好";
+        let after_emoji = "👩‍💻".len();
+        assert_eq!(
+            cursor_down_visual_line(text, after_emoji, 4),
+            Some(after_emoji + 4)
+        );
+        assert_eq!(
+            cursor_up_visual_line(text, after_emoji + 4, 4),
+            Some(after_emoji)
+        );
+        assert_eq!(cursor_up_visual_line("abc", 3, 3), Some(0));
+        assert_eq!(cursor_down_visual_line("abc", 3, 3), None);
+        assert_eq!(cursor_up_visual_line("a\n\nb", 3, 4), Some(2));
+        assert_eq!(cursor_down_visual_line("a\n\nb", 2, 4), Some(3));
+    }
+
+    #[test]
     fn line_layout_allocates_cursor_row_at_exact_boundary() {
         let layout = layout_prompt_input_line("abcde", Some(5), 5);
 
@@ -1174,6 +1134,41 @@ mod tests {
         );
         assert_eq!(result.lines_used, 2);
         assert_eq!(result.cursor, Some((0, 1)));
+    }
+
+    #[test]
+    fn hidden_cursor_after_full_row_does_not_scroll_away_the_text() {
+        let state = state_with("中文", None, false, None, vec![]);
+        let mut buf = new_buf(4, 1);
+        let result = render_prompt_input(
+            &state,
+            "中文".len(),
+            Rect::new(0, 0, 4, 1),
+            &mut buf,
+            &RenderTheme::plain(),
+        );
+        assert_eq!(result.lines_used, 1);
+        assert_eq!(result.cursor, None);
+        assert_eq!(buf[(0, 0)].symbol(), "中");
+        assert_eq!(buf[(2, 0)].symbol(), "文");
+    }
+
+    #[test]
+    fn long_paste_scrolls_to_the_real_tail_past_u16_row_count() {
+        let value = format!("{}末尾", "\n".repeat(65_537));
+        let state = state_with(&value, None, true, None, vec![]);
+        let mut buf = new_buf(6, 2);
+        let result = render_prompt_input(
+            &state,
+            value.len(),
+            Rect::new(0, 0, 6, 2),
+            &mut buf,
+            &RenderTheme::plain(),
+        );
+        assert_eq!(result.lines_used, 2);
+        assert_eq!(result.cursor, Some((4, 1)));
+        assert_eq!(buf[(0, 1)].symbol(), "末");
+        assert_eq!(buf[(2, 1)].symbol(), "尾");
     }
 
     #[test]

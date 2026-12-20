@@ -1660,7 +1660,7 @@ mod tests {
     #[test]
     fn streaming_agent_assistant_commits_only_after_final_text_arrives() {
         use super::super::inline_commit_cursor::{flush_inline_commits, InlineRuntimeState};
-        use ratatui::{backend::TestBackend, Terminal, TerminalOptions, Viewport};
+        use ratatui::backend::TestBackend;
 
         fn buffer_text(buf: &ratatui::buffer::Buffer) -> String {
             buf.content
@@ -1704,13 +1704,8 @@ mod tests {
         );
 
         let backend = TestBackend::new(80, 8);
-        let mut terminal = Terminal::with_options(
-            backend,
-            TerminalOptions {
-                viewport: Viewport::Inline(4),
-            },
-        )
-        .expect("inline terminal constructs");
+        let mut terminal =
+            crate::tui::inline_viewport::open(backend, 4).expect("inline terminal constructs");
         let mut runtime = InlineRuntimeState::with_initial_viewport_height(4);
         flush_inline_commits(
             &mut terminal,

@@ -80,6 +80,16 @@ Rebon 从不自动刷新它；启动时读的是本地缓存，或者编译进�
 - `~/.rebon/sessions/` —— 完整的会话记录
 - `~/.rebon/skills/`、`~/.rebon/agents/`、`~/.rebon/memory/` —— 你自己的资产
 - `$REBON_LOG_DIR/rebon.log` —— TUI 日志
+- `~/.rebon/terminal-attention-v1/` —— 同一用户的 Desktop 与终端共享的
+  临时记录。在线会话登记包含随机标识、Agent、标签、绝对工作目录和状态，
+  不记录输入或屏幕内容。独立的问题记录可能包括待运行的命令、文件改动
+  和选项。Desktop 只回传用户选择的序号。嵌套终端的临时送达回执仅包含
+  问题标识和写入状态。用户作答、问题被替换或进程正常
+  退出后会撤回。异常退出可能留下临时文件，进程锁释放后旧请求即失效。
+  可用 `rebon terminals --no-desktop`，或用 `REBON_TERMINAL_LOCAL_ONLY=1`
+  启动 Rebon，同时关闭登记和转发。
+
+你启动的外部 CLI 按各自的设置访问网络、保存会话。
 
 这些 Rebon 都不会上传、同步或备份到任何地方。删掉这个目录，就是彻底卸载你的
 数据。

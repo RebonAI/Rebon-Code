@@ -1,31 +1,13 @@
-//! One display-width policy for the whole render stack.
+//! 统一终端列宽、字素边界和断行规则。
 //!
-//! Terminals disagree about the *East Asian Ambiguous* characters — the
-//! block that holds `—` (U+2014), `·` (U+00B7), the curly quotes, the box
-//! drawing characters and a few hundred more. Unicode says their width
-//! depends on context: one cell in a Western context, two in a CJK one.
-//! `unicode-width` answers one cell ([`UnicodeWidthStr::width`]) or two
-//! ([`UnicodeWidthStr::width_cjk`]) and leaves the choice to the caller.
+//! 默认与 Ratatui 0.30 的单元格宽度一致。破折号、中点和框线等东亚歧义字符按
+//! 单列计算，半角浊点 U+FF9E 和半角半浊点 U+FF9F 各占一列。输入、消息测量、
+//! 绘制与局部重绘使用同一约定，避免光标错位以及展开收起后的残留。
 //!
-//! That choice has to be made once, for everything. A renderer that
-//! measures a character as one cell while the terminal paints two loses
-//! track of where the cursor is: the next partial redraw lands a column
-//! short, overwrites the wrong cell, and cannot erase what it left behind
-//! — `· lingers 9 min` painted over `stopped` comes out as
-//! `· ingers 9 min      ed`. The mismatch, not the character, is the bug,
-//! so the fix is a single setting that everything measuring a string for
-//! the terminal reads.
+//! CLI 检测到终端把歧义字符画成双列时，使用单列 ASCII 装饰，保留用户原文。
+//! [`set_ambiguous_wide`] 只供不依赖 Ratatui 的独立测宽进程使用。
 //!
-//! The default is narrow, which is what `unicode-width` alone did and
-//! what every non-terminal caller (a desktop app, background workers)
-//! wants. A terminal UI resolves its terminal's real answer during
-//! startup and calls [`set_ambiguous_wide`] before its first frame;
-//! nothing else touches it.
-//!
-//! # Usage
-//!
-//! [`WidthStr`] and [`WidthChar`] are drop-in replacements for
-//! `unicode_width`'s traits — same `width` method, policy applied:
+//! [`WidthStr`] 和 [`WidthChar`] 提供与 unicode-width 同名的宽度方法。
 //!
 //! ```
 //! use rebon_width::WidthStr;
@@ -33,43 +15,48 @@
 //! assert_eq!("ab".width(), 2);
 //! ```
 
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use unicode_linebreak::linebreaks;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-/// Whether ambiguous-width characters take two cells.
-///
-/// Relaxed ordering throughout: this is set once, before the first frame,
-/// and read on the render path. No other state is published with it, so
-/// there is nothing for an acquire/release pair to order.
+/// 单独的宽度开关不发布其他状态，调用方在开始测量前设置一次。
 static AMBIGUOUS_WIDE: AtomicBool = AtomicBool::new(false);
 
-/// Declare how this process's terminal paints ambiguous-width characters.
-///
-/// Call it once, before anything measures a string for that terminal.
+/// 为独立测宽进程选择歧义字符列宽。此设置影响整个进程，不能在 Ratatui 中启用，
+/// 否则上层测量结果会与上游的缓冲区及差异绘制规则冲突。
 pub fn set_ambiguous_wide(wide: bool) {
     AMBIGUOUS_WIDE.store(wide, Ordering::Relaxed);
 }
 
-/// The policy in force. `false` — one cell — unless a terminal said
-/// otherwise.
+/// 是否按双列测量歧义字符，默认关闭。
 pub fn ambiguous_is_wide() -> bool {
     AMBIGUOUS_WIDE.load(Ordering::Relaxed)
 }
 
 /// The width of `text` in terminal cells, under the current policy.
 pub fn str_width(text: &str) -> usize {
-    if ambiguous_is_wide() {
+    let width = if ambiguous_is_wide() {
         UnicodeWidthStr::width_cjk(text)
     } else {
         UnicodeWidthStr::width(text)
+    };
+    // 两个半角浊点的 UTF-8 首字节均为 EF。组合浊点 U+3099/309A 不加宽。
+    if text.as_bytes().contains(&0xef) {
+        width + text.matches(['\u{ff9e}', '\u{ff9f}']).count()
+    } else {
+        width
     }
 }
 
 /// The width of `ch` in terminal cells, under the current policy.
 /// `None` for control characters, as `unicode-width` reports them.
 pub fn char_width(ch: char) -> Option<usize> {
-    if ambiguous_is_wide() {
+    if matches!(ch, '\u{ff9e}' | '\u{ff9f}') {
+        Some(1)
+    } else if ambiguous_is_wide() {
         UnicodeWidthChar::width_cjk(ch)
     } else {
         UnicodeWidthChar::width(ch)
@@ -126,74 +113,162 @@ pub fn terminal_char_width(ch: char) -> usize {
     }
 }
 
-/// Truncate a string to the given display width, appending `...`
-/// when truncation occurred.
-///
-/// This is a width question and nothing else: a panel that formats its own
-/// rows needs the same answer the painter would give, and a second copy of
-/// this would be a second answer.
-pub fn truncate_to_width(text: &str, max_width: usize) -> String {
-    if max_width == 0 {
-        return String::new();
+/// 将任意字节偏移向前对齐到完整字素簇，避免把重音、肤色或 ZWJ 表情拆开。
+pub fn floor_grapheme_boundary(text: &str, offset: usize) -> usize {
+    let offset = text.floor_char_boundary(offset);
+    if offset == 0 || offset == text.len() {
+        return offset;
     }
-    let width = str_width(text);
-    if width <= max_width {
-        return text.to_string();
+    // 使用完整字符串作为上下文，只检查光标附近，不必每次按键都扫描整个前缀。
+    let mut cursor = GraphemeCursor::new(offset, text.len(), true);
+    if cursor.is_boundary(text, 0) == Ok(true) {
+        offset
+    } else {
+        cursor.prev_boundary(text, 0).ok().flatten().unwrap_or(0)
     }
-    if max_width <= 3 {
-        return ".".repeat(max_width);
-    }
-    let mut out = String::new();
-    let mut used = 0usize;
-    for ch in text.chars() {
-        let ch_width = terminal_char_width(ch);
-        if used + ch_width + 3 > max_width {
-            break;
-        }
-        used += ch_width;
-        out.push(ch);
-    }
-    out.push_str("...");
-    out
 }
 
-/// Truncate a string to the given display width, appending `…` (a single
-/// cell) when truncation occurred.
-///
-/// The one-character-ellipsis sibling of [`truncate_to_width`], which
-/// spends three cells on `...`. Both are width questions; which one a
-/// surface wants is a look, not a rule.
-///
-/// Two rules are load-bearing, and both take the stricter answer:
-///
-/// * **How wide a character is.** The same rule [`truncate_to_width`]
-///   uses, which is the widest, so a row is cut a cell early rather than a
-///   cell late. Cutting early costs a space; cutting late overruns the
-///   column and the next partial redraw lands wrong.
-/// * **Zero width.** Nothing fits in no columns, so this returns the empty
-///   string. `…` is itself one cell wide, so returning the marker would
-///   overflow.
+/// 返回视觉列对应的字节偏移。列号落在双列字素中间时停在字素之前。
+pub fn byte_offset_at_column(line: &str, mut column: usize) -> usize {
+    for (offset, symbol) in line.grapheme_indices(true) {
+        let width = str_width(symbol);
+        if width > column {
+            return offset;
+        }
+        column -= width;
+    }
+    line.len()
+}
+
+/// 按终端列宽迭代可见行在原字符串中的 UTF-8 范围，保留显式空行和末尾换行。
+/// 测量、绘制和光标定位必须使用同一组范围，否则双列字素在行尾会被裁掉。
+pub fn wrapped_line_ranges(text: &str, width: usize) -> impl Iterator<Item = Range<usize>> + '_ {
+    line_ranges(text, width, false)
+}
+
+/// 逐列折行原样保留缩进和空格，供终端输出及代码差异使用。
+pub fn hard_wrapped_lines(text: &str, width: usize) -> impl Iterator<Item = &str> {
+    line_ranges(text, width, true).map(|range| &text[range])
+}
+
+fn line_ranges(text: &str, width: usize, hard: bool) -> impl Iterator<Item = Range<usize>> + '_ {
+    let width = width.max(1);
+    let mut offset = 0;
+    text.split('\n').flat_map(move |line| {
+        let start = offset;
+        offset += line.len() + 1;
+        let logical = line.strip_suffix('\r').unwrap_or(line);
+        wrap_logical_line(logical, width, hard)
+            .map(move |range| start + range.start..start + range.end)
+    })
+}
+
+fn wrap_logical_line(
+    line: &str,
+    width: usize,
+    hard: bool,
+) -> impl Iterator<Item = Range<usize>> + '_ {
+    let ascii = !hard && line.is_ascii();
+    let mut graphemes = line.grapheme_indices(true).peekable();
+    let mut breaks = linebreaks(line).map(|(byte, _)| byte).peekable();
+    let mut start = 0;
+    let mut used = 0;
+    let mut last_break = None;
+    let mut finished = false;
+    std::iter::from_fn(move || {
+        if finished {
+            return None;
+        }
+        // UTF-8 字节数是列宽的上界。短行无需逐个字素和断行位置扫描。
+        if line.len() <= width {
+            finished = true;
+            return Some(0..line.len());
+        }
+        while let Some(&(byte, symbol)) = graphemes.peek() {
+            let cells = str_width(symbol);
+            if used > 0 && cells > width.saturating_sub(used) {
+                let previous = start;
+                if !hard && symbol.chars().all(char::is_whitespace) {
+                    // 恰好溢出行尾的分隔空格不占用下一行的首列。
+                    graphemes.next();
+                    start = byte + symbol.len();
+                    used = 0;
+                    last_break = None;
+                    finished = start == line.len();
+                    return Some(previous..byte);
+                }
+                // 优先在最近的合法位置换行。续行已经扫描过的字素只结转列宽，
+                // 不回退迭代器，长单词和无空格的中文段落都只需线性扫描。
+                let (end, committed) = last_break.take().unwrap_or((byte, used));
+                start = end;
+                used -= committed;
+                return Some(previous..end);
+            }
+            graphemes.next();
+            used += cells;
+            if hard {
+                continue;
+            }
+            let end = byte + symbol.len();
+            // 路径、选项和标识符中的 ASCII 标点不另起一行，避免预览与展开时断点漂移。
+            let can_break = if ascii {
+                symbol.as_bytes()[0].is_ascii_whitespace()
+            } else {
+                while breaks.next_if(|&offset| offset < end).is_some() {}
+                breaks.next_if_eq(&end).is_some()
+                    && (!symbol.is_ascii()
+                        || symbol.as_bytes()[0].is_ascii_whitespace()
+                        || line
+                            .as_bytes()
+                            .get(end)
+                            .is_some_and(|next| !next.is_ascii()))
+            };
+            if can_break && used > 0 {
+                last_break = Some((end, used));
+            }
+        }
+        finished = true;
+        Some(start..line.len())
+    })
+}
+
+/// 用三个句点标记截断，宽度不足时只保留能容纳的句点。
+pub fn truncate_to_width(text: &str, max_width: usize) -> String {
+    truncate_with_marker(text, max_width, "...")
+}
+
+/// 用省略号标记截断。宽歧义模式下省略号本身占两列。
 pub fn truncate_to_ellipsis(text: &str, max_width: usize) -> String {
+    truncate_with_marker(text, max_width, "…")
+}
+
+fn truncate_with_marker(text: &str, max_width: usize, marker: &str) -> String {
     if max_width == 0 {
         return String::new();
     }
     if str_width(text) <= max_width {
         return text.to_string();
     }
-    // One column for the marker; the rest is content.
-    let content_width = max_width - 1;
-    let mut out = String::new();
+    let Some(budget) = max_width.checked_sub(str_width(marker)) else {
+        return ".".repeat(max_width);
+    };
+    let mut end = 0;
     let mut used = 0usize;
-    for ch in text.chars() {
-        let ch_width = terminal_char_width(ch);
-        if used + ch_width > content_width {
+    for symbol in text.graphemes(true) {
+        // 单字符沿用终端特殊符号的保守列宽，多码点字素按整体计宽。
+        let first = symbol.chars().next().expect("nonempty grapheme");
+        let width = if first.len_utf8() == symbol.len() {
+            terminal_char_width(first)
+        } else {
+            str_width(symbol)
+        };
+        if width > budget - used {
             break;
         }
-        used += ch_width;
-        out.push(ch);
+        used += width;
+        end += symbol.len();
     }
-    out.push('\u{2026}');
-    out
+    format!("{}{marker}", &text[..end])
 }
 
 /// Display width of a string, under the process-wide policy.
@@ -288,12 +363,83 @@ mod tests {
     }
 
     #[test]
+    fn halfwidth_sound_marks_match_terminal_cells() {
+        assert_eq!(char_width('ﾞ'), Some(1));
+        assert_eq!(char_width('ﾟ'), Some(1));
+        assert_eq!(str_width("ｶﾞﾊﾟ"), 4);
+        assert_eq!(str_width("ｶ\u{3099}ﾊ\u{309a}"), 2);
+        assert_eq!(truncate_to_ellipsis("ｶﾞﾊﾟ", 3), "ｶﾞ…");
+    }
+
+    #[test]
     fn truncation_keeps_short_text_and_marks_what_it_cut() {
         assert_eq!(truncate_to_width("hello", 10), "hello");
         assert_eq!(truncate_to_width("hello world", 8), "hello...");
         assert_eq!(truncate_to_width("hello", 0), "");
         // Below the ellipsis's own width there is only room for dots.
         assert_eq!(truncate_to_width("hello", 2), "..");
+    }
+
+    #[test]
+    fn truncation_never_leaves_half_a_grapheme() {
+        for symbol in ["e\u{301}", "👩🏽‍💻", "🇨🇳", "❤️", "👍🏾"] {
+            let text = format!("{symbol}abcdef");
+            let width = str_width(symbol);
+            assert_eq!(truncate_to_width(&text, width + 3), format!("{symbol}..."));
+            assert_eq!(truncate_to_ellipsis(&text, width + 1), format!("{symbol}…"));
+            assert_eq!(truncate_to_width(&text, width + 2), "...");
+            assert_eq!(truncate_to_ellipsis(&text, width), "…");
+        }
+    }
+
+    #[test]
+    fn byte_offsets_snap_to_extended_graphemes() {
+        let text = "a中e\u{301}👩🏽‍💻🇨🇳🇯🇵❤️b";
+        for (start, symbol) in text.grapheme_indices(true) {
+            for byte in start..start + symbol.len() {
+                assert_eq!(floor_grapheme_boundary(text, byte), start, "byte {byte}");
+            }
+        }
+        assert_eq!(floor_grapheme_boundary(text, usize::MAX), text.len());
+        assert_eq!(floor_grapheme_boundary("", 3), 0);
+    }
+
+    #[test]
+    fn wrapped_ranges_match_screen_columns_and_utf8_offsets() {
+        fn rows(text: &str, width: usize) -> Vec<&str> {
+            wrapped_line_ranges(text, width)
+                .map(|range| &text[range])
+                .collect()
+        }
+        assert_eq!(rows("你好世界", 3), ["你", "好", "世", "界"]);
+        assert_eq!(rows("a\r\n\n👩🏽‍💻e\u{301}\n", 3), ["a", "", "👩🏽‍💻e\u{301}", ""]);
+        assert_eq!(rows("ab cd", 2), ["ab", "cd"]);
+        assert_eq!(rows("hello world", 10), ["hello ", "world"]);
+        assert_eq!(rows("/src/main-rs", 6), ["/src/m", "ain-rs"]);
+        assert_eq!(rows("FAIL-xxxxxxxx-TAIL", 10), ["FAIL-xxxxx", "xxx-TAIL"]);
+        assert_eq!(byte_offset_at_column("👩🏽‍💻b", 1), 0);
+        assert_eq!(byte_offset_at_column("👩🏽‍💻b", 2), "👩🏽‍💻".len());
+    }
+
+    #[test]
+    fn long_unbroken_output_roundtrips_without_missing_columns() {
+        let text = "中文👩🏽‍💻e\u{301}ｶﾞ".repeat(4096);
+        let mut end = 0;
+        for range in wrapped_line_ranges(&text, 17) {
+            assert_eq!(range.start, end);
+            assert!(!range.is_empty());
+            assert!(str_width(&text[range.clone()]) <= 17);
+            end = range.end;
+        }
+        assert_eq!(end, text.len());
+    }
+
+    #[test]
+    fn hard_wrapping_keeps_spaces_and_does_not_split_an_emoji() {
+        let text = "ab  👩🏽‍💻  中文";
+        let rows = hard_wrapped_lines(text, 3).collect::<Vec<_>>();
+        assert_eq!(rows, ["ab ", " 👩🏽‍💻", "  ", "中", "文"]);
+        assert_eq!(rows.concat(), text);
     }
 
     /// The two wide-character rules disagree on purpose, and truncation

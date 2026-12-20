@@ -225,7 +225,7 @@ pub(super) fn terminal_supports_synchronized_output() -> bool {
 /// supports it); the matching `EndSynchronizedUpdate` fires on drop, so the
 /// frame is always closed even when rendering bails out early via `?`. On
 /// terminals without 2026 support this is an inert pair of no-ops.
-pub(super) struct SynchronizedFrame {
+pub(in crate::tui) struct SynchronizedFrame {
     active: bool,
 }
 
@@ -245,7 +245,7 @@ impl Drop for SynchronizedFrame {
 /// ratatui `CrosstermBackend` and the out-of-band cursor `MoveTo`/`Show`
 /// write through — so all three share one ordered byte stream and the
 /// terminal sees `BSU … draw … cursor … ESU` in sequence.
-pub(super) fn begin_synchronized_frame() -> SynchronizedFrame {
+pub(in crate::tui) fn begin_synchronized_frame() -> SynchronizedFrame {
     let active = terminal_supports_synchronized_output();
     if active {
         use ratatui::crossterm::execute;
@@ -406,53 +406,64 @@ mod tests {
     fn terminal_hyperlink_backend_preserves_width_and_incremental_updates() {
         fn draw_diff(previous: &Buffer, current: &Buffer) -> String {
             let mut bytes = Vec::new();
-            {
-                let mut backend = CrosstermBackend::new(&mut bytes);
-                backend.draw(previous.diff(current).into_iter()).unwrap();
-            }
+            CrosstermBackend::new(&mut bytes)
+                .draw(previous.diff_iter(current))
+                .unwrap();
             String::from_utf8(bytes).unwrap()
         }
 
-        let area = Rect::new(0, 0, 6, 1);
-        let previous = Buffer::empty(area);
-        let mut first = Buffer::empty(area);
-        for (x, symbol) in [(0, "G"), (1, "o"), (2, "中"), (4, "🙂")] {
-            first[(x, 0)]
-                .set_symbol(symbol)
-                .set_hyperlink("https://one.test");
-        }
-        first[(3, 0)].set_hyperlink("https://one.test");
-        first[(5, 0)].set_hyperlink("https://one.test");
-
-        let first_output = draw_diff(&previous, &first);
-        for symbol in ["G", "o", "中", "🙂"] {
-            assert!(
-                first_output.contains(&format!("\x1b]8;;https://one.test\x07{symbol}\x1b]8;;\x07"))
+        // 走实际的 Markdown → Ratatui 单元格 → Crossterm 路径，检查链接独立闭合。
+        fn render_link(target: &str) -> Buffer {
+            use rebon_tui::{
+                AssistantContentBlock, AssistantMessage, AssistantMessageInner, AssistantRole,
+                AssistantTextBlock, Message, RenderTheme, ToolOutputVerbosity,
+            };
+            let message = Message::Assistant(AssistantMessage {
+                uuid: "link".into(),
+                timestamp: "t".into(),
+                message: AssistantMessageInner {
+                    role: AssistantRole::Assistant,
+                    content: vec![AssistantContentBlock::Text(AssistantTextBlock {
+                        text: format!("[Go中🙂]({target})!"),
+                    })],
+                },
+                is_api_error_message: None,
+                advisor_model: None,
+                is_stream_continuation: None,
+            });
+            let mut theme = RenderTheme::plain();
+            theme.supports_hyperlinks = true;
+            let mut buf = Buffer::empty(Rect::new(0, 0, 20, 3));
+            rebon_tui::render_message(
+                &message,
+                buf.area,
+                &mut buf,
+                &theme,
+                ToolOutputVerbosity::Verbose,
             );
+            buf
         }
-        assert_eq!(
-            first_output.matches("\x1b]8;;https://one.test\x07").count(),
-            first_output.matches("\x1b]8;;\x07").count()
-        );
 
-        let mut second = first.clone();
-        for cell in &mut second.content {
-            if cell.hyperlink().is_some() {
-                cell.set_hyperlink("https://two.test");
-            }
-        }
+        let first = render_link("https://one.test");
+        let second = render_link("https://two.test");
+        let first_output = draw_diff(&Buffer::empty(first.area), &first);
         let second_output = draw_diff(&first, &second);
         assert!(!second_output.contains("https://one.test"));
-        for symbol in ["G", "o", "中", "🙂"] {
-            assert!(second_output
-                .contains(&format!("\x1b]8;;https://two.test\x07{symbol}\x1b]8;;\x07")));
+        assert_eq!(first.diff_iter(&first).count(), 0);
+        let changed: Vec<_> = first.diff_iter(&second).map(|(x, _, _)| x).collect();
+        assert_eq!(changed.len(), 4);
+        let left = changed[0];
+        assert_eq!(changed, [left, left + 1, left + 2, left + 4]);
+        for (output, target) in [
+            (first_output, "https://one.test"),
+            (second_output, "https://two.test"),
+        ] {
+            for symbol in ["G", "o", "中", "🙂"] {
+                assert!(output.contains(&format!("\x1b]8;;{target}\x07{symbol}\x1b]8;;\x07")));
+            }
+            assert_eq!(output.matches(&format!("\x1b]8;;{target}\x07")).count(), 4);
+            assert_eq!(output.matches("\x1b]8;;\x07").count(), 4);
         }
-        assert_eq!(
-            second_output
-                .matches("\x1b]8;;https://two.test\x07")
-                .count(),
-            second_output.matches("\x1b]8;;\x07").count()
-        );
     }
 
     #[test]

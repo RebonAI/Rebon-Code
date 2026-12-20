@@ -89,6 +89,9 @@ command.
 # Local TUI in the current directory
 rebon
 
+# Launch interactive CLIs in separate terminals
+rebon terminals codex claude
+
 # Resume a previous session
 rebon --resume k7m2q-4xr9t-hb3wz-p8ncv
 
@@ -103,8 +106,45 @@ rebon remote add prod deploy@build.example --path /srv/app
 rebon --remote prod
 ```
 
-The first run drops you into onboarding: pick a provider, sign in (OAuth +
+The first run of the Rebon agent opens onboarding. Pick a provider, sign in (OAuth +
 PKCE for Claude / OpenAI, or paste an API key), and you're in.
+
+## Agent terminals
+
+Press **F6** in the composer, or run `rebon terminals` to open the launcher
+without configuring a model. Use ↑/↓ to pick an agent, → to edit its arguments,
+and Tab to set its working directory. You can also type a different executable.
+Only installed programs are launched. A CLI runs with its own permissions and
+credentials and can edit files in the selected workspace. Give concurrent agents
+separate worktrees when they might change the same files.
+
+```bash
+rebon terminals --cwd ./project codex claude
+rebon terminals gemini -- --help
+rebon terminals --no-desktop
+```
+
+- **F2** opens another tab. **F3/F4** switch tabs. **F5** finds a waiting agent.
+- **F6** returns to the composer while tabs keep running. In standalone mode
+  it exits. **F7** toggles an edge-to-edge view. **F8** closes the current tab.
+  **F9** confirms a pending close or multiline paste. Press Esc to cancel.
+- **Shift+PgUp/PgDn** scroll the terminal history and **Shift+End** returns to
+  the live screen. **Ctrl+G** sends the next shortcut directly to the agent.
+  **Enter** restarts an exited agent. Closing the host ends its child processes.
+- In the Rebon conversation, **Ctrl+O** or **Ctrl+E** toggles the full transcript.
+  Press **Esc** to collapse it without discarding your draft.
+
+With both apps running under the same user and Rebon config directory,
+Desktop lists live terminals by project. Click a session to view its status
+or reopen a dismissed request. Enable input notifications to show approvals
+automatically. Choices stay below the independently scrolling command.
+After you choose, Desktop shows a short receipt for that tab. Delivery
+confirms that the terminal received the input. Check the command result
+in the terminal. An idle composer stays in the sidebar without a new alert.
+Select the live tab in the sidebar to review its most recent delivery receipt.
+Uncertain prompts, sensitive content, and free text require a visit to the
+terminal. Use `--no-desktop` to turn off both registration and notifications.
+See [local notification data](PRIVACY.md#where-your-data-lives).
 
 ## CLI flags
 

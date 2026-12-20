@@ -17,6 +17,8 @@ rebon-acp.workspace = true
 rebon-acp-client.workspace = true
 rebon-acp-registry.workspace = true
 rebon-agent-core.workspace = true
+rebon-agent-terminal.workspace = true
+rebon-permission-relay.workspace = true
 rebon-proto.workspace = true
 rebon-session.workspace = true
 rebon-automation.workspace = true
@@ -113,12 +115,7 @@ webbrowser.workspace = true
 tokio-tungstenite.workspace = true
 futures-util.workspace = true
 
-# Local TUI dependencies. Pinned to the same `ratatui 0.29` line used
-# by `rebon-tui` (the rendering crate) so we share the same backend /
-# buffer types without version skew. `default-features = false` +
-# explicit `crossterm` matches `rebon-tui`'s opt-in shape and also
-# gives us access to `ratatui::crossterm::*` as a single source of
-# truth for the crossterm API (events, keycodes, terminal control).
+# The CLI owns the terminal backend. The painter shares Ratatui's buffer types.
 # `scrolling-regions` deliberately disabled: that ratatui code path uses
 # DECSTBM scroll-region escapes (CSI r + scroll-within-region). Windows
 # Terminal and conhost honor the geometry but DON'T push content out the
@@ -128,7 +125,8 @@ futures-util.workspace = true
 # every terminal pushes those into scrollback. Required for inline-mode
 # `insert_before` to actually deposit committed transcript rows into
 # scrollback on Windows.
-ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
+ratatui = { workspace = true, features = ["crossterm"] }
+tachyonfx.workspace = true
 rebon-width.workspace = true
 unicode-segmentation.workspace = true
 
@@ -162,6 +160,7 @@ windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_
 winresource = "0.1"
 
 [dev-dependencies]
+portable-pty = "0.9"
 rebon-tool = { workspace = true, features = ["test-support"] }
 rebon-session-runtime = { workspace = true, features = ["test-support"] }
 # The shared `TaskSnapshot` builder for the Agent View row tests.

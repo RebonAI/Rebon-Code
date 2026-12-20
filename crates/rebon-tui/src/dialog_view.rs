@@ -16,7 +16,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use ratatui::Frame;
 use rebon_dialog::host::{DialogStack, StackKey};
 use rebon_dialog::model::{
@@ -341,25 +341,30 @@ fn render_panel_pane(frame: &mut Frame, area: Rect, pane: &PanelPane, tones: &To
         }
         return;
     }
-    frame.render_widget(panel_paragraph(pane, tones).scroll((pane.scroll, 0)), inner);
+    frame.render_widget(
+        panel_paragraph(pane, tones, inner.width).scroll((pane.scroll, 0)),
+        inner,
+    );
 }
 
 /// Measure the same wrapped rows the painter uses, excluding any pane border.
 pub fn panel_content_height(pane: &PanelPane, content_width: u16) -> usize {
-    panel_paragraph(pane, &TonePalette::new()).line_count(content_width)
+    panel_paragraph(pane, &TonePalette::new(), content_width).line_count(content_width)
 }
 
-fn panel_paragraph(pane: &PanelPane, tones: &TonePalette) -> Paragraph<'static> {
+fn panel_paragraph(pane: &PanelPane, tones: &TonePalette, width: u16) -> Paragraph<'static> {
     let lines: Vec<Line> = pane
         .rows
         .iter()
         .map(|row| panel_row_line(row, tones))
         .collect();
-    let paragraph = Paragraph::new(lines);
     if pane.wrap {
-        paragraph.wrap(Wrap { trim: false })
+        Paragraph::new(rebon_message_tui::widget_subtree::wrap_terminal_text(
+            lines.into(),
+            width,
+        ))
     } else {
-        paragraph
+        Paragraph::new(lines)
     }
 }
 

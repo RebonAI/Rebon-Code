@@ -1,0 +1,19 @@
+[package]
+name = "rebon-agent-terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Interactive agent processes, terminal screens and user attention, independent of the UI."
+
+[dependencies]
+alacritty_terminal = { version = "0.26", default-features = false }
+anyhow.workspace = true
+portable-pty = "0.9"
+rebon-permission-relay.workspace = true
+rebon-tools-core.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

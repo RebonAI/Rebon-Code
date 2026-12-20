@@ -43,7 +43,6 @@ use crate::tui::wiring::TuiEngineSession;
 use super::StatusBarInfo;
 use crate::session::commands::fmt_tokens;
 
-
 mod config;
 mod custom_status_line;
 mod dialogs;
@@ -822,14 +821,66 @@ mod tests {
 
     #[test]
     fn screen_permission_without_other_focus_hides_background_prompt_cursor() {
+        for verbosity in [ToolOutputVerbosity::Compact, ToolOutputVerbosity::Verbose] {
+            let mut app = AppState::new();
+            app.input = "background draft".into();
+            app.cursor_offset = app.input.len();
+            app.pending_permission_view = Some(ask_user_permission_view(false));
+            app.tool_output_verbosity = verbosity;
+
+            let (rows, cursor) = render_screen_rows_and_cursor(app, 24, 24);
+
+            assert_eq!(cursor, None);
+            assert!(rows.iter().all(|row| !row.contains("Esc collapse")));
+        }
+    }
+
+    #[test]
+    fn details_scroll_tracks_the_visible_row_across_resize_and_collapse() {
         let mut app = AppState::new();
-        app.input = "background draft".into();
-        app.cursor_offset = app.input.len();
-        app.pending_permission_view = Some(ask_user_permission_view(false));
+        app.ui_mode = crate::ui_config::UiMode::Inline;
+        app.tool_output_verbosity = ToolOutputVerbosity::Verbose;
+        let new_text = (1..=48)
+            .map(|idx| format!("entry-{idx:02} 中英混排"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        app.rebon_tui.transcript = TranscriptStore::from_rows(vec![
+            user("u1", "修改内容"),
+            assistant_edit_tool("a1", "edit", "src/entries.rs", "", &new_text),
+        ]);
+        let mut terminal = Terminal::new(TestBackend::new(60, 9)).unwrap();
+        let mut paint = |app: &mut AppState, height| {
+            terminal.backend_mut().resize(60, height);
+            terminal
+                .draw(|frame| {
+                    let area = frame.area();
+                    render_transcript_area(frame, area, app, &RenderTheme::plain(), &mut None);
+                })
+                .unwrap();
+            let max_offset = app.total_content_lines.saturating_sub(height as usize);
+            assert_eq!(app.prev_scroll_offset, app.scroll_offset);
+            assert!(app.scroll_offset <= max_offset);
+            (max_offset, all_rows(terminal.backend().buffer()).join("\n"))
+        };
+        app.follow_transcript_tail = true;
+        let (expanded_max, tail) = paint(&mut app, 9);
+        assert_eq!(app.scroll_offset, expanded_max);
+        assert!(tail.contains("entry-48"), "{tail}");
 
-        let (_rows, cursor) = render_screen_rows_and_cursor(app, 24, 24);
+        app.follow_transcript_tail = false;
+        app.scroll_offset = 5;
+        let (_, smaller) = paint(&mut app, 6);
+        let (_, larger) = paint(&mut app, 14);
+        assert_eq!(app.scroll_offset, 5);
+        assert_eq!(smaller.lines().next(), larger.lines().next());
 
-        assert_eq!(cursor, None);
+        app.tool_output_verbosity = ToolOutputVerbosity::Compact;
+        app.scroll_offset = expanded_max;
+        let (compact_max, collapsed) = paint(&mut app, 14);
+        assert!(compact_max < expanded_max);
+        assert_eq!(app.scroll_offset, compact_max);
+        assert!(!app.follow_transcript_tail);
+        assert!(collapsed.contains("entry-48"), "{collapsed}");
     }
 
     #[test]
@@ -2965,9 +3016,9 @@ mod tests {
     }
 
     #[test]
-    fn inline_verbose_replaces_input_with_transcript_status() {
+    fn inline_details_keep_the_draft_cursor_and_collapse_hint() {
         let mut app = AppState::default();
-        app.input = "hidden draft".into();
+        app.input = "界 draft".into();
         app.cursor_offset = app.input.len();
         app.tool_output_verbosity = ToolOutputVerbosity::Verbose;
 
@@ -2977,21 +3028,45 @@ mod tests {
             );
 
         assert!(
-            rows.iter().any(|row| row.chars().all(|ch| ch == '─')),
-            "verbose separator did not render: {rows:?}"
+            rows.iter().any(|row| row.contains("draft")),
+            "details hid the editable prompt: {rows:?}"
         );
         assert!(
-            rows.iter().any(|row| {
-                row.contains("Showing detailed transcript · ctrl+o to toggle · ctrl+e to show all")
-                    && row.trim_end().ends_with("verbose")
-            }),
-            "verbose transcript status did not render: {rows:?}"
+            rows.iter()
+                .any(|row| row.contains("Ctrl+O / Ctrl+E / Esc collapse")),
+            "collapse shortcut did not render: {rows:?}"
         );
         assert!(
-            rows.iter().all(|row| !row.contains("hidden draft")),
-            "inline prompt input should be hidden in verbose mode: {rows:?}"
+            rows.iter().all(|row| !row.contains("show all")),
+            "the active details view cannot expand again: {rows:?}"
         );
-        assert_eq!(cursor, None);
+        let (x, y) = cursor.expect("visible draft caret");
+        assert_eq!(x as usize, 3 + "界 draft".width());
+        assert_eq!(y as usize, row_y_containing(&rows, "draft"));
+    }
+
+    #[test]
+    fn inline_details_include_steps_already_in_native_scrollback() {
+        let mut app = AppState::new();
+        app.ui_mode = crate::ui_config::UiMode::Inline;
+        let Message::Assistant(mut step) = assistant_text("step", "") else {
+            unreachable!()
+        };
+        step.message.content = vec![AssistantContentBlock::Thinking(
+            rebon_tui::AssistantThinkingBlock {
+                thinking: "Checking files\nChecking paths".into(),
+                signature: None,
+            },
+        )];
+        app.rebon_tui.transcript = TranscriptStore::from_rows(vec![Message::Assistant(step)]);
+        let committed_rows = app.rebon_tui.transcript.len();
+        let compact = render_full_inline_frame_rows(app.clone(), 6, committed_rows);
+        assert!(compact.iter().all(|row| !row.contains("Checking files")));
+        app.tool_output_verbosity = ToolOutputVerbosity::Verbose;
+        assert!(app.uses_screen_transcript());
+        let details = render_screen_rows(app, 80, 24).join("\n");
+        assert_eq!(details.matches("Checking files").count(), 1, "{details}");
+        assert_eq!(details.matches("Checking paths").count(), 1, "{details}");
     }
 
     #[test]
@@ -3007,9 +3082,10 @@ mod tests {
             rows.iter().any(|row| row.contains("screen draft")),
             "{rows:?}"
         );
-        assert!(rows
-            .iter()
-            .all(|row| !row.contains("Showing detailed transcript")));
+        assert!(
+            rows.iter().any(|row| row.contains("Esc collapse")),
+            "{rows:?}"
+        );
     }
 
     #[test]

@@ -323,7 +323,8 @@ fn render_help_shortcut_columns(
             &[
                 "shift+tab cycles default/plan/accept edits/auto",
                 "Ctrl+O toggle tool output",
-                "Ctrl+E show all output",
+                "Ctrl+E toggle full output",
+                "F6 agent terminals",
                 "Ctrl+B background tasks",
                 "Ctrl+Z undo",
                 "Ctrl+V paste clipboard",
@@ -705,40 +706,21 @@ pub(in crate::tui::runner) fn render_wrapped_text(
     style: Style,
     indent: u16,
 ) -> u16 {
-    let wrap_width = inner.width.saturating_sub(indent + 1).max(1) as usize;
-    for raw_line in text.split('\n') {
-        if y >= bottom {
-            return y;
-        }
-        // Simple char-count wrap — good enough for ASCII prompts and
-        // avoids pulling in a wrapping dep. Multi-byte characters
-        // count as 1 column, an approximation of true display width.
-        let mut remaining = raw_line;
-        loop {
-            if remaining.is_empty() {
-                break;
-            }
-            let take = remaining.chars().take(wrap_width).collect::<String>();
-            let row = Rect::new(inner.x, y, inner.width, 1);
-            let prefix = " ".repeat(indent as usize);
-            frame.render_widget(
-                Paragraph::new(Line::from(Span::styled(format!("{prefix}{take}"), style))),
-                row,
-            );
-            y += 1;
-            if y >= bottom {
-                return y;
-            }
-            let consumed = take.chars().count();
-            remaining = remaining
-                .char_indices()
-                .nth(consumed)
-                .map(|(i, _)| &remaining[i..])
-                .unwrap_or("");
-        }
-        if raw_line.is_empty() && y < bottom {
-            y += 1;
-        }
+    let bottom = bottom.min(inner.bottom());
+    if inner.width == 0 || y >= bottom {
+        return y;
+    }
+    // 窄窗口优先为双列字素留空间，再分配缩进和右侧留白。
+    let indent = indent.min(inner.width.saturating_sub(2));
+    let available = inner.width - indent;
+    let width = available - u16::from(available > 2);
+    let rows = rebon_width::wrapped_line_ranges(text, usize::from(width));
+    for range in rows.take(usize::from(bottom - y)) {
+        frame.render_widget(
+            Line::styled(&text[range], style),
+            Rect::new(inner.x + indent, y, width, 1),
+        );
+        y += 1;
     }
     y
 }
@@ -767,6 +749,34 @@ mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
+
+    #[test]
+    fn wrapped_dialog_keeps_cjk_and_emoji_between_indented_rows() {
+        let mut terminal = Terminal::new(TestBackend::new(6, 5)).unwrap();
+        terminal
+            .draw(|frame| {
+                let y = render_wrapped_text(
+                    frame,
+                    Rect::new(0, 0, 6, 5),
+                    0,
+                    5,
+                    "中文汉字\n\n👩‍💻e\u{301}",
+                    Style::default(),
+                    1,
+                );
+                assert_eq!(y, 4);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        for (y, left, right) in [(0, "中", "文"), (1, "汉", "字"), (3, "👩‍💻", "e\u{301}")]
+        {
+            assert_eq!(buffer[(0, y)].symbol(), " ");
+            assert_eq!(buffer[(1, y)].symbol(), left);
+            assert_eq!(buffer[(3, y)].symbol(), right);
+            assert_eq!(buffer[(5, y)].symbol(), " ");
+        }
+        assert_eq!(buffer[(1, 2)].symbol(), " ");
+    }
 
     fn painted(app: &mut AppState) -> String {
         // Tall enough for the whole catalog: a clipped list would make the

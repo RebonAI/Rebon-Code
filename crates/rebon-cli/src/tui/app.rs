@@ -96,6 +96,15 @@ pub(crate) enum PromptCompletionStatus {
     Failed,
 }
 
+/// 展开期间历史行数会改变，收起时只恢复原视图的位置与折叠状态。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OutputViewRestore {
+    pub verbosity: ToolOutputVerbosity,
+    /// 跟随末尾时不保存绝对行号，以便收到的新内容仍然可见。
+    pub scroll_offset: Option<usize>,
+    pub task_list_collapsed: bool,
+}
+
 #[derive(Debug)]
 pub struct StoredTranscriptView {
     pub tui: rebon_tui::AppState,
@@ -320,6 +329,7 @@ pub struct AppState {
     /// Tool output verbosity level. Default is `Compact` (header only).
     /// Ctrl+O/Ctrl+E toggle to `Verbose` (full details).
     pub tool_output_verbosity: ToolOutputVerbosity,
+    pub(crate) output_view_restore: Option<OutputViewRestore>,
     /// Non-modal update banner populated by the async startup npm check.
     pub update_notice: Option<UpdateNoticeState>,
     /// Prompt-frame top hints shown only when the prompt is empty and output is idle.
@@ -696,6 +706,12 @@ fn now_ms_for_app_state() -> u64 {
 }
 
 impl AppState {
+    /// 内联模式展开详情时，完整记录暂时由备用屏幕托管，原滚动历史保持不动。
+    pub(crate) fn uses_screen_transcript(&self) -> bool {
+        self.ui_mode == crate::ui_config::UiMode::Screen
+            || self.tool_output_verbosity == ToolOutputVerbosity::Verbose
+    }
+
     /// A reading of this session's usage ledger.
     ///
     /// One lock, one owned copy: a caller that wants two of the numbers must
@@ -741,6 +757,8 @@ impl AppState {
 
     pub(crate) fn reset_transcript_views(&mut self) {
         self.pending_inline_banner_refresh = false;
+        // 新会话可沿用当前的详略偏好，但不得沿用旧会话的行号。
+        self.output_view_restore = None;
         drop(self.replace_active_transcript_view(StoredTranscriptView::default()));
         self.foregrounded_task_id = None;
         self.main_agent_view = None;
@@ -815,6 +833,7 @@ impl AppState {
             file_scan_status: crate::file_scanner::FileScanStatus::Scanning,
             at_mention_picker: None,
             tool_output_verbosity: ToolOutputVerbosity::default(),
+            output_view_restore: None,
             update_notice: None,
             prompt_top_hints: PromptTopHintRegistry::default(),
             next_paste_id: 1,

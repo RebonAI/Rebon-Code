@@ -250,9 +250,7 @@ pub(in crate::tui::runner) fn render_inline_frame(
     terminal_height: u16,
     cursor_hint: &mut Option<(u16, u16)>,
 ) {
-    // The event loop sizes the viewport via `Terminal::set_viewport_height()`
-    // (ratatui#1964 backported in our vendored fork), so `frame.area()` is
-    // already the correct inline viewport height.
+    // 事件循环在绘制前已将视口调整到本帧需要的高度。
     let frame_area = frame.area();
     render_inline_frame_in_area(
         frame,
@@ -629,10 +627,8 @@ pub(in crate::tui::runner) fn render_inline_frame_in_area(
             if permission_pending {
                 app.total_content_lines = total_lines;
                 app.prev_frame_area = Some(render_area);
-                if app.follow_transcript_tail {
-                    let vh = render_area.height as usize;
-                    app.scroll_offset = total_lines.saturating_sub(vh);
-                }
+                app.scroll_offset =
+                    effective_scroll.min(total_lines.saturating_sub(render_area.height as usize));
             }
         }
     }
@@ -756,25 +752,19 @@ pub(in crate::tui::runner) fn render_inline_frame_in_area(
                 render_queue_banner(frame, queue_area, &queue_layout);
             }
             if prompt_area.height > 0 {
-                if inline_verbose_prompt_active(app) {
-                    app.last_prompt_input_area = None;
-                    *cursor_hint = None;
-                    render_inline_verbose_prompt(frame, prompt_area);
-                } else {
-                    render_prompt_surface(
-                        frame,
-                        prompt_area,
-                        app,
-                        runtime_state,
-                        theme,
-                        is_loading,
-                        status.elapsed_ms,
-                        inline_prompt_mode_badge(app),
-                        cursor_hint,
-                    );
-                    render_slash_picker_inline_overlay(frame, prompt_area, picker_parent_area, app);
-                    render_at_mention_inline_overlay(frame, prompt_area, picker_parent_area, app);
-                }
+                render_prompt_surface(
+                    frame,
+                    prompt_area,
+                    app,
+                    runtime_state,
+                    theme,
+                    is_loading,
+                    status.elapsed_ms,
+                    inline_prompt_mode_badge(app),
+                    cursor_hint,
+                );
+                render_slash_picker_inline_overlay(frame, prompt_area, picker_parent_area, app);
+                render_at_mention_inline_overlay(frame, prompt_area, picker_parent_area, app);
             }
         }
     }
@@ -829,8 +819,6 @@ pub(in crate::tui::runner) fn inline_live_workflow_card_max_rows(terminal_height
         .max(INLINE_LIVE_WORKFLOW_CARD_MIN_ROWS)
 }
 
-// MIGRATION(ratatui ≥0.31): this function becomes the `new_height` argument
-// to `Terminal::set_viewport_height()` instead of a render-time owned_area calc.
 pub(in crate::tui::runner) fn desired_inline_viewport_height(
     app: &AppState,
     theme: &RenderTheme,
@@ -1104,8 +1092,6 @@ pub(in crate::tui::runner) fn inline_prompt_host_height(
         base.max(18).min(available_height.saturating_sub(1).max(1))
     } else if has_inline_active_dialog(app) {
         base.max(6).min(available_height.saturating_sub(1).max(1))
-    } else if inline_verbose_prompt_active(app) {
-        available_height.min(2)
     } else {
         base
     }

@@ -262,6 +262,19 @@ pub(crate) use rebon_session_runtime::{LSP_MCP_SIBLING, RUST_LSP_SERVER_NAME};
 
 #[derive(Debug, Subcommand, PartialEq, Eq)]
 enum Command {
+    /// Manage interactive agent CLIs in live terminal tabs (also available with F6).
+    #[command(visible_alias = "term")]
+    Terminals {
+        /// Start one tab per executable. Use -- to pass arguments to a single CLI.
+        #[arg(value_name = "CLI")]
+        agents: Vec<String>,
+        /// Arguments for one CLI, passed literally without a shell.
+        #[arg(last = true, value_name = "ARG", allow_hyphen_values = true)]
+        args: Vec<String>,
+        /// Keep terminal prompts local to this workspace.
+        #[arg(long)]
+        no_desktop: bool,
+    },
     /// Open the Agent View for background jobs and in-process agents.
     Agents {
         #[command(subcommand)]
@@ -1084,6 +1097,11 @@ fn ensure_stopped_job_tree_complete(
 
 async fn run_headless_command(command: Command) -> anyhow::Result<()> {
     match command {
+        Command::Terminals {
+            agents,
+            args,
+            no_desktop,
+        } => tui::terminals::run(agents, args, no_desktop),
         Command::Agents { command: None } => {
             unreachable!("plain agents is routed before headless command dispatch")
         }
@@ -1691,7 +1709,7 @@ fn install_shared_mcp_host_launcher() {
 const MCP_HOST_SUBCOMMAND: &str = "__mcp-host";
 
 fn command_uses_tui_tracing(command: &Command) -> bool {
-    matches!(command, Command::Attach { .. })
+    matches!(command, Command::Attach { .. } | Command::Terminals { .. })
 }
 
 /// The engine's composed futures are enormous in unoptimized builds, and the
@@ -1769,6 +1787,12 @@ async fn route_main() -> anyhow::Result<()> {
         }
         None => None,
     };
+    // 独立终端只用本地显示设置。启动其他 CLI 不应迁移 Rebon 的模型配置，
+    // 也不需要创建引擎、安装插件或访问模型凭据。
+    if let Some(command @ Command::Terminals { .. }) = cli.command {
+        init_tracing(command_uses_tui_tracing(&command));
+        return run_headless_command(command).await;
+    }
     let exec_prompt = match cli.command.as_ref() {
         Some(Command::Exec {
             prompt,
@@ -2603,6 +2627,49 @@ mod tests {
     }
 
     #[test]
+    fn terminal_workspace_is_independent_of_the_agent_view_and_preserves_child_flags() {
+        let cli = Cli::parse_from(["rebon", "terminals", "--cwd", ".", "codex", "claude"]);
+        assert_eq!(
+            classify_cli_startup(&cli).unwrap(),
+            StartupRoute::HeadlessCommand { tui_tracing: true }
+        );
+        assert_eq!(cli.cwd, Some(PathBuf::from(".")));
+        assert_eq!(
+            cli.command,
+            Some(Command::Terminals {
+                agents: vec!["codex".into(), "claude".into()],
+                args: vec![],
+                no_desktop: false,
+            })
+        );
+        let single = Cli::parse_from([
+            "rebon",
+            "term",
+            "--no-desktop",
+            "codex",
+            "--",
+            "--model",
+            "user model",
+            "--cwd",
+            "子目录",
+        ]);
+        assert!(single.model.is_none() && single.cwd.is_none());
+        assert_eq!(
+            single.command,
+            Some(Command::Terminals {
+                agents: vec!["codex".into()],
+                args: vec![
+                    "--model".into(),
+                    "user model".into(),
+                    "--cwd".into(),
+                    "子目录".into()
+                ],
+                no_desktop: true,
+            })
+        );
+    }
+
+    #[test]
     fn agents_subcommand_parses() {
         let cli = Cli::parse_from(["rebon", "agents"]);
         assert_eq!(cli.command, Some(Command::Agents { command: None }));
@@ -3357,12 +3424,11 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod loopback_proxy_tests {
     use super::keep_loopback_off_the_system_proxy;
 
     #[test]
-    #[cfg(target_os = "macos")]
     fn loopback_is_kept_off_the_system_proxy_unless_no_proxy_is_already_set() {
         let _env = crate::test_env::lock_env();
         let saved = (std::env::var_os("NO_PROXY"), std::env::var_os("no_proxy"));

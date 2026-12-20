@@ -74,6 +74,19 @@ pub(in crate::tui::runner) fn render_footer(
     let warm_chip = rebon_tui::chip_style(ds_footer.warning);
     let brand_chip = rebon_tui::chip_style(ds_footer.rebon);
     let plan_chip = rebon_tui::chip_style(ds_footer.planMode);
+    let terminal_pending =
+        status.footer_action_hint == Some(super::super::status_bar::TERMINAL_REQUEST_HINT);
+    if terminal_pending {
+        let label = if area.width >= 43 {
+            " F6 · terminal needs input "
+        } else {
+            " F6 ! "
+        };
+        priority_spans.insert(
+            0,
+            Span::styled(label, warm_chip.add_modifier(Modifier::BOLD)),
+        );
+    }
     let snapshots = app.task_snapshots();
     use rebon_tui::promptinput::footer_navigation::FooterItem;
 
@@ -163,7 +176,7 @@ pub(in crate::tui::runner) fn render_footer(
         format!(" {cwd_display}"),
         Style::default().fg(parse_theme_color(ds_footer.inactive)),
     ));
-    if let Some(hint) = status.footer_action_hint {
+    if let Some(hint) = status.footer_action_hint.filter(|_| !terminal_pending) {
         left_spans.push(Span::styled(
             format!("  {hint}"),
             Style::default().fg(parse_theme_color(ds_footer.chromeYellow)),

@@ -23,7 +23,7 @@ pub(crate) mod compact_runtime;
 // module docs — crossterm reads one console record per syscall, which is
 // what makes a large non-bracketed paste stall the prompt.
 #[cfg(windows)]
-mod console_input_batch;
+pub(super) mod console_input_batch;
 mod context_prompts;
 pub(crate) mod custom_status_line;
 mod dialog_keys;
@@ -45,6 +45,7 @@ mod local_agent_continuation;
 mod mid_turn_submit_queue;
 mod mods_keys;
 mod mods_surface;
+mod native_attention;
 mod native_commands;
 mod onboarding_hooks;
 mod paste_burst;
@@ -75,7 +76,7 @@ mod steer_pump;
 mod submit;
 pub(crate) mod task_runtime;
 mod team_messages;
-mod terminal_capabilities;
+pub(super) mod terminal_capabilities;
 #[cfg(test)]
 #[path = "test_support_tests.rs"]
 pub(crate) mod test_support;

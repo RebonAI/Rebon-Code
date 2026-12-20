@@ -19,7 +19,8 @@ pub(in crate::tui::runner) fn render_header(
     // Wire `rebon-tui`'s animated asterisk: its color cycles through the
     // hue spectrum while the session is active, settling to grey when
     // the animation completes.
-    let asterisk_frame = animated_asterisk_state(false, status.elapsed_ms);
+    let asterisk_frame =
+        animated_asterisk_state(!crate::tui::effects::enabled(), status.elapsed_ms);
     let rgb = asterisk_frame.color;
     let asterisk_color = Color::Rgb(rgb.r, rgb.g, rgb.b);
 
@@ -27,16 +28,14 @@ pub(in crate::tui::runner) fn render_header(
 
     let mut left_spans = vec![
         Span::styled(
-            " *",
+            " ✻",
             Style::default()
                 .add_modifier(Modifier::BOLD)
                 .fg(asterisk_color),
         ),
         Span::styled(
-            format!(" Rebon v{}", version),
-            Style::default()
-                .add_modifier(Modifier::BOLD)
-                .fg(brand_color),
+            format!(" Rebon v{} ", version),
+            rebon_tui::chip_style(ds_theme.rebon).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
             format!("  {}  {}", status.provider, status.model),
@@ -90,6 +89,13 @@ pub(in crate::tui::runner) fn render_header(
                 .fg(parse_theme_color(ds_theme.chromeYellow))
                 .add_modifier(Modifier::BOLD),
         ));
+    } else if status.footer_action_hint.is_none() {
+        let badge = " F6 Agent terminals ";
+        let used: usize = left_spans.iter().map(Span::width).sum();
+        if let Some(gap) = (area.width as usize).checked_sub(used + badge.width() + 1) {
+            left_spans.push(Span::raw(" ".repeat(gap + 1)));
+            left_spans.push(Span::styled(badge, rebon_tui::chip_style(ds_theme.rebon)));
+        }
     }
 
     let header = Paragraph::new(Line::from(left_spans));

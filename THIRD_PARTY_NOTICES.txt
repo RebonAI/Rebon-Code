@@ -158,15 +158,34 @@ eventsource-parser (https://github.com/rexxars/eventsource-parser)
   the stream entry point is a rebon-authored adapter over the vendored
   parser core.
 
-ratatui (vendor/ratatui-0.29.0-rebon)
--------------------------------------
+Terminal UI and interactive agent processes
+-------------------------------------------
 
-ratatui 0.29.0 (https://github.com/ratatui/ratatui), vendored with Rebon's
-terminal extensions and substituted for the crates.io release through the
-workspace `[patch.crates-io]` table.
+ratatui 0.30.2 (https://github.com/ratatui/ratatui)
   Copyright (c) 2016-2022 Florian Dehau
-  Copyright (c) 2023-2024 The Ratatui Developers
-  Licensed under the MIT License (LICENSE alongside the vendored crate).
+  Copyright (c) 2023-2025 The Ratatui Developers
+  Licensed under the MIT License.
+
+ratatui-image 12.0.0 (https://github.com/ratatui/ratatui-image)
+  Copyright (c) 2022 Atanas Yankov (code and inspiration taken from https://github.com/atanunq/viuer)
+  Copyright (c) 2022 wooster0 (inspiration taken from https://github.com/wooster0/hanbun)
+  Copyright (c) 2023 Benjamin Große
+  Licensed under the MIT License.
+
+tachyonfx 0.25.3 (https://github.com/ratatui/tachyonfx)
+  Copyright (c) Adrian Papari and The Ratatui Developers
+  Licensed under the MIT License.
+
+portable-pty 0.9.0 (https://github.com/wezterm/wezterm)
+  Copyright (c) 2018 Wez Furlong
+  Licensed under the MIT License.
+
+mio (https://github.com/tokio-rs/mio)
+  Copyright (c) 2014 Carl Lerche and other MIO contributors
+  Licensed under the MIT License.
+
+alacritty_terminal 0.26.0 (https://github.com/alacritty/alacritty)
+  Licensed under the Apache License, Version 2.0.
 
 codex-rs (crates/rebon-tool/src/output_truncation.rs)
 -----------------------------------------------------
@@ -616,7 +635,8 @@ MIT License
 
 The components above identified as MIT-licensed (cordis, cosmokit,
 schemastery, the deepseek-harness plugins, turndown,
-@joplin/turndown-plugin-gfm, eventsource-parser, ratatui, react, react-dom,
+@joplin/turndown-plugin-gfm, eventsource-parser, ratatui, ratatui-image,
+tachyonfx, portable-pty, mio, react, react-dom,
 scheduler, zustand, models.dev, cargo-packager, nsis-tauri-utils) are each
 distributed under the following terms, where "Copyright (c) <holder>" is the
 copyright line given in that component's entry above:

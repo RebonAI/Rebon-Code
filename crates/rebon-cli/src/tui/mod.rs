@@ -32,10 +32,12 @@ pub mod compact_widget;
 pub mod dialog_host;
 pub mod dialog_support;
 pub mod dispatch;
+mod effects;
 pub mod event;
 pub mod external_editor;
 pub mod global_search_dialog;
 pub mod goal_confirm_dialog;
+mod inline_viewport;
 pub mod mcp_dialog;
 pub mod onboarding_dialog;
 pub mod permission_modal;
@@ -49,10 +51,21 @@ pub mod spinner_verbs;
 pub mod startup_dialog;
 pub mod terminal;
 pub mod terminal_background;
+pub mod terminals;
 pub mod ui_registry;
 pub mod ultraplan_widget;
 pub mod update;
 pub mod wiring;
+
+/// Desktop 直接托管的会话已有自己的审批通道。嵌套 Rebon 由子进程
+/// 发布结构化问题，父窗口仅展示状态，避免同一个请求出现两张卡片。
+fn forward_native_requests() -> bool {
+    use rebon_types::env::env_truthy;
+    let desktop_owned = std::env::var_os("REBON_APP_PID").is_some_and(|v| !v.is_empty())
+        && rebon_session_host::terminal_id_from_env().is_some()
+        && !env_truthy("REBON_NESTED_TERMINAL");
+    !desktop_owned && !env_truthy("REBON_TERMINAL_LOCAL_ONLY")
+}
 
 fn apply_saved_theme_for_startup_dialogs() {
     let theme_name = crate::rebon_config::saved_theme()

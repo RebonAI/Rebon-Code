@@ -467,9 +467,8 @@ fn ctrl_o_through_diff_pipeline_clears_read_widget_residue() {
     // gets a header + body block, which collectively fills more
     // than the viewport's height. The diff sees an initially-empty
     // simulated screen and emits a write for every painted cell.
-    // Normal (not Verbose) is the verbosity the user actually
-    // toggles into via Ctrl+O — see runner/mod.rs:2107-2112,
-    // which cycles `Compact ↔ Normal` for that key.
+    // Also exercise the Normal projection here. The actual
+    // Compact ↔ Verbose shortcut is covered below.
     terminal
         .draw(|frame| {
             render_transcript_cached_with_running_hints(
@@ -537,6 +536,72 @@ fn ctrl_o_through_diff_pipeline_clears_read_widget_residue() {
             .any(|line| line.contains("using identifiers")),
         "Ctrl+O Normal→Compact left `using identifiers` residue: {frame2_screen:?}"
     );
+}
+
+#[test]
+fn rapid_details_toggles_match_fresh_paints_after_resizing_mixed_width_output() {
+    use crate::state::Action;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use ToolOutputVerbosity::{Compact, Verbose};
+
+    let _theme = THEME_LOCK.lock().unwrap();
+    let mut state = AppState::new();
+    reducer(&mut state, Action::Commit(user("u0", "检查 Rust 文件")));
+    reducer(
+        &mut state,
+        Action::Commit(assistant_tool_uses(
+            "a1",
+            vec![
+                ("a", "Read", json!({ "file_path": "src/目录/a.rs" })),
+                ("b", "Read", json!({ "file_path": "src/b.rs" })),
+            ],
+        )),
+    );
+    reducer(
+        &mut state,
+        Action::Commit(user_tool_results(
+            "u1",
+            vec![
+                ("a", "DETAIL 中文 mixed e\u{301} 👩‍💻\n末尾文字", None),
+                ("b", "DETAIL 第二项\nsecond line", None),
+            ],
+        )),
+    );
+
+    let theme = RenderTheme::plain();
+    let mut cache = TranscriptMeasureCache::new();
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    for (width, height) in [(80, 24), (31, 16), (55, 12), (80, 24)] {
+        terminal.backend_mut().resize(width, height);
+        let area = Rect::new(0, 0, width, height);
+        for verbosity in [Verbose, Compact, Verbose, Compact] {
+            let paint = |buf: &mut Buffer, cache: &mut TranscriptMeasureCache| {
+                render_transcript_cached(&state, area, buf, &theme, 0, verbosity, 0, None, cache);
+            };
+            terminal
+                .draw(|frame| paint(frame.buffer_mut(), &mut cache))
+                .unwrap();
+            let actual = terminal.backend().buffer();
+            let mut expected = Buffer::empty(area);
+            paint(&mut expected, &mut TranscriptMeasureCache::new());
+            assert_eq!(buffer_contains(actual, "DETAIL"), verbosity == Verbose);
+            // 后端只接收差异。宽字的第二格由真实终端覆盖，TestBackend 不模拟
+            // 这个硬件行为，逐个检查实际可见的首格和所有空白格。
+            for y in 0..height {
+                let mut x = 0;
+                while x < width {
+                    let cell = &expected[(x, y)];
+                    assert_eq!(
+                        &actual[(x, y)],
+                        cell,
+                        "{verbosity:?} mismatch at {x},{y} after resize to {width}×{height}"
+                    );
+                    x += rebon_width::str_width(cell.symbol()).max(1) as u16;
+                }
+            }
+        }
+    }
 }
 
 /// Targeted regression for the Read-tool body residue path. The

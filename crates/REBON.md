@@ -200,13 +200,22 @@ crate as `crates/rebon-<name>/`, a Rust feature plugin as
   other way round. The test is "does this type mention `ratatui::`": if it does
   it is painting, if it does not it is projection.
 - `rebon-width` and `rebon-math` are deliberately left as leaves rather than
-  folded into `rebon-render`. The first is a hard constraint —
-  `vendor/ratatui-0.29.0-rebon` depends on it, so folding it in would make
-  ratatui depend on the whole projection crate. The second is a cost: it has no
+  folded into `rebon-render`. Width and grapheme measurement is shared with
+  non-terminal callers and follows upstream Ratatui's unicode-width version.
+  The second is a cost: it has no
   consumer inside `rebon-render` (only the painting side's markdown renderer
   and the desktop app call it) and it drags in resvg / usvg / tiny-skia /
   rustybuzz plus the embedded KaTeX fonts, 56 third-party crates, which would
   have `plugins/tasks` touching the render stack for one `format_duration_ms`.
+- Interactive CLI tabs use `rebon-agent-terminal`. Each session owns a PTY, a
+  process tree and a VT screen. `rebon-cli/src/tui/terminals` handles keyboard
+  events and paints that screen. F6 and `rebon terminals` share this front end.
+  The parent session slot keeps tabs alive across Rebon UI changes.
+  `rebon-permission-relay::detect` reads prompt text in Code and Desktop.
+  `attention` in that crate carries a short-lived copy of each question and
+  accepts a single option index. The child terminal checks the live question
+  again before translating that index to input. Native Rebon permission
+  queries use their typed IDs and the existing permission dispatcher.
 - **`rebon-tui` is the repository's ratatui consumer, and only `rebon-cli` may
   depend on it.** The canary test `only_rebon_cli_may_depend_on_this_crate`
   scans every `Cargo.toml` in both workspaces to pin it. That is also the only

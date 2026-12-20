@@ -123,9 +123,9 @@ use rebon_message_tui::{MessageRenderTheme, RenderedMessageWidget};
 use rebon_render::{
     classify_tool_use, project_collapsed_read_search, Aggregator,
     AssistantContentBlock as RmAssistantContentBlock, AssistantMessage as RmAssistantMessage,
-    AttachmentInput, AttachmentMessage as RmAttachmentMessage,
-    CollapsedReadSearchDisplay, CollapsedReadSearchProjection, FinalizeParams, MemoryPathPolicy,
-    MessageRow as RmMessageRow, RenderMessageInput, ResultStatus, SystemMessage as RmSystemMessage,
+    AttachmentInput, AttachmentMessage as RmAttachmentMessage, CollapsedReadSearchDisplay,
+    CollapsedReadSearchProjection, FinalizeParams, MemoryPathPolicy, MessageRow as RmMessageRow,
+    RenderMessageInput, ResultStatus, SystemMessage as RmSystemMessage,
     SystemSubtype as RmSystemSubtype, ToolClass, UserContentBlock as RmUserContentBlock,
     UserMessage as RmUserMessage,
 };
@@ -196,7 +196,7 @@ use tool_helpers::*;
 use transcript::render_transcript_cached_with_running_hints_at;
 pub use transcript::{
     render_transcript, render_transcript_cached, render_transcript_cached_with_running_hints,
-    TranscriptRenderResult, TranscriptStickyAnchor,
+    PreparedTranscript, TranscriptRenderResult, TranscriptStickyAnchor,
 };
 pub use transcript_segments::trailing_collapsible_tool_run_start;
 use transcript_segments::*;

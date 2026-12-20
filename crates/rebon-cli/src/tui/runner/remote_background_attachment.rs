@@ -4098,11 +4098,9 @@ mod tests {
             let mut fixture = Self {
                 app: AppState::new(),
                 session,
-                terminal: ratatui::Terminal::with_options(
+                terminal: crate::tui::inline_viewport::open(
                     ratatui::backend::TestBackend::new(80, 12),
-                    ratatui::TerminalOptions {
-                        viewport: ratatui::Viewport::Inline(12),
-                    },
+                    12,
                 )
                 .unwrap(),
                 runtime: super::super::inline_commit_cursor::InlineRuntimeState::default(),
@@ -4296,7 +4294,7 @@ mod tests {
         });
         // 输入框高度有上限；缩短终端才能让折叠工具簇也触发 overflow。
         fixture.terminal.backend_mut().resize(80, 4);
-        fixture.terminal.autoresize().unwrap();
+        crate::tui::inline_viewport::resize(&mut fixture.terminal, 12).unwrap();
         let before = fixture.runtime.commit_cursor.committed_row_count();
         fixture.drain();
         assert!(fixture.runtime.commit_cursor.committed_row_count() > before);

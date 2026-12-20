@@ -145,6 +145,8 @@ pub(crate) type SessionArrivalRx = std::sync::mpsc::Receiver<anyhow::Result<TuiE
 /// What the event loop holds instead of a session.
 pub(crate) struct SessionSlot {
     session: Option<TuiEngineSession>,
+    /// 进程归整个 TUI 持有，切换内联/全屏或更换主会话不会关闭其他 CLI。
+    pub(super) terminals: Option<crate::tui::terminals::Workspace>,
     arrival: Option<SessionArrivalRx>,
     preview: StartupPreview,
     /// When the wait for the session (and its worker) began: the status
@@ -170,6 +172,7 @@ impl SessionSlot {
         let preview = StartupPreview::from_session(&session);
         Self {
             session: Some(session),
+            terminals: None,
             arrival: None,
             preview,
             started_at: Instant::now(),
@@ -185,6 +188,7 @@ impl SessionSlot {
     pub(crate) fn pending(arrival: SessionArrivalRx, preview: StartupPreview) -> Self {
         Self {
             session: None,
+            terminals: None,
             arrival: Some(arrival),
             preview,
             started_at: Instant::now(),

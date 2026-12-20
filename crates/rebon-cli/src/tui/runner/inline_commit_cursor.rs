@@ -1,161 +1,25 @@
-//! Inline-mode scrollback committer. Tracks which transcript rows have
-//! already been emitted into the terminal scrollback (via
-//! `Terminal::insert_before`) so that subsequent draws only render the
-//! still-live tail, and flushes new rows out of the live region into
-//! scrollback once the transcript appends. Self-contained over
-//! `AppState` and `rebon_tui`; touches no other runner state.
+//! 提交已定稿的历史行，跟踪哪些行已经写入原生滚动缓冲区。
+//! 仍可更新的尾部由实时视口重绘。
 
-use ratatui::backend::Backend;
-use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
-use rebon_width::WidthStr;
+#[cfg(test)]
+use ratatui::{buffer::Buffer, layout::Rect};
 use sha2::{Digest, Sha256};
 
-use rebon_tui::RenderTheme;
+use rebon_tui::{
+    render::PreparedTranscript, AppState as TranscriptState, Message, RenderTheme,
+    StreamingOverlay, ToolOutputVerbosity, TranscriptMeasureCache, TranscriptRenderExtras,
+    TranscriptStore,
+};
 
 use crate::tui::app::AppState;
-
-/// Insert content above the inline viewport so it lands in scrollback,
-/// using `Buffer::diff` for the visible draw step so wide-char shadow
-/// cells are not emitted as literal spaces.
-///
-/// Background: with the `scrolling-regions` ratatui feature disabled
-/// (so newline-based scrolling pushes rows into the terminal's actual
-/// scrollback on Windows Terminal / conhost), ratatui's internal
-/// `draw_lines` writes every cell — including the width-0 shadow cell
-/// that `Buffer::set_stringn` places after each width-2 character —
-/// which the crossterm backend renders as `Print(" ")` and so injects
-/// a literal space between every CJK glyph in scrollback.
-///
-/// Workaround: let `Terminal::insert_before` handle the scroll +
-/// `viewport_area` bookkeeping by passing it a no-op closure (its
-/// broken `draw_lines` then writes only empty cells = `" "`, which is
-/// harmless), then write our pre-rendered content into the now-cleared
-/// area immediately above the post-call viewport via `Buffer::diff`,
-/// which correctly skips wide-char shadow cells.
-pub(super) fn insert_before_cjk_safe<B, F>(
-    terminal: &mut ratatui::Terminal<B>,
-    height: u16,
-    draw_fn: F,
-) -> std::io::Result<()>
-where
-    B: Backend,
-    F: FnOnce(&mut Buffer),
-{
-    if height == 0 {
-        return Ok(());
-    }
-    let viewport_width = terminal.get_frame().area().width;
-    if viewport_width == 0 {
-        return Ok(());
-    }
-
-    let content_area = Rect::new(0, 0, viewport_width, height);
-    let mut content_buf = Buffer::empty(content_area);
-    draw_fn(&mut content_buf);
-    mark_wide_shadow_cells_skip(&mut content_buf);
-
-    // Chunk so each call fits in the above-viewport space and ratatui's
-    // empty draw_lines never overflows real content into scrollback. We
-    // can't pass the real (CJK) buffer to insert_before in the normal case
-    // because its draw_lines writes every cell; the skip markers above stop
-    // wide-char shadow cells from being printed as literal spaces when we do
-    // need to pass real content through.
-    //
-    // When the inline viewport already starts at row 0 there is no visible
-    // gap to refill after a no-op insert. The old no-op path inserted blank
-    // rows, scrolled those blanks into scrollback, then had nowhere to draw
-    // the real chunk, which made committed output disappear behind the live
-    // viewport. In that full-height case, hand the pre-rendered chunk directly
-    // to insert_before so the content itself is what scrolls out.
-    let row_stride = viewport_width as usize;
-    let mut remaining = &content_buf.content[..];
-    let mut rows_left = height;
-
-    while rows_left > 0 {
-        let viewport_top_before = terminal.get_frame().area().top();
-        let max_chunk = viewport_top_before.max(1).min(rows_left);
-        let chunk_h = max_chunk;
-        let (chunk_cells, rest) = remaining.split_at(chunk_h as usize * row_stride);
-
-        if viewport_top_before == 0 {
-            terminal.insert_before(chunk_h, |buf| {
-                buf.content.clone_from_slice(chunk_cells);
-            })?;
-            remaining = rest;
-            rows_left = rows_left.saturating_sub(chunk_h);
-            continue;
-        }
-
-        terminal.insert_before(chunk_h, |_| {})?;
-
-        let viewport_top_after = terminal.get_frame().area().top();
-        let Some(draw_top) = viewport_top_after.checked_sub(chunk_h) else {
-            // Viewport sits at row 0 with no room above — `insert_before`
-            // shifted it down by `chunk_h` instead of pushing rows into
-            // scrollback. Continue with the next chunk; the next iteration's
-            // viewport_top will be `chunk_h`, so we'll have room.
-            remaining = rest;
-            rows_left = rows_left.saturating_sub(chunk_h);
-            continue;
-        };
-
-        let draw_area = Rect::new(0, draw_top, viewport_width, chunk_h);
-        let old = Buffer::empty(draw_area);
-        let mut new_buf = Buffer::empty(draw_area);
-        new_buf.content.clone_from_slice(chunk_cells);
-        let updates = old.diff(&new_buf);
-
-        let backend = terminal.backend_mut();
-        backend.draw(updates.into_iter())?;
-
-        remaining = rest;
-        rows_left = rows_left.saturating_sub(chunk_h);
-    }
-
-    // Coalesce the per-chunk flush into a single flush for the whole rebuild.
-    // Every chunk's bytes — the `insert_before` scrolls (which `draw_lines`
-    // flushes internally) and our own `backend.draw` cell updates — are queued
-    // in order through the same `BufWriter`, so one trailing flush delivers the
-    // remainder while dropping the redundant explicit per-chunk flush. On an
-    // O(transcript) resize rebuild that shortens the wall-clock spent inside the
-    // BSU/ESU synchronized frame, shrinking the window in which a half-applied
-    // repaint could surface as a flash.
-    terminal.backend_mut().flush()?;
-    Ok(())
-}
-
-fn mark_wide_shadow_cells_skip(buf: &mut Buffer) {
-    let area = buf.area;
-    for y in area.y..area.bottom() {
-        let mut covered_until = area.x;
-        for x in area.x..area.right() {
-            let cell = &mut buf[(x, y)];
-            if x < covered_until && cell.symbol() == " " {
-                cell.set_skip(true);
-                continue;
-            }
-            let width = cell.symbol().width() as u16;
-            covered_until = x.saturating_add(width.max(1));
-        }
-    }
-}
+use crate::tui::inline_viewport::{self, InlineBackend};
 
 #[derive(Debug, Default)]
 pub(super) struct InlineRuntimeState {
     pub(super) commit_cursor: InlineCommitCursor,
-    last_terminal_size: Option<(u16, u16)>,
-    /// User-configured viewport height (the value passed to
-    /// `Viewport::Inline(h)` at startup). Acts as the floor when the
-    /// event loop dynamically resizes the viewport — we'll grow above
-    /// this but never shrink below it, so quiet sessions still get the
-    /// inline area they asked for. Zero means "uninitialized" and is
-    /// treated as `1` by callers.
+    /// 用户配置的起始高度，实时内容增长时可临时超过此值。
     pub(super) initial_viewport_height: u16,
-    /// Latest height applied via `Terminal::set_viewport_height()`.
-    /// Cached so the event loop can decide whether to call again (the
-    /// underlying method is a no-op when current == new, but we'd
-    /// rather avoid the call entirely on quiet frames).
+    /// 适配当前窗口后的实时视口高度。
     pub(super) current_viewport_height: u16,
     /// When the streaming high-water hold first saw a *large* gap between the
     /// viewport and what the live tail actually needs. `None` means no gap is
@@ -182,6 +46,11 @@ impl InlineRuntimeState {
             current_viewport_height: height,
             ..Default::default()
         }
+    }
+
+    pub(super) fn resume_after_fullscreen(&mut self, rows: &[Message]) {
+        self.commit_cursor.trim_to_rows(rows);
+        self.clear_streaming_slack();
     }
 
     /// Whether the streaming high-water hold should let the viewport shrink to
@@ -224,58 +93,10 @@ impl InlineRuntimeState {
     pub(super) fn clear_streaming_slack(&mut self) {
         self.streaming_slack_since = None;
     }
-
-    pub(super) fn note_terminal_size(&mut self, size: (u16, u16)) -> bool {
-        let resized = self
-            .last_terminal_size
-            .is_some_and(|previous| previous != size);
-        self.last_terminal_size = Some(size);
-        resized
-    }
-
-    /// Whether the terminal changed since the previous frame in a way that
-    /// reflows the committed rows already pushed into real scrollback, so the
-    /// inline arm must rebuild from our own source of truth instead of taking
-    /// the incremental autoresize path.
-    ///
-    /// True ONLY on a WIDTH change. A width change makes the terminal re-wrap
-    /// every committed scrollback row to the new width, mangling the startup
-    /// banner's box-drawing borders into stray `┌───┌───` fragments. The
-    /// incremental path only touches the live viewport, so it can never repair
-    /// those — only a re-commit at the new width does.
-    ///
-    /// A height change — GROWTH or SHRINK — deliberately stays on the cheaper
-    /// incremental path. Committed scrollback rows are fixed-width: the terminal
-    /// does not reflow them when only the row count changes, so there is nothing
-    /// above the viewport to repair. The live viewport itself follows the new
-    /// height through `autoresize` + `set_viewport_height` on the incremental
-    /// path, which already handles resizing onto a SHORTER screen. (An earlier
-    /// version also reset on a height shrink, but that paid for an O(transcript)
-    /// rebuild on a case the O(viewport) path already covers — pure cost, and on
-    /// long transcripts a visible flash.)
-    ///
-    /// Compares against the size recorded by the previous frame's
-    /// [`Self::note_terminal_size`]; returns false on the very first frame,
-    /// before any size is known.
-    pub(super) fn resize_needs_full_repaint(&self, size: (u16, u16)) -> bool {
-        self.last_terminal_size
-            .is_some_and(|(prev_w, _prev_h)| size.0 != prev_w)
-    }
 }
 
-/// Maximum transcript length, in logical rows, for which a terminal *width*
-/// change still triggers the full O(transcript) inline rebuild in
-/// `inline_full_repaint_for_resize`. At or below it the rebuild reproduces every
-/// committed row at the new width with full fidelity. ABOVE it the resize takes
-/// the bounded light path instead — see that function's `# Budget` section for
-/// why an unbounded rebuild must never run inside one synchronized-output frame.
-///
-/// Tunable via `REBON_INLINE_RESIZE_REPAINT_MAX_ROWS` (set `0` to always take
-/// the light path; a large value to always rebuild). Note logical rows
-/// UNDER-count physical lines: a wrapped row costs several screen lines, so the
-/// real repaint cost can exceed what this row count suggests — keep the budget
-/// conservative.
-pub(super) fn inline_resize_repaint_budget() -> usize {
+/// 恢复历史时每批提交的逻辑行数上限，避免整份会话一次挤进同一帧。
+fn inline_resize_repaint_budget() -> usize {
     const DEFAULT_MAX_ROWS: usize = 500;
     std::env::var("REBON_INLINE_RESIZE_REPAINT_MAX_ROWS")
         .ok()
@@ -309,7 +130,7 @@ impl InlineCommitCursor {
     /// NOT be re-emitted — a full `reset()` here would re-commit them and
     /// duplicate the scrollback (the prompt-withdraw bug). A wiped or
     /// replaced transcript degenerates to `reset()` (no keys match).
-    pub(super) fn trim_to_rows(&mut self, rows: &[rebon_tui::Message]) {
+    pub(super) fn trim_to_rows(&mut self, rows: &[Message]) {
         let check_len = rows.len().min(self.committed_keys.len());
         let mut matching = 0;
         for row in &rows[..check_len] {
@@ -327,7 +148,7 @@ impl InlineCommitCursor {
     #[cfg(test)]
     pub(super) fn prepare_batches(
         &mut self,
-        rows: &[rebon_tui::Message],
+        rows: &[Message],
         revision: u64,
     ) -> Vec<InlineCommitBatch> {
         self.prepare_batches_with_pinned_live_prefix(rows, revision, rows.len())
@@ -335,7 +156,7 @@ impl InlineCommitCursor {
 
     pub(super) fn prepare_batches_with_pinned_live_prefix(
         &mut self,
-        rows: &[rebon_tui::Message],
+        rows: &[Message],
         revision: u64,
         pinned_live_prefix: usize,
     ) -> Vec<InlineCommitBatch> {
@@ -379,7 +200,7 @@ impl InlineCommitCursor {
         }]
     }
 
-    fn committed_prefix_len(&self, rows: &[rebon_tui::Message]) -> Option<usize> {
+    fn committed_prefix_len(&self, rows: &[Message]) -> Option<usize> {
         if self.committed_keys.is_empty() {
             return Some(0);
         }
@@ -397,7 +218,7 @@ impl InlineCommitCursor {
     pub(super) fn mark_committed(
         &mut self,
         batch: &InlineCommitBatch,
-        rows: &[rebon_tui::Message],
+        rows: &[Message],
         revision: u64,
     ) {
         let start = batch.start_row.min(rows.len());
@@ -413,10 +234,7 @@ impl InlineCommitCursor {
     }
 
     #[cfg(test)]
-    pub(super) fn take_new<'a>(
-        &mut self,
-        rows: &'a [rebon_tui::Message],
-    ) -> Vec<&'a rebon_tui::Message> {
+    pub(super) fn take_new<'a>(&mut self, rows: &'a [Message]) -> Vec<&'a Message> {
         let revision = self.last_revision.saturating_add(1);
         let batches = self.prepare_batches(rows, revision);
         let mut out = Vec::new();
@@ -428,7 +246,7 @@ impl InlineCommitCursor {
     }
 }
 
-fn inline_row_commit_key(row: &rebon_tui::Message) -> String {
+fn inline_row_commit_key(row: &Message) -> String {
     if let Some(uuid) = row.uuid() {
         format!("uuid:{uuid}")
     } else {
@@ -439,14 +257,9 @@ fn inline_row_commit_key(row: &rebon_tui::Message) -> String {
     }
 }
 
-/// Drains an already-populated transcript directly into terminal scrollback
-/// in a single `flush_inline_commits` pass, returning the resulting
-/// `InlineRuntimeState` so the event loop can pick up where this left off
-/// without re-committing any rows. The newline-based scroll path (with the
-/// `scrolling-regions` feature disabled on ratatui) handles tall content
-/// correctly via `scroll_up`, so we don't need to chunk message-by-message.
-pub(super) fn prime_inline_scrollback_from_transcript(
-    terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
+/// 恢复会话时分批提交已有消息，事件循环从下一行继续。
+pub(super) fn prime_inline_scrollback_from_transcript<B: InlineBackend>(
+    terminal: &mut ratatui::Terminal<B>,
     app: &mut AppState,
     theme: &RenderTheme,
     initial_viewport_height: u16,
@@ -456,13 +269,31 @@ pub(super) fn prime_inline_scrollback_from_transcript(
     if row_count == 0 {
         return Ok(runtime);
     }
-    let terminal_area = terminal.size()?;
-    let _ = runtime.note_terminal_size((terminal_area.width, terminal_area.height));
     app.transcript_measure_cache.clear();
-    // Seed terminal size so the loop's first `flush_inline_commits` call
-    // doesn't fire a resize synchronization for the geometry we just used.
-    flush_inline_commits(terminal, app, theme, &mut runtime, row_count)?;
+    replay_inline_history(terminal, app, theme, &mut runtime, row_count)?;
     Ok(runtime)
+}
+
+pub(super) fn replay_inline_history<B: InlineBackend>(
+    terminal: &mut ratatui::Terminal<B>,
+    app: &mut AppState,
+    theme: &RenderTheme,
+    runtime: &mut InlineRuntimeState,
+    pinned_live_prefix: usize,
+) -> anyhow::Result<()> {
+    let row_count = pinned_live_prefix.min(app.rebon_tui.transcript.len());
+    let budget = inline_resize_repaint_budget().max(1);
+    while runtime.commit_cursor.committed_row_count() < row_count {
+        let committed = runtime.commit_cursor.committed_row_count();
+        let target = committed.saturating_add(budget).min(row_count);
+        let _batch_sync = super::terminal_capabilities::begin_synchronized_frame();
+        flush_inline_commits(terminal, app, theme, runtime, target)?;
+        // 重建途中最小化会暂停提交。交给恢复尺寸后的下一帧继续，避免空转。
+        if runtime.commit_cursor.committed_row_count() == committed {
+            break;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn measure_inline_commit_batches_for_prefix(
@@ -492,7 +323,7 @@ pub(super) fn measure_inline_commit_batches_for_prefix(
     })
 }
 
-pub(super) fn flush_inline_commits<B: Backend>(
+pub(super) fn flush_inline_commits<B: InlineBackend>(
     terminal: &mut ratatui::Terminal<B>,
     app: &mut AppState,
     theme: &RenderTheme,
@@ -502,7 +333,13 @@ pub(super) fn flush_inline_commits<B: Backend>(
     let rows = app.rebon_tui.transcript.rows();
     let revision = app.rebon_tui.transcript.revision();
     let terminal_area = terminal.size()?;
-    let _ = runtime.note_terminal_size((terminal_area.width, terminal_area.height));
+    // 缩放尚未同步时保留待提交记录，待下一帧量高。
+    if terminal_area.width == 0
+        || terminal_area.height == 0
+        || terminal.get_frame().area().width != terminal_area.width
+    {
+        return Ok(());
+    }
     let batches = runtime
         .commit_cursor
         .prepare_batches_with_pinned_live_prefix(rows, revision, pinned_live_prefix);
@@ -528,19 +365,24 @@ pub(super) fn flush_inline_commits<B: Backend>(
     }
     for batch in batches {
         let mut batch_cache = inline_commit_batch_cache();
-        let height =
-            measure_inline_commit_batch(app, theme, &batch, terminal_area.width, &mut batch_cache);
-        if height == 0 {
-            runtime
-                .commit_cursor
-                .mark_committed(&batch, app.rebon_tui.transcript.rows(), revision);
-            continue;
-        }
-        let mut painted: u16 = 0;
-        insert_before_cjk_safe(terminal, height, |buf| {
-            painted =
-                render_inline_commit_batch(app, theme, &batch, buf.area, buf, &mut batch_cache);
+        let state = inline_commit_state_for_batch(app, &batch);
+        let mut prepared = prepare_inline_commit(
+            app,
+            &state,
+            theme,
+            &batch,
+            terminal_area.width,
+            &mut batch_cache,
+        );
+        let height = prepared.total_lines();
+        let mut painted = 0usize;
+        let inserted = inline_viewport::insert_pages(terminal, height, |offset, page| {
+            painted += usize::from(prepared.render_page(offset, page));
         })?;
+        // 量高后窗口仍可能被缩放。所有页真正提交后才推进消息游标。
+        if !inserted {
+            break;
+        }
         if painted != height {
             tracing::warn!(
                 target: "inline_flush",
@@ -561,13 +403,13 @@ pub(super) fn flush_inline_commits<B: Backend>(
 pub(super) fn inline_commit_state_for_batch(
     app: &AppState,
     batch: &InlineCommitBatch,
-) -> rebon_tui::AppState {
+) -> TranscriptState {
     let rows = app.rebon_tui.transcript.rows();
     let start = batch.start_row.min(rows.len());
     let end = batch.end_row.min(rows.len()).max(start);
-    rebon_tui::AppState {
-        transcript: rebon_tui::TranscriptStore::from_rows(rows[start..end].to_vec()),
-        overlay: rebon_tui::StreamingOverlay::default(),
+    TranscriptState {
+        transcript: TranscriptStore::from_rows(rows[start..end].to_vec()),
+        overlay: StreamingOverlay::default(),
         flush_counter: app.rebon_tui.flush_counter,
     }
 }
@@ -579,14 +421,14 @@ pub(super) fn inline_slice_needs_leading_segment_margin(row_count: usize, start:
 /// Whether `row` is the continuation half of an overflow-split text
 /// block. Such a row must butt directly against the half already in
 /// scrollback, so a batch starting with it gets no leading margin.
-fn row_is_stream_continuation(row: &rebon_tui::Message) -> bool {
+fn row_is_stream_continuation(row: &Message) -> bool {
     matches!(
         row,
-        rebon_tui::Message::Assistant(a) if a.is_stream_continuation == Some(true)
+        Message::Assistant(a) if a.is_stream_continuation == Some(true)
     )
 }
 
-fn inline_commit_verbosity(app: &AppState) -> rebon_tui::ToolOutputVerbosity {
+fn inline_commit_verbosity(app: &AppState) -> ToolOutputVerbosity {
     app.tool_output_verbosity
 }
 
@@ -598,20 +440,20 @@ fn inline_commit_verbosity(app: &AppState) -> rebon_tui::ToolOutputVerbosity {
 fn inline_commit_render_extras_for_batch<'a>(
     app: &'a AppState,
     batch: &InlineCommitBatch,
-    rows: &[rebon_tui::Message],
-) -> rebon_tui::TranscriptRenderExtras<'a> {
+    rows: &[Message],
+) -> TranscriptRenderExtras<'a> {
     let leading_segment_margin =
         inline_slice_needs_leading_segment_margin(rows.len(), batch.start_row)
             && !rows
                 .get(batch.start_row)
                 .is_some_and(row_is_stream_continuation);
-    rebon_tui::TranscriptRenderExtras {
+    TranscriptRenderExtras {
         leading_segment_margin,
         render_thinking_only_rows: true,
         force_verbose_edit_tool_previews: true,
         static_agent_group_status: true,
         auto_mode_allowed_tool_ids: &app.auto_mode_allowed_tool_ids,
-        ..rebon_tui::TranscriptRenderExtras::empty()
+        ..TranscriptRenderExtras::empty()
     }
 }
 
@@ -623,76 +465,64 @@ fn inline_commit_render_extras_for_batch<'a>(
 /// whose transcript revision is a synthetic constant, so a cache that
 /// outlives one batch satisfies the layout fast path with the PREVIOUS
 /// batch's layout (same revision + render key, different rows). The
-/// `insert_before` buffer is sized from the measurement — a stale height
+/// history buffer is sized from the measurement — a stale height
 /// clips the committed rows out of scrollback permanently (they can never be
 /// re-emitted). Within a single batch the reuse is sound and load-bearing:
 /// the paint pass hits the layout the measure pass built for the exact same
 /// rows, so priming a long transcript doesn't measure everything twice.
 /// Mirrors the fresh-cache rule the inline live paths follow (see the
 /// comment in render/inline.rs).
-pub(super) fn inline_commit_batch_cache() -> rebon_tui::TranscriptMeasureCache {
-    rebon_tui::TranscriptMeasureCache::new()
+pub(super) fn inline_commit_batch_cache() -> TranscriptMeasureCache {
+    TranscriptMeasureCache::new()
 }
 
+fn prepare_inline_commit<'a>(
+    app: &'a AppState,
+    state: &'a TranscriptState,
+    theme: &'a RenderTheme,
+    batch: &InlineCommitBatch,
+    width: u16,
+    batch_cache: &'a mut TranscriptMeasureCache,
+) -> PreparedTranscript<'a> {
+    PreparedTranscript::new(
+        state,
+        width,
+        theme,
+        inline_commit_verbosity(app),
+        batch_cache,
+        inline_commit_render_extras_for_batch(app, batch, app.rebon_tui.transcript.rows()),
+    )
+}
+
+/// 视口预收缩只需要知道能释放多少屏幕行。实际提交使用完整的 usize 高度。
 pub(super) fn measure_inline_commit_batch(
     app: &mut AppState,
     theme: &RenderTheme,
     batch: &InlineCommitBatch,
     width: u16,
-    batch_cache: &mut rebon_tui::TranscriptMeasureCache,
+    batch_cache: &mut TranscriptMeasureCache,
 ) -> u16 {
     if width == 0 || batch.start_row >= batch.end_row {
         return 0;
     }
     let state = inline_commit_state_for_batch(app, batch);
-    let extras = inline_commit_render_extras_for_batch(app, batch, app.rebon_tui.transcript.rows());
-    let area = Rect {
-        x: 0,
-        y: 0,
-        width,
-        height: 512,
-    };
-    let mut scratch = Buffer::empty(area);
-    let result = rebon_tui::render_transcript_cached_with_running_hints(
-        &state,
-        area,
-        &mut scratch,
-        theme,
-        usize::MAX,
-        inline_commit_verbosity(app),
-        0,
-        None,
-        batch_cache,
-        false,
-        extras,
-    );
-    result.total_lines.min(u16::MAX as usize) as u16
+    prepare_inline_commit(app, &state, theme, batch, width, batch_cache)
+        .total_lines()
+        .min(usize::from(u16::MAX)) as u16
 }
 
+#[cfg(test)]
 pub(super) fn render_inline_commit_batch(
     app: &mut AppState,
     theme: &RenderTheme,
     batch: &InlineCommitBatch,
     area: Rect,
     buf: &mut Buffer,
-    batch_cache: &mut rebon_tui::TranscriptMeasureCache,
+    batch_cache: &mut TranscriptMeasureCache,
 ) -> u16 {
     let state = inline_commit_state_for_batch(app, batch);
-    let extras = inline_commit_render_extras_for_batch(app, batch, app.rebon_tui.transcript.rows());
-    let result = rebon_tui::render_transcript_cached_with_running_hints(
-        &state,
-        area,
-        buf,
-        theme,
-        usize::MAX,
-        inline_commit_verbosity(app),
-        0,
-        None,
-        batch_cache,
-        false,
-        extras,
-    );
-    result.render_y_end.saturating_sub(area.y)
+    assert_eq!(area, buf.area);
+    prepare_inline_commit(app, &state, theme, batch, area.width, batch_cache).render_page(0, buf)
 }
 #[cfg(test)]
 mod tests {
@@ -1050,7 +880,6 @@ mod tests {
             backend::TestBackend,
             text::Line,
             widgets::{Paragraph, Widget},
-            Terminal, TerminalOptions, Viewport,
         };
 
         let mut app = AppState::default();
@@ -1086,14 +915,8 @@ mod tests {
         );
 
         let backend = TestBackend::new(88, 10);
-        let mut terminal = Terminal::with_options(
-            backend,
-            TerminalOptions {
-                viewport: Viewport::Inline(10),
-            },
-        )
-        .expect("inline terminal constructs");
-        insert_before_cjk_safe(&mut terminal, 2, |buf| {
+        let mut terminal = inline_viewport::open(backend, 10).expect("inline terminal constructs");
+        inline_viewport::insert(&mut terminal, 2, |buf| {
             Paragraph::new(vec![Line::from("prefix-0"), Line::from("prefix-1")])
                 .render(buf.area, buf);
         })
@@ -1132,11 +955,7 @@ mod tests {
         // paragraph after the block.
         assert_eq!(expected_insert_height, 4);
         // Full height: the commit exactly fills the rows above the viewport.
-        terminal
-            .shrink_inline_viewport_keeping_top_for_insert_before(
-                10 - expected_insert_height,
-                expected_insert_height,
-            )
+        inline_viewport::resize(&mut terminal, 10 - expected_insert_height)
             .expect("reserve rows for the pending commit");
 
         flush_inline_commits(
@@ -1158,9 +977,7 @@ mod tests {
                 && visible_after_commit.contains("NUL。"),
             "{visible_after_commit}"
         );
-        terminal
-            .shrink_inline_viewport_keeping_top(4)
-            .expect("shrink idle viewport after commit");
+        inline_viewport::resize(&mut terminal, 4).expect("shrink idle viewport after commit");
         terminal
             .draw(|frame| {
                 Paragraph::new(vec![Line::from("prompt-0"), Line::from("prompt-1")])
@@ -1337,25 +1154,18 @@ mod tests {
     }
 
     #[test]
-    fn insert_before_cjk_safe_full_height_commits_real_content_not_blank_rows() {
+    fn full_height_commits_real_content_not_blank_rows() {
         use ratatui::{
             backend::TestBackend,
             text::Line,
             widgets::{Paragraph, Widget},
-            Terminal, TerminalOptions, Viewport,
         };
 
         let backend = TestBackend::new(12, 4);
-        let mut terminal = Terminal::with_options(
-            backend,
-            TerminalOptions {
-                viewport: Viewport::Inline(4),
-            },
-        )
-        .expect("inline terminal constructs");
+        let mut terminal = inline_viewport::open(backend, 4).expect("inline terminal constructs");
         assert_eq!(terminal.get_frame().area().y, 0);
 
-        insert_before_cjk_safe(&mut terminal, 2, |buf| {
+        inline_viewport::insert(&mut terminal, 2, |buf| {
             Paragraph::new(vec![Line::from("A0"), Line::from("A1")]).render(buf.area, buf);
         })
         .expect("commit full-height content");
@@ -1402,6 +1212,54 @@ mod tests {
     }
 
     #[test]
+    fn large_commit_keeps_the_first_and_last_lines_past_u16_height() {
+        // 256 条多行消息连同消息间距共 65,535 行，再加末条越过 u16 上限。
+        // TestBackend 原生历史上限也是 65,535，留一屏空间以便检查首尾。
+        let mut app = AppState::default();
+        let mut messages: Vec<_> = (0..256)
+            .map(|i| {
+                assistant_message(
+                    &format!("id-{i}"),
+                    &format!("start{i}\n{}end{i}", "中\n".repeat(253)),
+                )
+            })
+            .collect();
+        messages.push(assistant_message("last", "tail"));
+        app.rebon_tui.transcript = rebon_tui::TranscriptStore::from_rows(messages);
+        let mut terminal = inline_viewport::open(ratatui::backend::TestBackend::new(12, 64), 3)
+            .expect("inline terminal");
+        let mut runtime = InlineRuntimeState::with_initial_viewport_height(3);
+        flush_inline_commits(
+            &mut terminal,
+            &mut app,
+            &RenderTheme::plain(),
+            &mut runtime,
+            257,
+        )
+        .expect("large history commit");
+        let backend = terminal.backend();
+        let text = buffer_text(backend.scrollback()) + &buffer_text(backend.buffer());
+        let mut rows = text.lines();
+        for i in 0..256 {
+            if i > 0 {
+                assert!(rows.next().unwrap().trim().is_empty());
+            }
+            assert!(rows
+                .next()
+                .unwrap()
+                .trim_end()
+                .ends_with(&format!("start{i}")));
+            for _ in 0..253 {
+                assert_eq!(rows.next().unwrap().trim(), "中");
+            }
+            assert_eq!(rows.next().unwrap().trim(), format!("end{i}"));
+        }
+        assert!(rows.next().unwrap().trim().is_empty());
+        assert!(rows.next().unwrap().trim_end().ends_with("tail"));
+        assert_eq!(runtime.commit_cursor.committed_row_count(), 257);
+    }
+
+    #[test]
     fn flush_inline_commits_sizes_each_batch_from_its_own_rows() {
         // Regression for the "committed rows clipped to the previous batch's
         // height" bug: every commit batch rebuilds its window store via
@@ -1412,7 +1270,7 @@ mod tests {
         // differs from actual paint measured=2 painted=14") and everything
         // past the first rows of each committed batch never reached
         // scrollback — tool result bodies and multi-line answers lost.
-        use ratatui::{backend::TestBackend, Terminal, TerminalOptions, Viewport};
+        use ratatui::backend::TestBackend;
 
         let mut app = AppState::default();
         app.rebon_tui.transcript = rebon_tui::TranscriptStore::from_rows(vec![
@@ -1421,13 +1279,7 @@ mod tests {
         ]);
 
         let backend = TestBackend::new(80, 8);
-        let mut terminal = Terminal::with_options(
-            backend,
-            TerminalOptions {
-                viewport: Viewport::Inline(4),
-            },
-        )
-        .expect("inline terminal constructs");
+        let mut terminal = inline_viewport::open(backend, 4).expect("inline terminal constructs");
         let mut runtime = InlineRuntimeState::with_initial_viewport_height(4);
         let theme = RenderTheme::plain();
 
@@ -1461,16 +1313,15 @@ mod tests {
     }
 
     #[test]
-    fn mark_wide_shadow_cells_skip_marks_cjk_shadow_cells() {
-        let mut buf = Buffer::empty(Rect::new(0, 0, 8, 1));
-        buf.set_stringn(0, 0, "你好", 8, ratatui::style::Style::default());
-
-        mark_wide_shadow_cells_skip(&mut buf);
-
-        assert!(!buf[(0, 0)].skip);
-        assert!(buf[(1, 0)].skip);
-        assert!(!buf[(2, 0)].skip);
-        assert!(buf[(3, 0)].skip);
+    fn commit_diff_omits_wide_character_shadow_cells() {
+        let area = Rect::new(0, 0, 8, 1);
+        let mut buf = Buffer::empty(area);
+        buf.set_stringn(0, 0, "你好a", 8, ratatui::style::Style::default());
+        let columns: Vec<_> = Buffer::empty(area)
+            .diff_iter(&buf)
+            .map(|(x, _, _)| x)
+            .collect();
+        assert_eq!(columns, [0, 2, 4]);
     }
 
     #[test]
@@ -1554,30 +1405,57 @@ mod tests {
     }
 
     #[test]
-    fn resize_full_repaint_only_on_width_change() {
-        let mut runtime = InlineRuntimeState::default();
-        // First frame: no prior size recorded yet, so never a full repaint.
-        assert!(!runtime.resize_needs_full_repaint((80, 24)));
+    fn returning_from_fullscreen_appends_only_new_rows_even_after_repeated_visits() {
+        let mut terminal = inline_viewport::open(ratatui::backend::TestBackend::new(60, 8), 3)
+            .expect("inline terminal");
+        let mut app = AppState::default();
+        app.rebon_tui
+            .transcript
+            .push(user_message("first", "before-panel"));
+        let mut runtime = InlineRuntimeState::with_initial_viewport_height(3);
+        let theme = RenderTheme::plain();
+        flush_inline_commits(&mut terminal, &mut app, &theme, &mut runtime, 1).unwrap();
+        for _ in 0..3 {
+            runtime.resume_after_fullscreen(app.rebon_tui.transcript.rows());
+            flush_inline_commits(&mut terminal, &mut app, &theme, &mut runtime, 1).unwrap();
+        }
+        app.rebon_tui
+            .transcript
+            .push(user_message("second", "after-panel"));
+        runtime.resume_after_fullscreen(app.rebon_tui.transcript.rows());
+        flush_inline_commits(&mut terminal, &mut app, &theme, &mut runtime, 2).unwrap();
+        let output = format!(
+            "{}{}",
+            buffer_text(terminal.backend().scrollback()),
+            buffer_text(terminal.backend().buffer())
+        );
+        assert_eq!(output.matches("before-panel").count(), 1, "{output}");
+        assert_eq!(output.matches("after-panel").count(), 1, "{output}");
 
-        runtime.note_terminal_size((80, 24));
-        // Unchanged geometry stays on the incremental path.
-        assert!(!runtime.resize_needs_full_repaint((80, 24)));
-        // A width change (either direction) reflows the committed scrollback
-        // rows, so the inline arm must rebuild at the new width.
-        assert!(runtime.resize_needs_full_repaint((100, 24)));
-        assert!(runtime.resize_needs_full_repaint((60, 24)));
-        // A height change at the SAME width never reflows fixed-width scrollback
-        // rows, so BOTH a shrink and a growth stay on the cheaper incremental
-        // path (there the live viewport follows the height via autoresize).
-        assert!(!runtime.resize_needs_full_repaint((80, 20)));
-        assert!(!runtime.resize_needs_full_repaint((80, 30)));
-        // When the width ALSO changes, the width term forces a repaint no matter
-        // which way the height moves.
-        assert!(runtime.resize_needs_full_repaint((90, 20)));
-        assert!(runtime.resize_needs_full_repaint((90, 30)));
-        // `resize_needs_full_repaint` only reads the recorded size; it never
-        // advances it, so the baseline stays at the seeded (80, 24).
-        assert!(!runtime.resize_needs_full_repaint((80, 24)));
+        let replacement = vec![user_message("other", "different session")];
+        runtime.resume_after_fullscreen(&replacement);
+        assert_eq!(runtime.commit_cursor.committed_row_count(), 0);
+    }
+
+    #[test]
+    fn resize_does_not_replay_or_forget_committed_rows() {
+        let mut terminal = inline_viewport::open(ratatui::backend::TestBackend::new(60, 8), 3)
+            .expect("inline terminal");
+        let mut app = AppState::default();
+        app.rebon_tui.transcript.push(user_message("u1", "first"));
+        let mut runtime = InlineRuntimeState::with_initial_viewport_height(3);
+        let theme = RenderTheme::plain();
+        flush_inline_commits(&mut terminal, &mut app, &theme, &mut runtime, 1).unwrap();
+        let committed = terminal.get_frame().area().top();
+        assert!(committed > 0);
+        for (width, height) in [(40, 10), (70, 12), (70, 8)] {
+            terminal.backend_mut().resize(width, height);
+            inline_viewport::resize(&mut terminal, 3).unwrap();
+            flush_inline_commits(&mut terminal, &mut app, &theme, &mut runtime, 1).unwrap();
+            assert_eq!(runtime.commit_cursor.committed_row_count(), 1);
+            assert_eq!(terminal.get_frame().area().top(), committed);
+            assert_eq!(terminal.backend().scrollback().area.height, 0);
+        }
     }
 
     #[test]
@@ -1995,7 +1873,7 @@ mod tests {
         // the collapse group. That hold is unbounded, so when a tool-heavy turn
         // grows the overlay past even the terminal-height-capped viewport, the
         // bottom-anchored render clips the top of the held cluster and — since
-        // overlay content is never `insert_before`'d — it never reaches
+        // overlay content is never committed directly — it never reaches
         // scrollback. `force_drain_overlay_sealed_prefix` is the overflow escape
         // hatch the event loop fires in exactly that case; it must therefore be
         // able to evict the held cluster even though no assistant text boundary

@@ -1,57 +1,49 @@
-//! Which way this terminal paints East Asian ambiguous characters.
-//!
-//! `—` (U+2014) and `·` (U+00B7) — the two characters the Agent View
-//! builds its session rows out of — are *ambiguous width*: one cell in a
-//! Western context, two in a CJK one. The renderer has to know which,
-//! because a string measured one way and painted the other leaves the
-//! cursor a column off, and the next partial redraw writes into the wrong
-//! cell and cannot erase what it left behind (`· lingers 9 min` over
-//! `stopped` came out as `· ingers 9 min      ed`).
-//!
-//! There is no portable way to ask a terminal what it will do, so this
-//! settles the question the only way that cannot be wrong on the machine
-//! it runs on: print one such character and see how far the cursor moved.
-//! On Windows that reading is a console API call either side of a
-//! two-cell write — microseconds, no round trip, nothing to time out —
-//! which is why the probe is Windows-only. Elsewhere the locale is the
-//! best guess available, and [`OVERRIDE_ENV`] overrides both.
-//!
-//! Resolved once, before the first frame, into [`rebon_width`]; every
-//! measurement in the render stack reads it from there.
+//! Ratatui 的排版器和差异算法都按窄歧义字符计算。仅切换上层的
+//! unicode-width 会使光标与缓冲区不再对齐。检测到双列边框的终端上，
+//! 改用单列 ASCII 装饰，用户的文字和嵌套终端的内容保持原样。
 
-use std::io::{IsTerminal, Stdout};
+#[cfg(windows)]
+use std::io::IsTerminal;
+use std::io::Stdout;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// `wide` / `narrow` (also `double` / `single`, `cjk`, `2` / `1`) forces the
-/// policy, for a terminal neither the probe nor the locale reads right.
-pub const OVERRIDE_ENV: &str = "REBON_AMBIGUOUS_WIDTH";
+use ratatui::symbols::border;
 
-/// The character the probe measures. Ambiguous, and one of the two the
-/// bug was found with.
+static ASCII: AtomicBool = AtomicBool::new(false);
+
+const OVERRIDE_ENV: &str = "REBON_AMBIGUOUS_WIDTH";
 #[cfg(windows)]
 const PROBE_CHAR: &str = "·";
 
-/// Resolve this terminal's policy and install it process-wide.
-///
-/// Call once, from the terminal lifecycle, before anything measures a
-/// string for this terminal.
 pub(crate) fn adopt(stdout: &mut Stdout) {
-    let (wide, source) = resolve(stdout);
-    rebon_width::set_ambiguous_wide(wide);
-    tracing::info!(
-        ambiguous_wide = wide,
-        source,
-        "rebon startup: east asian ambiguous width policy"
-    );
+    // 语言区域不能判断终端的实际列宽。无法测量时沿用上游单列布局。
+    let wide = from_override().or_else(|| probe(stdout)).unwrap_or(false);
+    ASCII.store(wide, Ordering::Relaxed);
 }
 
-fn resolve(stdout: &mut Stdout) -> (bool, &'static str) {
-    if let Some(forced) = from_override() {
-        return (forced, "override");
+pub(crate) fn decoration<'a>(glyph: &'a str, ascii: &'a str) -> &'a str {
+    if ASCII.load(Ordering::Relaxed) {
+        ascii
+    } else {
+        glyph
     }
-    if let Some(measured) = probe(stdout) {
-        return (measured, "probe");
+}
+
+pub(crate) fn border_set() -> border::Set<'static> {
+    if ASCII.load(Ordering::Relaxed) {
+        border::Set {
+            top_left: "+",
+            top_right: "+",
+            bottom_left: "+",
+            bottom_right: "+",
+            vertical_left: "|",
+            vertical_right: "|",
+            horizontal_top: "-",
+            horizontal_bottom: "-",
+        }
+    } else {
+        border::ROUNDED
     }
-    (from_locale(&read_locale()), "locale")
 }
 
 fn from_override() -> Option<bool> {
@@ -121,33 +113,10 @@ fn probe(stdout: &mut Stdout) -> Option<bool> {
 
 /// Off Windows, reading the cursor back means an escape sequence and a
 /// reply from the terminal — a round trip that can go unanswered, on the
-/// startup path that must not stall. The locale answers instead.
+/// startup path that must not stall. Keep the upstream default in this case.
 #[cfg(not(windows))]
 fn probe(_stdout: &mut Stdout) -> Option<bool> {
     None
-}
-
-fn read_locale() -> String {
-    for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
-        if let Ok(value) = std::env::var(name) {
-            if !value.trim().is_empty() {
-                return value;
-            }
-        }
-    }
-    String::new()
-}
-
-/// A CJK locale is the context the wide reading belongs to, and the
-/// terminals set up for one draw these characters wide.
-fn from_locale(locale: &str) -> bool {
-    let language = locale
-        .split(['.', '@'])
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let language = language.split(['_', '-']).next().unwrap_or_default();
-    matches!(language, "zh" | "ja" | "ko")
 }
 
 #[cfg(test)]
@@ -163,19 +132,5 @@ mod tests {
         assert_eq!(parse_override("1"), Some(false));
         assert_eq!(parse_override("maybe"), None);
         assert_eq!(parse_override(""), None);
-    }
-
-    #[test]
-    fn cjk_locales_read_wide_and_others_narrow() {
-        assert!(from_locale("zh_CN.UTF-8"));
-        assert!(from_locale("ja_JP.eucJP"));
-        assert!(from_locale("ko_KR"));
-        assert!(from_locale("zh-Hans"));
-        assert!(!from_locale("en_US.UTF-8"));
-        assert!(!from_locale("C"));
-        assert!(!from_locale(""));
-        // A language that merely starts with the same letters is not one
-        // of them.
-        assert!(!from_locale("zu_ZA.UTF-8"));
     }
 }

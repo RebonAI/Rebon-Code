@@ -31,13 +31,14 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use mio::{net::TcpListener, Events, Interest, Poll, Token, Waker};
 use rebon_proto::types::{
     AgentCapabilities, InitializeResult, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
 };
@@ -303,6 +304,7 @@ impl ForegroundAgentSink for ForegroundAgentInbox {
 pub struct ForegroundAgentEndpoint {
     info: ForegroundAgentEndpointInfo,
     shutdown: Arc<AtomicBool>,
+    wake: Waker,
     thread: Option<JoinHandle<()>>,
     token_path: PathBuf,
 }
@@ -315,7 +317,11 @@ impl ForegroundAgentEndpoint {
         session_id: &str,
         sink: Arc<dyn ForegroundAgentSink>,
     ) -> std::io::Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let mut listener = TcpListener::bind(([127, 0, 0, 1], 0).into())?;
+        let poll = Poll::new()?;
+        poll.registry()
+            .register(&mut listener, Token(0), Interest::READABLE)?;
+        let wake = Waker::new(poll.registry(), Token(1))?;
         let port = listener.local_addr()?.port();
         let token = crate::generate_ipc_token()
             .map_err(|error| std::io::Error::other(error.to_string()))?;
@@ -328,7 +334,7 @@ impl ForegroundAgentEndpoint {
             let session_id = session_id.to_string();
             std::thread::Builder::new()
                 .name("rebon-foreground-agent-endpoint".to_string())
-                .spawn(move || accept_loop(listener, token, session_id, sink, shutdown))
+                .spawn(move || accept_loop(poll, listener, token, session_id, sink, shutdown))
         };
         match thread {
             Ok(thread) => Ok(Self {
@@ -337,6 +343,7 @@ impl ForegroundAgentEndpoint {
                     token_path: token_path.to_string_lossy().into_owned(),
                 },
                 shutdown,
+                wake,
                 thread: Some(thread),
                 token_path,
             }),
@@ -356,13 +363,9 @@ impl ForegroundAgentEndpoint {
 impl Drop for ForegroundAgentEndpoint {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
-        // The accept loop is blocked in `accept`. A loopback connection is how
-        // it is woken; the request on it is never read.
-        let address = format!("127.0.0.1:{}", self.info.port);
-        let wake = address.parse().ok().and_then(|address| {
-            TcpStream::connect_timeout(&address, Duration::from_millis(200)).ok()
-        });
-        drop(wake);
+        // 受限环境有时允许监听却拒绝连接本机。用进程内事件唤醒，
+        // 保证退出终端时不因无法建立第二个 TCP 连接而永久卡在 join。
+        let _ = self.wake.wake();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -372,18 +375,39 @@ impl Drop for ForegroundAgentEndpoint {
 }
 
 fn accept_loop(
+    mut poll: Poll,
     listener: TcpListener,
     token: String,
     session_id: String,
     sink: Arc<dyn ForegroundAgentSink>,
     shutdown: Arc<AtomicBool>,
 ) {
-    for stream in listener.incoming() {
-        if shutdown.load(Ordering::SeqCst) {
-            break;
-        }
-        let Ok(stream) = stream else {
-            continue;
+    let mut events = Events::with_capacity(2);
+    while !shutdown.load(Ordering::SeqCst) {
+        // 一次就绪可能包含多次连接，须一直取到 WouldBlock 再等下一次事件。
+        let stream: TcpStream = match listener.accept() {
+            Ok((stream, _)) => stream.into(),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if let Err(error) = poll.poll(&mut events, Some(Duration::from_secs(1))) {
+                    if error.kind() != std::io::ErrorKind::Interrupted {
+                        tracing::warn!(%error, "foreground agent listener stopped");
+                        break;
+                    }
+                }
+                continue;
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::Interrupted | std::io::ErrorKind::ConnectionAborted
+                ) =>
+            {
+                continue
+            }
+            Err(error) => {
+                tracing::warn!(%error, "foreground agent accept failed");
+                break;
+            }
         };
         let token = token.clone();
         let session_id = session_id.clone();
@@ -407,6 +431,7 @@ fn handle_connection(
     sink: &dyn ForegroundAgentSink,
     shutdown: &AtomicBool,
 ) -> std::io::Result<()> {
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(CONNECTION_TIMEOUT))?;
     stream.set_write_timeout(Some(CONNECTION_TIMEOUT))?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -589,7 +614,9 @@ fn handle_acp_connection(
     )?;
 
     // Persistent ACP connection: poll read timeout so Drop wakes promptly.
-    let _ = reader.get_ref().set_read_timeout(Some(Duration::from_millis(250)));
+    let _ = reader
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_millis(250)));
     let mut line = String::new();
     loop {
         if shutdown.load(Ordering::SeqCst) {

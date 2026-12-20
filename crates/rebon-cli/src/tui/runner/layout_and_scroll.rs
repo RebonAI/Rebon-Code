@@ -1,6 +1,6 @@
 //! Transcript layout, scroll math, and mouse routing. Owns the
 //! pure geometric helpers (`viewport_height`, `transcript_area`,
-//! `prompt_input_area`, `wrap_visual_rows`, `visual_lines_with_cursor`)
+//! `prompt_input_area`, `visual_lines_with_cursor`)
 //! used to lay out the runner's three panels (transcript / queue
 //! banner / prompt input), the scroll-offset bookkeeping
 //! (`scroll_up_lines`, `scroll_down_lines`, `repin_transcript_to_bottom`,
@@ -46,6 +46,7 @@ pub(super) fn repin_transcript_to_bottom(app: &mut AppState) {
 }
 
 pub(super) fn reset_transcript_page_state(app: &mut AppState) {
+    app.output_view_restore = None;
     app.follow_transcript_tail = true;
     app.scroll_offset = 0;
     app.prev_scroll_offset = 0;
@@ -76,7 +77,7 @@ pub(super) fn viewport_height(transcript_area: Rect) -> usize {
 }
 
 pub(in crate::tui::runner) fn should_show_scroll_to_bottom(app: &AppState) -> bool {
-    if app.ui_mode != crate::ui_config::UiMode::Screen || app.follow_transcript_tail {
+    if !app.uses_screen_transcript() || app.follow_transcript_tail {
         return false;
     }
     let viewport_height = app.prev_frame_area.map(viewport_height).unwrap_or(0);
@@ -221,7 +222,7 @@ pub(super) fn handle_mouse_event(
     transcript_area: Rect,
     prompt_area: Rect,
 ) {
-    let is_screen_mode = app.ui_mode == crate::ui_config::UiMode::Screen;
+    let is_screen_mode = app.uses_screen_transcript();
     match mouse.kind {
         MouseEventKind::ScrollUp => {
             let vh = viewport_height(transcript_area);
@@ -407,70 +408,7 @@ pub(super) fn handle_scroll_action(app: &mut AppState, action: KeyAction, transc
     app.unseen_divider.on_scroll_away(snap);
 }
 
-/// Simulate ratatui `Wrap { trim: false }` character-level line
-/// breaking to count visual rows for one logical line. Accounts for
-/// gaps left when a wide character (CJK, emoji) doesn't fit at the
-/// end of a visual row.
-fn wrap_visual_rows(line: &str, area_width: usize) -> usize {
-    if line.is_empty() {
-        return 1;
-    }
-    let mut row: usize = 1;
-    let mut col: usize = 0;
-    for ch in line.chars() {
-        let w = rebon_width::char_width(ch).unwrap_or(0);
-        if w > 0 && col + w > area_width {
-            row += 1;
-            col = 0;
-        }
-        col += w;
-    }
-    row
-}
-
-/// Count total visual rows for multi-line text, including an extra
-/// row when the cursor sits at the exact wrap boundary of a line
-/// (the cursor wraps to a new empty row that has no content).
-pub(super) fn visual_lines_with_cursor(text: &str, cursor_byte: usize, area_width: usize) -> usize {
-    if text.is_empty() {
-        return 1;
-    }
-    let cursor_byte = cursor_byte.min(text.len());
-    let aw = area_width.max(1);
-    let mut total: usize = 0;
-    let mut cursor_vrow: usize = 0;
-    let mut cursor_found = false;
-    let mut line_start: usize = 0;
-    for line in text.split('\n') {
-        let line_end = line_start + line.len();
-        let vrows = wrap_visual_rows(line, aw);
-        if !cursor_found && cursor_byte >= line_start && cursor_byte <= line_end {
-            cursor_found = true;
-            let cb = cursor_byte - line_start;
-            let mut row: usize = 0;
-            let mut col: usize = 0;
-            for (bi, ch) in line.char_indices() {
-                if bi >= cb {
-                    break;
-                }
-                let w = rebon_width::char_width(ch).unwrap_or(0);
-                if w > 0 && col + w > aw {
-                    row += 1;
-                    col = 0;
-                }
-                col += w;
-            }
-            // Cursor at end of line with row fully filled → wraps.
-            if cb >= line.len() && col > 0 && col >= aw {
-                row += 1;
-            }
-            cursor_vrow = total + row;
-        }
-        total += vrows;
-        line_start = line_end + 1;
-    }
-    total.max(cursor_vrow + 1)
-}
+pub(super) use rebon_tui::render_prompt_input::visual_lines_with_cursor;
 
 pub(super) fn mouse_transcript_area(app: &mut AppState, size: ratatui::layout::Size) -> Rect {
     if let Some(area) = app.prev_frame_area {
@@ -555,7 +493,10 @@ pub(super) fn transcript_area(app: &mut AppState, size: ratatui::layout::Size) -
     };
     let visual_lines =
         visual_lines_with_cursor(display_for_height, cursor_byte, prompt_inner_width);
-    let prompt_h = ((visual_lines as u16) + 2).max(3).min(size.height / 3);
+    let prompt_h = (visual_lines as u16)
+        .saturating_add(2)
+        .max(3)
+        .min(size.height / 3);
 
     Layout::default()
         .direction(Direction::Vertical)
@@ -650,7 +591,10 @@ fn prompt_input_area(app: &mut AppState, size: ratatui::layout::Size) -> Rect {
     };
     let visual_lines =
         visual_lines_with_cursor(display_for_height, cursor_byte, prompt_inner_width);
-    let prompt_h = ((visual_lines as u16) + 2).max(3).min(size.height / 3);
+    let prompt_h = (visual_lines as u16)
+        .saturating_add(2)
+        .max(3)
+        .min(size.height / 3);
 
     let prompt_area = Layout::default()
         .direction(Direction::Vertical)
@@ -922,8 +866,24 @@ mod tests {
         app.total_content_lines = 20;
         assert_eq!(scroll_to_bottom_height(&app), 1);
 
+        app.ui_mode = crate::ui_config::UiMode::Inline;
+        app.tool_output_verbosity = rebon_tui::ToolOutputVerbosity::Compact;
+        assert_eq!(scroll_to_bottom_height(&app), 0);
+        app.tool_output_verbosity = rebon_tui::ToolOutputVerbosity::Verbose;
+        assert_eq!(scroll_to_bottom_height(&app), 1);
+
         app.scroll_offset = 8;
         assert_eq!(scroll_to_bottom_height(&app), 0);
+    }
+
+    #[test]
+    fn prompt_height_accounts_for_word_breaks_and_complete_graphemes() {
+        let words = "abc def ghi";
+        assert_eq!(visual_lines_with_cursor(words, words.len(), 6), 3);
+        let emoji = "👩🏽‍💻a";
+        assert_eq!(visual_lines_with_cursor(emoji, emoji.len(), 4), 1);
+        assert_eq!(visual_lines_with_cursor(emoji, emoji.len(), 3), 2);
+        assert_eq!(visual_lines_with_cursor("中文字", 0, 3), 3);
     }
 
     #[test]
