@@ -86,6 +86,206 @@ async fn minimal_tool_search_promotes_full_schema_on_the_next_request() {
     assert_eq!(promoted.input_schema["required"], json!(["message"]));
 }
 
+#[tokio::test]
+async fn minimal_tool_search_preserves_schema_order_and_direct_calls_after_disk_reload() {
+    let projects = temp_projects_root("minimal-tool-search-reload");
+    let cwd = projects.path().to_string_lossy().into_owned();
+    let mock = MockModelClient::new();
+    let executor = |state| {
+        let mut engine =
+            Engine::with_builtin_tools().with_permission_broker(Arc::new(AllowAllBroker));
+        engine.register_tool(Arc::new(GatewayDeferredTool));
+        EngineQueryExecutor::new(
+            Arc::new(engine),
+            Arc::new(mock.clone()),
+            projects.path(),
+            "mock",
+        )
+        .with_system_prompt_config(test_system_prompt_config())
+        .with_capability_mode(AgentCapabilityMode::Minimal)
+        .with_server_state(state)
+    };
+
+    // Edit 的字典序靠前，但它在第二批才被发现，恢复时全局排序会改变请求前缀。
+    mock.push_turn(tool_turn(
+        "msg_1",
+        rebon_tool::TOOL_SEARCH_TOOL_NAME,
+        "search_1",
+        r#"{"query":"select:GatewayDeferred"}"#,
+    ));
+    mock.push_turn(tool_turn(
+        "msg_2",
+        rebon_tool::TOOL_SEARCH_TOOL_NAME,
+        "search_2",
+        r#"{"query":"select:Edit,Bash"}"#,
+    ));
+    mock.push_turn(text_turn("msg_3", "ready"));
+    let state = Arc::new(rebon_session_state::ServerState::new());
+    let id = state.create_session(cwd.clone(), Vec::new()).id;
+    executor(state)
+        .execute(test_prompt_request(&id, &cwd, "find tools", None))
+        .await
+        .unwrap();
+
+    // 桌面后台任务每轮重建会话，工具发现结果必须能从磁盘恢复。
+    let state = Arc::new(rebon_session_state::ServerState::new());
+    state.mark_initialized().unwrap();
+    state
+        .load_session(projects.path(), &id, &cwd, None, Vec::new())
+        .unwrap();
+    let resumed = executor(state.clone());
+    mock.push_turn(tool_turn(
+        "msg_4",
+        "GatewayDeferred",
+        "direct",
+        r#"{"message":"hello"}"#,
+    ));
+    mock.push_turn(text_turn("msg_5", "done"));
+    resumed
+        .execute(test_prompt_request(&id, &cwd, "call it", None))
+        .await
+        .unwrap();
+
+    let other = state.create_session(cwd.clone(), Vec::new());
+    mock.push_turn(text_turn("msg_6", "new session"));
+    resumed
+        .execute(test_prompt_request(&other.id, &cwd, "start", None))
+        .await
+        .unwrap();
+
+    let requests = mock.captured_requests();
+    assert_eq!(requests.len(), 6);
+    let names = |i: usize| {
+        requests[i]
+            .tools
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(0), ["Bash", "Read", "ToolSearch"]);
+    assert_eq!(names(1), ["Bash", "Read", "ToolSearch", "GatewayDeferred"]);
+    assert_eq!(
+        names(2),
+        ["Bash", "Read", "ToolSearch", "GatewayDeferred", "Edit"]
+    );
+    assert!(requests[2].tools[0].input_schema["properties"]
+        .get("timeout")
+        .is_some());
+    assert_eq!(requests[3].tools, requests[2].tools);
+    assert_eq!(requests[4].tools, requests[2].tools);
+    assert_eq!(requests[3].system, requests[2].system);
+    assert_eq!(
+        rebon_api::tools_hash(&requests[3].tools),
+        rebon_api::tools_hash(&requests[2].tools)
+    );
+    assert_eq!(requests[5].tools, requests[0].tools);
+    let result = requests[4]
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .find_map(|block| match block {
+            ApiContentBlock::ToolResult(result) if result.tool_use_id == "direct" => Some(result),
+            _ => None,
+        })
+        .expect("the resumed turn must return the direct tool result");
+    assert!(!result.is_error, "{:?}", result.content);
+    assert_eq!(
+        serde_json::from_str::<Value>(result.content.as_str()).unwrap(),
+        json!({"called_with": {"message": "hello"}})
+    );
+}
+
+#[tokio::test]
+async fn minimal_gateway_discovery_survives_until_the_tool_is_filtered_out() {
+    let projects = temp_projects_root("minimal-gateway-policy");
+    let cwd = projects.path().to_string_lossy().into_owned();
+    let state = Arc::new(ServerState::new());
+    let id = state.create_session(cwd.clone(), Vec::new()).id;
+    let mock = MockModelClient::new();
+    let mut engine = Engine::with_builtin_tools().with_permission_broker(Arc::new(AllowAllBroker));
+    engine.register_tool(Arc::new(GatewayDeferredTool));
+    let executor = EngineQueryExecutor::new(
+        Arc::new(engine),
+        Arc::new(mock.clone()),
+        projects.path(),
+        "mock",
+    )
+    .with_server_state(state)
+    .with_capability_mode(AgentCapabilityMode::Minimal);
+
+    mock.push_turn(tool_turn(
+        "find",
+        rebon_tool::TOOL_SEARCH_TOOL_NAME,
+        "gateway",
+        r#"{"query":"select:InvokeDeferredTool"}"#,
+    ));
+    mock.push_turn(tool_turn(
+        "invoke",
+        rebon_tool::INVOKE_DEFERRED_TOOL_NAME,
+        "via_gateway",
+        r#"{"tool_name":"GatewayDeferred","arguments":{"message":"ok"}}"#,
+    ));
+    mock.push_turn(text_turn("ready", "ready"));
+    mock.push_turn(text_turn("again", "again"));
+    for text in ["first", "second"] {
+        executor
+            .execute(test_prompt_request(&id, &cwd, text, None))
+            .await
+            .unwrap();
+    }
+    let restricted = executor.with_tool_filter(ToolFilter::allow_only([
+        "Bash",
+        "Read",
+        "ToolSearch",
+        "InvokeDeferredTool",
+    ]));
+    mock.push_turn(tool_turn(
+        "denied",
+        "GatewayDeferred",
+        "blocked",
+        r#"{"message":"blocked"}"#,
+    ));
+    mock.push_turn(text_turn("last", "done"));
+    restricted
+        .execute(test_prompt_request(&id, &cwd, "third", None))
+        .await
+        .unwrap();
+
+    let requests = mock.captured_requests();
+    assert_eq!(requests.len(), 6);
+    assert!(requests[2]
+        .tools
+        .iter()
+        .any(|t| t.name == "GatewayDeferred"));
+    assert_eq!(requests[3].tools, requests[2].tools);
+    assert_eq!(requests[4].tools, requests[1].tools);
+    assert_eq!(requests[5].tools, requests[1].tools);
+    assert!(requests[5].messages.iter().flat_map(|m| &m.content).any(|block| {
+        matches!(block, ApiContentBlock::ToolResult(r) if r.tool_use_id == "blocked" && r.is_error)
+    }));
+}
+
+#[test]
+fn minimal_promotion_uses_current_exact_schema_and_rejects_missing_tools() {
+    let index = rebon_tool::ToolSearchIndex::default().with_entries(
+        ["mcp__s__Foo", "mcp__s__foo"].map(|name| {
+            rebon_tool::ToolSearchIndex::entry_from_parts(
+                name.into(),
+                format!("current {name}"),
+                json!({"title": name}),
+                None,
+            )
+        }),
+    );
+    let mut tools = Vec::new();
+    assert!(!promote_discovered_tool(&mut tools, &index, "mcp__s__FOO"));
+    assert!(!promote_discovered_tool(&mut tools, &index, "removed"));
+    assert!(promote_discovered_tool(&mut tools, &index, "mcp__s__foo"));
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].description, "current mcp__s__foo");
+    assert_eq!(tools[0].input_schema, json!({"title":"mcp__s__foo"}));
+}
+
 #[test]
 fn anchored_minimal_history_requires_persisted_assistant_output_or_tool_call() {
     assert!(!history_has_anchored_minimal_anchor(&[

@@ -226,6 +226,29 @@ fn minimal_runtime_tool_projection(
     }
 }
 
+/// 实时发现与历史恢复共用同一投影。只按当前索引中的规范名称加载，
+/// 不能让已撤销或仅大小写相近的工具继承旧会话中的可见性。
+pub(super) fn promote_discovered_tool(
+    tools: &mut Vec<ApiTool>,
+    index: &rebon_tool::ToolSearchIndex,
+    name: &str,
+) -> bool {
+    let Some(entry) = index.get_exact(name) else {
+        return false;
+    };
+    let full_tool = ApiTool {
+        name: entry.name.clone(),
+        description: entry.description.clone(),
+        input_schema: entry.input_schema.clone(),
+    };
+    if let Some(tool) = tools.iter_mut().find(|tool| tool.name == name) {
+        *tool = full_tool;
+    } else {
+        tools.push(full_tool);
+    }
+    true
+}
+
 fn minimal_bootstrap_tool(name: &str) -> Option<ApiTool> {
     let tool = match name {
         "Bash" => ApiTool {

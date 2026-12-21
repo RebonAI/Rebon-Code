@@ -632,21 +632,9 @@ async fn run_tool_round(
     if params.capability_mode.is_minimal() || anchored_promoted {
         if let Some(index) = context.tool_search_index() {
             for name in context.discovered_deferred_tool_names() {
-                let (found, _) = index.select(&[name.as_str()]);
-                let Some(entry) = found.first() else {
-                    continue;
-                };
-                let full_tool = ApiTool {
-                    name: entry.name.clone(),
-                    description: entry.description.clone(),
-                    input_schema: entry.input_schema.clone(),
-                };
-                if let Some(tool) = params.tools.iter_mut().find(|tool| tool.name == name) {
-                    *tool = full_tool;
-                } else {
-                    params.tools.push(full_tool);
+                if promote_discovered_tool(&mut params.tools, index, &name) {
+                    announced_tools.insert(name);
                 }
-                announced_tools.insert(name);
             }
         }
     }

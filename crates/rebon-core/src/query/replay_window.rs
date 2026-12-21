@@ -31,6 +31,8 @@ pub(super) struct ReplayWindow {
     title_conversation_text: Option<String>,
     has_anchored_minimal_anchor: bool,
     has_assistant_turn: bool,
+    /// 按首次发现顺序保存名称，工具定义和权限始终取自本轮索引。
+    minimal_tool_names: Vec<String>,
     /// How long the context the projection replays measured, as the
     /// provider counted it ([`measured_context_tokens`]).
     measured_context_tokens: Option<u32>,
@@ -66,6 +68,7 @@ impl ReplayWindow {
             title_conversation_text,
             has_anchored_minimal_anchor,
             has_assistant_turn,
+            minimal_tool_names: Vec::new(),
             measured_context_tokens: None,
             reasoning_model: None,
             projection,
@@ -81,6 +84,88 @@ impl ReplayWindow {
     fn render(&self) -> Vec<ApiMessage> {
         self.projection.clone()
     }
+}
+
+/// 恢复每批成功发现的工具。搜索读取未裁剪的 toolUseResults，
+/// 网关读取配对调用的目标名称，不从展示文本或历史参数重新执行搜索。
+fn replayed_tool_search_names(entries: &[TranscriptEntry]) -> Vec<String> {
+    enum Discovery<'a> {
+        Search,
+        Gateway(&'a str),
+    }
+    let mut pending = HashMap::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut names = Vec::new();
+    for entry in entries {
+        if entry.raw["isVisibleInTranscriptOnly"] == true {
+            continue;
+        }
+        let blocks = || {
+            entry.raw["message"]["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+        };
+        match entry.entry_type.as_str() {
+            "assistant" => {
+                pending.clear();
+                for block in blocks() {
+                    if block["type"] != "tool_use" {
+                        continue;
+                    }
+                    let discovery = match block["name"].as_str() {
+                        Some(rebon_tool::TOOL_SEARCH_TOOL_NAME) => Discovery::Search,
+                        Some(rebon_tool::INVOKE_DEFERRED_TOOL_NAME) => {
+                            let Some(name) = block["input"]["tool_name"].as_str() else {
+                                continue;
+                            };
+                            Discovery::Gateway(name)
+                        }
+                        _ => continue,
+                    };
+                    if let Some(id) = block["id"].as_str().filter(|id| !id.is_empty()) {
+                        pending.insert(id, discovery);
+                    }
+                }
+            }
+            "user" if !pending.is_empty() => {
+                // 同一批并发搜索按名称排序，与实时派发时的发现集合一致。
+                // 不能把跨批的名称一起排序，否则会打乱已经发送过的工具前缀。
+                let mut batch = Vec::new();
+                for block in blocks() {
+                    if block["type"] != "tool_result" {
+                        continue;
+                    }
+                    let Some(id) = block["tool_use_id"].as_str() else {
+                        continue;
+                    };
+                    let Some(discovery) = pending.remove(id) else {
+                        continue;
+                    };
+                    let Some(output) = entry.raw["toolUseResults"].get(id) else {
+                        continue;
+                    };
+                    if block["is_error"] == true || output["success"] == false {
+                        continue;
+                    }
+                    match discovery {
+                        Discovery::Search => {
+                            if let Some(matches) = output["matched_tools"].as_array() {
+                                batch.extend(matches.iter().filter_map(Value::as_str));
+                            }
+                        }
+                        Discovery::Gateway(name) => batch.push(name),
+                    }
+                }
+                batch.retain(|name| !name.is_empty() && seen.insert(*name));
+                batch.sort_unstable();
+                names.extend(batch.into_iter().map(str::to_owned));
+                pending.clear();
+            }
+            _ => {}
+        }
+    }
+    names
 }
 
 #[derive(Debug, Clone)]
@@ -814,6 +899,16 @@ impl ReplayWindowStore {
             .is_some_and(|window| window.has_anchored_minimal_anchor)
     }
 
+    pub(super) fn minimal_tool_names(&self, session_id: &str) -> Vec<String> {
+        self.windows
+            .lock()
+            .expect("replay window store mutex poisoned")
+            .windows
+            .get(session_id)
+            .map(|window| window.minimal_tool_names.clone())
+            .unwrap_or_default()
+    }
+
     /// How long the context this session's replay holds measured last time
     /// a provider counted it: the longest prompt sent since the history the
     /// replay summarises, which the replay carries whole. `None` when no
@@ -996,6 +1091,7 @@ impl ReplayWindowStore {
             let mut window = ReplayWindow::from_normalized(&source, normalized);
             window.has_anchored_minimal_anchor = canonical_has_anchored_minimal_anchor;
             window.has_assistant_turn = canonical_has_assistant_turn;
+            window.minimal_tool_names = replayed_tool_search_names(&raw);
             window.measured_context_tokens = measured_context_tokens(&raw, anchor_uuid.as_deref());
             window.reasoning_model = reasoning_model.map(str::to_string);
             window.last_raw_uuid = last_raw_uuid.clone();
@@ -1169,6 +1265,48 @@ mod tests {
         assert_eq!(updated.len(), 2);
         assert_eq!(updated[0], text_message(Role::User, "fresh summary"));
         assert_eq!(updated[1], text_message(Role::User, "new work"));
+    }
+
+    #[test]
+    fn minimal_discovery_replays_only_paired_successes_even_after_compaction() {
+        use serde_json::json;
+        let mut calls = raw_text_entry("assistant", "a", None, "");
+        calls.raw["message"]["content"] = json!([
+            {"type":"tool_use","name":"ToolSearch","id":"one","input":{"query":"files"}},
+            {"type":"tool_use","name":"ToolSearch","id":"two","input":{"query":"jobs"}},
+            {"type":"tool_use","name":"ToolSearch","id":"error","input":{}},
+            {"type":"tool_use","name":"Read","id":"other","input":{}},
+            {"type":"tool_use","name":"InvokeDeferredTool","id":"failed","input":{"tool_name":"Denied"}}
+        ]);
+        let mut results = raw_text_entry("user", "u", Some("a"), "");
+        results.raw["message"]["content"] = json!([
+            {"type":"tool_result","tool_use_id":"two","content":"truncated"},
+            {"type":"tool_result","tool_use_id":"one","content":"truncated"},
+            {"type":"tool_result","tool_use_id":"error","content":"failed","is_error":true},
+            {"type":"tool_result","tool_use_id":"other","content":"unrelated"},
+            {"type":"tool_result","tool_use_id":"failed","content":"denied"},
+            {"type":"tool_result","tool_use_id":"orphan","content":"orphan"}
+        ]);
+        results.raw["toolUseResults"] = json!({
+            "one":{"matched_tools":["Read","Edit",null]},
+            "two":{"matched_tools":["TaskList","Edit"]},
+            "error":{"matched_tools":["ShouldNotLoad"]},
+            "other":{"matched_tools":["NotASearch"]},
+            "orphan":{"matched_tools":["Unknown"]},
+            "failed":{"success":false}
+        });
+        let rows = [calls, results];
+        assert!(replayed_tool_search_names(&rows[..1]).is_empty());
+        assert!(replayed_tool_search_names(&rows[1..]).is_empty());
+        let cwd = "/minimal-compact";
+        let id = "minimal-compact";
+        let (root, state, store) = populated_disk_cache(cwd, id, &rows);
+        let summary = vec![ApiMessage::user_text("summary without tool details")];
+        let prepared = ReplayWindowStore::prepare_resume_summary(&rows, summary.clone()).unwrap();
+        store.install_resume_summary(id.into(), prepared);
+        let (history, _, _) = store.history_for(&state, root.path(), id).unwrap();
+        assert_eq!(history, summary);
+        assert_eq!(store.minimal_tool_names(id), ["Edit", "Read", "TaskList"]);
     }
 
     #[test]

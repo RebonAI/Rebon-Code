@@ -2010,6 +2010,7 @@ impl EngineQueryExecutor {
 /// Minimal flags derived from it.
 struct TurnHistory {
     history: Vec<ApiMessage>,
+    minimal_tool_names: Vec<String>,
     replay_tail_uuid: Option<String>,
     title_conversation_text: Option<String>,
     anchored_minimal_supported: bool,
@@ -2058,6 +2059,14 @@ impl EngineQueryExecutor {
             self.capability_mode.is_minimal() && client.supports_anchored_minimal();
         let anchored_minimal_bootstrap =
             anchored_minimal_supported && !anchored_minimal_history_anchor;
+        let minimal_tool_names = if self.capability_mode.is_minimal()
+            && !anchored_minimal_supported
+            && self.server_state.is_some()
+        {
+            self.replay_windows.minimal_tool_names(session_id)
+        } else {
+            Vec::new()
+        };
         let anchored_minimal_clamped_budget = anchored_minimal_budget_clamp_applies(
             anchored_minimal_bootstrap,
             client.output_budget_includes_reasoning(),
@@ -2065,6 +2074,7 @@ impl EngineQueryExecutor {
         );
         Ok(TurnHistory {
             history,
+            minimal_tool_names,
             replay_tail_uuid,
             title_conversation_text,
             anchored_minimal_supported,
@@ -4245,6 +4255,7 @@ impl EngineQueryExecutor {
         &self,
         frame: &TurnFrame,
         mut history: Vec<ApiMessage>,
+        minimal_tool_names: &[String],
     ) -> Result<TurnRequest, PromptExecutorError> {
         // Per-turn overrides take precedence over executor defaults.
         let thinking = frame
@@ -4436,9 +4447,22 @@ impl EngineQueryExecutor {
         if let Some(router) = self.web_provider_router.clone() {
             tool_context = tool_context.with_web_provider_router(router);
         }
-        if !frame.attachments.tool_search_index.is_empty() {
-            tool_context =
-                tool_context.with_tool_search_index(frame.attachments.tool_search_index.clone());
+        let index = &frame.attachments.tool_search_index;
+        if !index.is_empty() {
+            tool_context = tool_context.with_tool_search_index(index.clone());
+        }
+        // 权限收窄后，不能通过历史记录重新开放已经被过滤掉的发现渠道。
+        if !minimal_tool_names.is_empty()
+            && params
+                .tools
+                .iter()
+                .any(|tool| tool.name == rebon_tool::TOOL_SEARCH_TOOL_NAME)
+        {
+            for name in minimal_tool_names {
+                if promote_discovered_tool(&mut params.tools, index, name) {
+                    tool_context.record_discovered_deferred_tool(name);
+                }
+            }
         }
 
         let primed_cache = params.file_state_cache.clone().unwrap_or_default();
@@ -4866,6 +4890,7 @@ impl PromptExecutor for EngineQueryExecutor {
 
         let TurnHistory {
             history,
+            minimal_tool_names,
             replay_tail_uuid,
             title_conversation_text,
             anchored_minimal_supported,
@@ -5108,7 +5133,9 @@ impl PromptExecutor for EngineQueryExecutor {
             params,
             tool_context,
             skill_results,
-        } = self.build_turn_request(&frame, history).await?;
+        } = self
+            .build_turn_request(&frame, history, &minimal_tool_names)
+            .await?;
 
         let TurnRun {
             mut rx,

@@ -27,9 +27,9 @@ use std::sync::Mutex;
 /// Deferred-tool discovery state that [`ToolContext`] carries in its
 /// extension bag.
 ///
-/// `discovered` is shared by every per-call clone in a query so a name
-/// returned by ToolSearch stays discovered for the rest of the session.
-/// Storage only — read and written through the unchanged
+/// `discovered` is shared by every per-call clone in a query. Minimal
+/// restores successful discoveries from the session transcript on the next turn.
+/// Storage only — read and written through the
 /// `tool_search_index()` / `record_discovered_deferred_tool()` accessors.
 #[derive(Clone, Default)]
 pub struct ToolSearchContext {
@@ -173,7 +173,12 @@ impl ToolSearchIndex {
             .any(|e| e.full_lower == lower || e.name == name)
     }
 
-    /// Direct selection: look up tools by exact name.
+    /// 恢复已发现的工具时只匹配规范名称，避免混淆仅大小写不同的 MCP 工具。
+    pub fn get_exact(&self, name: &str) -> Option<&ToolSearchEntry> {
+        self.entries.iter().find(|entry| entry.name == name)
+    }
+
+    /// Direct selection: look up user-supplied names case-insensitively.
     pub fn select(&self, names: &[&str]) -> (Vec<&ToolSearchEntry>, Vec<String>) {
         let mut found = Vec::new();
         let mut missing = Vec::new();

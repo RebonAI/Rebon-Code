@@ -132,7 +132,7 @@ pub struct PromptParts {
     pub transient_context: Option<String>,
 }
 
-const MINIMAL_SYSTEM_PROMPT: &str = "Act as the user's software engineering agent and follow their directions. Read the relevant REBON.md instructions before changing files. Start with Bash for shell operations and Read for file access. Consult ToolSearch only if you need a different tool; it returns that tool's complete schema. Obtain explicit approval before any destructive action or action affecting shared state. Keep secrets safe. Check your changes and give an honest account of any failures.";
+const MINIMAL_SYSTEM_PROMPT: &str = "Act as the user's software engineering agent and follow their directions. Read the relevant REBON.md instructions before changing files. Start with Bash for shell operations and Read for file access. Call listed tools directly, including those discovered in earlier turns. Consult ToolSearch only if you need a different tool or a compact tool's complete schema. Obtain explicit approval before any destructive action or action affecting shared state. Keep secrets safe. Check your changes and give an honest account of any failures.";
 
 /// Persona for Chat capability sessions.
 ///
@@ -1243,6 +1243,7 @@ mod tests {
         for required in [
             "Read the relevant REBON.md instructions before changing files",
             "Start with Bash for shell operations and Read for file access",
+            "Call listed tools directly, including those discovered in earlier turns",
             "Consult ToolSearch only if you need a different tool",
             "complete schema",
             "Obtain explicit approval before any destructive action or action affecting shared state",
