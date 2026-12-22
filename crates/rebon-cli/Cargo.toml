@@ -26,6 +26,11 @@ workflow = ["rebon-harness/workflow"]
 # Optional offline terminal math rasterization (RaTeX + resvg + ratatui-image).
 # Disabled by default; keeps tachyonfx animations and clipboard image paste.
 terminal-math = ["rebon-tui/terminal-math"]
+# Optional heavy peripheral plugins and C grammars. Off by default in CLI builds.
+computer-use = ["rebon-harness/computer-use"]
+image-gen = ["rebon-harness/image-gen"]
+notebook = ["rebon-harness/notebook"]
+read-outline = ["rebon-harness/read-outline"]
 
 [dependencies]
 rebon-acp.workspace = true
@@ -152,7 +157,7 @@ unicode-segmentation.workspace = true
 # `[Image #N]` chip. Base64 is already a workspace dep (used by the
 # onboarding PKCE flow).
 arboard = { version = "3", features = ["image-data"] }
-png = "0.17"
+png = "0.18"
 base64.workspace = true
 
 # Windows console input, read in batches. A non-bracketed paste arrives

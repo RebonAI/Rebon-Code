@@ -13,6 +13,12 @@ dsh = ["rebon-plugin-host/dsh"]
 # Optional in-process Boa JavaScript workflow orchestration plugin.
 # Disabled by default so main binaries do not link `boa_engine` / Cranelift.
 workflow = ["dep:rebon-plugin-workflow"]
+# Optional heavy peripheral plugins — off by default in CLI builds (Desktop
+# opts into `computer-use`; future releases move these to external plugins).
+computer-use = ["dep:rebon-plugin-computer-use"]
+image-gen = ["dep:rebon-plugin-image-gen"]
+notebook = ["dep:rebon-plugin-notebook"]
+read-outline = ["rebon-tool/read-outline"]
 
 [dependencies]
 rebon-kernel.workspace = true
@@ -27,12 +33,12 @@ rebon-plugin-cron.workspace = true
 rebon-plugin-web.workspace = true
 rebon-plugin-monitor.workspace = true
 rebon-plugin-memory.workspace = true
-rebon-plugin-notebook.workspace = true
+rebon-plugin-notebook = { workspace = true, optional = true }
 rebon-plugin-groups.workspace = true
 rebon-plugin-structured-output.workspace = true
 rebon-plugin-profile.workspace = true
-rebon-plugin-computer-use.workspace = true
-rebon-plugin-image-gen.workspace = true
+rebon-plugin-computer-use = { workspace = true, optional = true }
+rebon-plugin-image-gen = { workspace = true, optional = true }
 rebon-plugin-skill.workspace = true
 rebon-plugin-escalation.workspace = true
 rebon-plugin-mcp.workspace = true

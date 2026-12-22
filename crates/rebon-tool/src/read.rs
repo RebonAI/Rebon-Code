@@ -1,10 +1,7 @@
 use crate::{Tool, ToolContext};
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use image::{
-    io::{Limits, Reader as ImageReader},
-    AnimationDecoder, ImageDecoder, ImageFormat,
-};
+use image::{AnimationDecoder, ImageDecoder, ImageFormat, ImageReader, Limits};
 use rebon_tools_core::{
     file_state::FileState, require_valid_input, validation_outcome_from, ToolError, ToolId,
     ToolInputSchema, ToolResult, ValidationOutcome,
@@ -1906,6 +1903,7 @@ mod tests {
         assert!(lean["properties"].get("targets").is_none());
     }
 
+    #[cfg(feature = "read-outline")]
     #[tokio::test]
     async fn batch_accepts_null_optional_fields_and_symbol_with_range() {
         let dir = TempDir::new();
@@ -1971,6 +1969,7 @@ mod tests {
             .is_some_and(|s| s.contains("fn target()"))));
     }
 
+    #[cfg(feature = "read-outline")]
     #[tokio::test]
     async fn batch_symbols_boundaries_and_errors() {
         let dir = TempDir::new();
@@ -2058,11 +2057,14 @@ mod tests {
             ),
         )
         .unwrap();
-        for target in [
+        #[cfg_attr(not(feature = "read-outline"), allow(unused_mut))]
+        let mut targets = vec![
             json!({"path":small,"start":500,"end":500}),
-            json!({"path":small,"symbol":"tail_target"}),
             json!({"path":large,"start":900,"end":900}),
-        ] {
+        ];
+        #[cfg(feature = "read-outline")]
+        targets.push(json!({"path":small,"symbol":"tail_target"}));
+        for target in targets {
             let out = tool()
                 .call(json!({"targets":[target]}), &ToolContext::new())
                 .await

@@ -235,6 +235,7 @@ pub struct RuntimeModel {
     /// The Images API behind the `ImageGen` tool: `Some` exactly when the
     /// selected provider is a first-party OpenAI route
     /// ([`rebon_config::is_first_party_openai_route`]).
+    #[cfg(feature = "image-gen")]
     pub images_endpoint: Option<Arc<rebon_plugin_image_gen::ImagesEndpoint>>,
     /// Shared retry-state handle that the [`RetryMiddleware`] writes
     /// to and the TUI reads each frame to display "Retry 2/10".
@@ -294,7 +295,9 @@ impl RuntimeModel {
     /// time. Resolving a runtime without adopting it (a sub-agent's provider,
     /// say) deliberately does not publish.
     pub fn publish_provider_capabilities(&self) {
+        #[cfg(feature = "computer-use")]
         rebon_plugin_computer_use::set_provider_capability(self.computer_use);
+        #[cfg(feature = "image-gen")]
         rebon_plugin_image_gen::set_provider_endpoint(self.images_endpoint.clone());
     }
 }
@@ -304,6 +307,7 @@ impl RuntimeModel {
 /// the refresher the rest of the runtime rotates its token with, because an
 /// image request made hours into a session is when the startup token has
 /// expired.
+#[cfg(feature = "image-gen")]
 fn images_endpoint_for(
     config_dir: &Path,
     resolved: &ResolvedProvider,
@@ -621,6 +625,7 @@ pub async fn kernel_route_runtime_model(
         provider_format,
         computer_use: false,
         // An external provider, like the fast tier below.
+        #[cfg(feature = "image-gen")]
         images_endpoint: None,
         retry_notifier: notifier,
         prune_level: prune_handle,
@@ -955,6 +960,7 @@ async fn resolve_runtime_model_inner(overrides: &HarnessOverrides) -> anyhow::Re
             &resolved,
             &provider_registry.capabilities_for(&resolved.provider_selection),
         );
+        #[cfg(feature = "image-gen")]
         let images_endpoint = images_endpoint_for(&config_dir, &resolved);
         let built_client = provider_registry
             .build_client(
@@ -1038,6 +1044,7 @@ async fn resolve_runtime_model_inner(overrides: &HarnessOverrides) -> anyhow::Re
             provider_name,
             provider_format,
             computer_use,
+            #[cfg(feature = "image-gen")]
             images_endpoint,
             retry_notifier: notifier,
             prune_level: prune_handle,
@@ -1077,6 +1084,7 @@ fn resolve_env_runtime_model(overrides: &HarnessOverrides) -> anyhow::Result<Run
     let service_tier_available = env_openai_service_tier_available();
     let active_service_tier = service_tier_available.then(|| service_tier.clone());
     // The same first-party verdict: an `OPENAI_API_KEY` aimed at OpenAI.
+    #[cfg(feature = "image-gen")]
     let images_endpoint = service_tier_available.then(|| {
         Arc::new(rebon_plugin_image_gen::ImagesEndpoint::new(
             std::env::var("OPENAI_BASE_URL").unwrap_or_default(),
@@ -1147,6 +1155,7 @@ fn resolve_env_runtime_model(overrides: &HarnessOverrides) -> anyhow::Result<Run
         // The env path has no resolved OAuth-sentinel identity, so it must not
         // inherit Computer Use from generic OpenAI API-key support.
         computer_use: false,
+        #[cfg(feature = "image-gen")]
         images_endpoint,
         retry_notifier: notifier,
         prune_level: prune_handle,
@@ -3630,6 +3639,7 @@ mod tests {
     /// fast tier nor the Images API — both belong to the ChatGPT login.
     #[test]
     fn codex_only_features_ignore_other_account_logins() {
+        #[cfg(feature = "image-gen")]
         let config_dir = tempfile::tempdir().expect("tempdir");
         let copilot = rebon_config::account_login(rebon_config::COPILOT_LOGIN_ID).unwrap();
         let mut resolved =
@@ -3640,6 +3650,7 @@ mod tests {
             refresh_token: Some("gho".into()),
         });
         assert!(!openai_service_tier_available(&resolved));
+        #[cfg(feature = "image-gen")]
         assert!(images_endpoint_for(config_dir.path(), &resolved).is_none());
 
         resolved.oauth = Some(rebon_config::OAuthMeta {
@@ -3648,6 +3659,7 @@ mod tests {
             refresh_token: Some("r".into()),
         });
         assert!(openai_service_tier_available(&resolved));
+        #[cfg(feature = "image-gen")]
         assert!(images_endpoint_for(config_dir.path(), &resolved).is_some());
     }
 

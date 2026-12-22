@@ -106,6 +106,10 @@ jobs:
             echo "rebon-math or ratatui-image leaked into the default rebon-cli binary (must stay behind --features terminal-math)" >&2
             exit 1
           fi
+          if cargo tree -p rebon-cli -i tree-sitter >/dev/null 2>&1 || cargo tree -p rebon-cli -i rebon-plugin-computer-use >/dev/null 2>&1; then
+            echo "tree-sitter or rebon-plugin-computer-use leaked into the default rebon-cli binary" >&2
+            exit 1
+          fi
       - name: Containment limits probe
         # Diagnostic, never fails the job: reports which setrlimit calls this
         # mac accepts from a forked child, with the exact values the code-mode

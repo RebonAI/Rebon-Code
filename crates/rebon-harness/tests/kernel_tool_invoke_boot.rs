@@ -49,6 +49,12 @@ async fn core_seat_names_all_resolve() {
         if *name == "PowerShell" && !rebon_tool::powershell::is_available() {
             continue;
         }
+        // `NotebookEdit` stays in the protocol seat allowlist, while its
+        // built-in plugin crate is gated behind the optional `notebook` feature.
+        #[cfg(not(feature = "notebook"))]
+        if *name == "NotebookEdit" {
+            continue;
+        }
         if let Err(refusal) = host.invoke(invocation(name)).await {
             assert!(
                 refusal.code != "[UNKNOWN_TOOL]" && refusal.code != "[NOT_IN_SEAT]",

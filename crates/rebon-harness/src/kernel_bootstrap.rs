@@ -196,10 +196,13 @@ pub fn builtin_plugin_defs() -> &'static [PluginDef] {
         rebon_plugin_web::PLUGIN,
         rebon_plugin_monitor::PLUGIN,
         rebon_plugin_memory::PLUGIN,
+        #[cfg(feature = "notebook")]
         rebon_plugin_notebook::PLUGIN,
         rebon_plugin_structured_output::PLUGIN,
         rebon_plugin_profile::PLUGIN,
+        #[cfg(feature = "computer-use")]
         rebon_plugin_computer_use::PLUGIN,
+        #[cfg(feature = "image-gen")]
         rebon_plugin_image_gen::PLUGIN,
         rebon_plugin_skill::PLUGIN,
         rebon_plugin_escalation::PLUGIN,

@@ -184,7 +184,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0348a1c054491f4bfe6ab86a7b6ab1e44e45d899005de92f58b3df180b36ddaf"
 dependencies = [
  "clipboard-win",
- "image 0.25.10",
+ "image",
  "log",
  "objc2",
  "objc2-app-kit",
@@ -2211,9 +2211,9 @@ dependencies = [
 
 [[package]]
 name = "gif"
-version = "0.13.3"
+version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ae047235e33e2829703574b54fdec96bfbad892062d97fed2f76022287de61b"
+checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
 dependencies = [
  "color_quant",
  "weezl",
@@ -2729,31 +2729,31 @@ dependencies = [
 
 [[package]]
 name = "image"
-version = "0.24.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5690139d2f55868e080017335e4b94cb7414274c74f1669c84fb5feba2c9f69d"
-dependencies = [
- "bytemuck",
- "byteorder",
- "color_quant",
- "gif",
- "jpeg-decoder",
- "num-traits",
- "png 0.17.16",
-]
-
-[[package]]
-name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "color_quant",
+ "gif",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png 0.18.1",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "image-webp"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c8d2831f3eb9706eeac62164959a288f12c047a3c53b353c6c00d5d60eb5c7f"
+dependencies = [
+ "byteorder-lite",
+ "quick-error",
 ]
 
 [[package]]
@@ -2952,12 +2952,6 @@ dependencies = [
  "getrandom 0.3.4",
  "libc",
 ]
-
-[[package]]
-name = "jpeg-decoder"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
 
 [[package]]
 name = "js-sys"
@@ -4711,7 +4705,7 @@ dependencies = [
  "base64-simd",
  "flate2",
  "icy_sixel",
- "image 0.25.10",
+ "image",
  "rand 0.8.5",
  "ratatui",
  "rustix 0.38.44",
@@ -4985,7 +4979,7 @@ dependencies = [
  "fs2",
  "futures-util",
  "ignore",
- "png 0.17.16",
+ "png 0.18.1",
  "portable-pty",
  "ratatui",
  "rebon-acp",
@@ -5466,7 +5460,7 @@ dependencies = [
  "core-graphics",
  "foreign-types",
  "getrandom 0.2.17",
- "image 0.25.10",
+ "image",
  "objc",
  "rebon-api",
  "rebon-core",
@@ -6274,7 +6268,7 @@ dependencies = [
  "getrandom 0.2.17",
  "globset",
  "ignore",
- "image 0.24.9",
+ "image",
  "libc",
  "rebon-agent-core",
  "rebon-api",
@@ -6324,7 +6318,7 @@ name = "rebon-tui"
 version = "1.37.2"
 dependencies = [
  "base64 0.22.1",
- "image 0.25.10",
+ "image",
  "ratatui",
  "ratatui-image",
  "rebon-design-system",

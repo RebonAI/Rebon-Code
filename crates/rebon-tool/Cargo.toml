@@ -57,14 +57,16 @@ regex.workspace = true
 # The desktop app draws code blocks with gpui-component, whose grammars need
 # tree-sitter 0.26. tree-sitter links a native library, so only one version may
 # exist in a graph that contains both — and the app's graph does.
-tree-sitter = "0.26"
-tree-sitter-rust = "0.24"
-tree-sitter-python = "0.25"
-tree-sitter-javascript = "0.25"
-tree-sitter-typescript = "0.23"
+# Gated behind `read-outline` (off by default) so CLI builds stay lean and
+# skip compiling 4 C grammars unless explicitly enabled.
+tree-sitter = { version = "0.26", optional = true }
+tree-sitter-rust = { version = "0.24", optional = true }
+tree-sitter-python = { version = "0.25", optional = true }
+tree-sitter-javascript = { version = "0.25", optional = true }
+tree-sitter-typescript = { version = "0.23", optional = true }
 base64.workspace = true
 sha2.workspace = true
-image = { version = "0.24.9", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+image = { workspace = true, features = ["gif", "jpeg", "png", "webp"] }
 
 # Cron scheduling uses local-tz date math (match TS behavior) and 8-hex-char
 # random task IDs.
@@ -75,6 +77,15 @@ getrandom.workspace = true
 tempfile = { version = "3", optional = true }
 
 [features]
+# Syntax-aware `Read` symbol outlines via tree-sitter (Rust/Python/JS/TS).
+# Off by default to avoid pulling 4 C grammars into default CLI builds.
+read-outline = [
+    "dep:tree-sitter",
+    "dep:tree-sitter-rust",
+    "dep:tree-sitter-python",
+    "dep:tree-sitter-javascript",
+    "dep:tree-sitter-typescript",
+]
 # Exposes `tasks::test_support::TestConfigHome` and
 # `todo_write::clear_all_todos` to other crates' tests. The task, team and
 # queue tools moved into `rebon-plugin-tasks` but their stores stayed here,

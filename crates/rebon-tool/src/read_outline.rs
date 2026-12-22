@@ -2,6 +2,7 @@
 //! returning potentially misleading boundaries from tree-sitter's recovery tree.
 use std::path::Path;
 
+#[cfg(feature = "read-outline")]
 use tree_sitter::{Language, Node, Parser};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,7 +14,9 @@ pub(crate) struct Symbol {
 }
 
 /// Return source-ordered symbols with one-based, inclusive line boundaries.
-/// Unsupported extensions and syntactically invalid input return `None`.
+/// Unsupported extensions, disabled `read-outline`, and syntactically invalid
+/// input return `None`.
+#[cfg(feature = "read-outline")]
 pub(crate) fn outline(path: &Path, content: &str) -> Option<Vec<Symbol>> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     let language: Language = match ext.as_str() {
@@ -36,10 +39,17 @@ pub(crate) fn outline(path: &Path, content: &str) -> Option<Vec<Symbol>> {
     Some(symbols)
 }
 
+#[cfg(not(feature = "read-outline"))]
+pub(crate) fn outline(_path: &Path, _content: &str) -> Option<Vec<Symbol>> {
+    None
+}
+
+#[cfg(feature = "read-outline")]
 fn text<'a>(node: Node<'_>, source: &'a str) -> Option<&'a str> {
     source.get(node.byte_range())
 }
 
+#[cfg(feature = "read-outline")]
 fn visit(node: Node<'_>, source: &str, symbols: &mut Vec<Symbol>) {
     let node_kind = node.kind();
     let kind = match node_kind {
@@ -96,6 +106,7 @@ fn visit(node: Node<'_>, source: &str, symbols: &mut Vec<Symbol>) {
     }
 }
 
+#[cfg(feature = "read-outline")]
 fn push(symbols: &mut Vec<Symbol>, name: &str, kind: &str, node: Node<'_>) {
     let end = node.end_position();
     // Tree-sitter's end is exclusive; an end at column zero belongs to the
@@ -113,7 +124,7 @@ fn push(symbols: &mut Vec<Symbol>, name: &str, kind: &str, node: Node<'_>) {
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "read-outline"))]
 mod tests {
     use super::*;
 
