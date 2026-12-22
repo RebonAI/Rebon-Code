@@ -300,12 +300,31 @@ impl WidthChar for char {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::RwLock;
+
     use super::*;
 
-    /// The setting is process-wide, so the tests that flip it run as one
-    /// test — two of them in parallel would read each other's policy.
+    /// `AMBIGUOUS_WIDE` is process-wide, and `…` (U+2026) is East Asian
+    /// Ambiguous. Tests that rely on the default narrow policy take a shared
+    /// read lock so they still run concurrently with each other, while the
+    /// policy-flipping test takes the exclusive write lock and always resets
+    /// the flag on drop.
+    static POLICY_LOCK: RwLock<()> = RwLock::new(());
+
+    struct ResetPolicy;
+    impl Drop for ResetPolicy {
+        fn drop(&mut self) {
+            set_ambiguous_wide(false);
+        }
+    }
+
+    /// The setting is process-wide, so the test that flips it holds the
+    /// exclusive write lock — concurrent tests measuring `…` would otherwise
+    /// observe the temporary wide policy.
     #[test]
     fn ambiguous_characters_follow_the_policy_and_nothing_else_moves() {
+        let _write = POLICY_LOCK.write().unwrap_or_else(|e| e.into_inner());
+        let _reset = ResetPolicy;
         // Both of the characters terminal session rows are built from, and
         // a CJK quote, which is ambiguous too.
         let ambiguous = "—·“";
@@ -359,11 +378,13 @@ mod tests {
 
     #[test]
     fn a_control_character_has_no_width() {
+        let _read = POLICY_LOCK.read().unwrap_or_else(|e| e.into_inner());
         assert_eq!(char_width('\u{1}'), None);
     }
 
     #[test]
     fn halfwidth_sound_marks_match_terminal_cells() {
+        let _read = POLICY_LOCK.read().unwrap_or_else(|e| e.into_inner());
         assert_eq!(char_width('ﾞ'), Some(1));
         assert_eq!(char_width('ﾟ'), Some(1));
         assert_eq!(str_width("ｶﾞﾊﾟ"), 4);
@@ -373,6 +394,7 @@ mod tests {
 
     #[test]
     fn truncation_keeps_short_text_and_marks_what_it_cut() {
+        let _read = POLICY_LOCK.read().unwrap_or_else(|e| e.into_inner());
         assert_eq!(truncate_to_width("hello", 10), "hello");
         assert_eq!(truncate_to_width("hello world", 8), "hello...");
         assert_eq!(truncate_to_width("hello", 0), "");
@@ -382,6 +404,7 @@ mod tests {
 
     #[test]
     fn truncation_never_leaves_half_a_grapheme() {
+        let _read = POLICY_LOCK.read().unwrap_or_else(|e| e.into_inner());
         for symbol in ["e\u{301}", "👩🏽‍💻", "🇨🇳", "❤️", "👍🏾"] {
             let text = format!("{symbol}abcdef");
             let width = str_width(symbol);
@@ -394,6 +417,7 @@ mod tests {
 
     #[test]
     fn byte_offsets_snap_to_extended_graphemes() {
+        let _read = POLICY_LOCK.read().unwrap_or_else(|e| e.into_inner());
         let text = "a中e\u{301}👩🏽‍💻🇨🇳🇯🇵❤️b";
         for (start, symbol) in text.grapheme_indices(true) {
             for byte in start..start + symbol.len() {
@@ -406,6 +430,7 @@ mod tests {
 
     #[test]
     fn wrapped_ranges_match_screen_columns_and_utf8_offsets() {
+        let _read = POLICY_LOCK.read().unwrap_or_else(|e| e.into_inner());
         fn rows(text: &str, width: usize) -> Vec<&str> {
             wrapped_line_ranges(text, width)
                 .map(|range| &text[range])
@@ -423,6 +448,7 @@ mod tests {
 
     #[test]
     fn long_unbroken_output_roundtrips_without_missing_columns() {
+        let _read = POLICY_LOCK.read().unwrap_or_else(|e| e.into_inner());
         let text = "中文👩🏽‍💻e\u{301}ｶﾞ".repeat(4096);
         let mut end = 0;
         for range in wrapped_line_ranges(&text, 17) {
@@ -436,6 +462,7 @@ mod tests {
 
     #[test]
     fn hard_wrapping_keeps_spaces_and_does_not_split_an_emoji() {
+        let _read = POLICY_LOCK.read().unwrap_or_else(|e| e.into_inner());
         let text = "ab  👩🏽‍💻  中文";
         let rows = hard_wrapped_lines(text, 3).collect::<Vec<_>>();
         assert_eq!(rows, ["ab ", " 👩🏽‍💻", "  ", "中", "文"]);
@@ -446,6 +473,7 @@ mod tests {
     /// is the side that counts the triangles.
     #[test]
     fn truncation_counts_a_triangle_the_padding_rule_leaves_alone() {
+        let _read = POLICY_LOCK.read().unwrap_or_else(|e| e.into_inner());
         assert!(!is_likely_wide_in_terminal('\u{23F5}'));
         assert_eq!(terminal_char_width('\u{23F5}'), 2);
         assert_eq!(terminal_char_width('a'), 1);
@@ -454,6 +482,7 @@ mod tests {
     /// A double-width character is measured in cells, not in chars.
     #[test]
     fn truncation_measures_wide_characters_in_cells() {
+        let _read = POLICY_LOCK.read().unwrap_or_else(|e| e.into_inner());
         assert_eq!(truncate_to_width("漢字漢字", 8), "漢字漢字");
         assert_eq!(truncate_to_width("漢字漢字", 7), "漢字...");
     }
@@ -463,6 +492,7 @@ mod tests {
     /// same width.
     #[test]
     fn the_one_cell_ellipsis_keeps_what_the_three_dot_one_cuts() {
+        let _read = POLICY_LOCK.read().unwrap_or_else(|e| e.into_inner());
         assert_eq!(truncate_to_ellipsis("hello", 10), "hello");
         assert_eq!(truncate_to_ellipsis("hello", 5), "hello");
         assert_eq!(truncate_to_ellipsis("hello world", 8), "hello w…");
@@ -472,6 +502,7 @@ mod tests {
     /// wide, so neither the input nor the marker may come back.
     #[test]
     fn zero_width_truncates_to_nothing_rather_than_overflowing() {
+        let _read = POLICY_LOCK.read().unwrap_or_else(|e| e.into_inner());
         assert_eq!(truncate_to_ellipsis("hello", 0), "");
         assert_eq!(truncate_to_ellipsis("", 0), "");
         // One column holds the marker and nothing else.
@@ -489,6 +520,7 @@ mod tests {
     /// pessimistic one.
     #[test]
     fn the_ellipsis_form_counts_a_triangle_as_two_cells_once_it_cuts() {
+        let _read = POLICY_LOCK.read().unwrap_or_else(|e| e.into_inner());
         // Five by the plain policy, so nothing is cut.
         assert_eq!(truncate_to_ellipsis("\u{23F5}abcd", 5), "\u{23F5}abcd");
         // Cutting to four leaves three columns: the triangle takes two
@@ -502,6 +534,7 @@ mod tests {
     /// would land mid-character stops before it.
     #[test]
     fn the_ellipsis_form_measures_wide_characters_in_cells() {
+        let _read = POLICY_LOCK.read().unwrap_or_else(|e| e.into_inner());
         assert_eq!(truncate_to_ellipsis("漢字漢字", 8), "漢字漢字");
         assert_eq!(truncate_to_ellipsis("漢字漢字", 7), "漢字漢…");
         assert_eq!(truncate_to_ellipsis("漢字漢字", 6), "漢字…");
