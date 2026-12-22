@@ -326,17 +326,11 @@ jobs:
     # reviewer requirement and a `v*`-only tag rule are configured, which is
     # what keeps push access from being publish access.
     environment: npm-publish
-    runs-on: macos-15
-    # A cold release build of this workspace on a 3-core runner; 30 was tight.
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-            cpu: arm64
-          - target: x86_64-apple-darwin
-            cpu: x64
+    # Use macos-15-intel to avoid GitHub's congested macOS arm64 runner pool,
+    # and build both Darwin architectures in one job so we acquire one runner
+    # and share host proc-macro/build-script artifacts across both targets.
+    runs-on: macos-15-intel
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - name: Cache the cargo registry
@@ -360,21 +354,24 @@ jobs:
         with:
           node-version: 24
       - run: npm install -g npm@latest
-      - name: Build + package
+      - name: Build, package, and publish Darwin targets
         run: |
           set -eu
-          rustup target add ${{ matrix.target }}
-          rm -rf dist/npm && mkdir -p dist/npm
-          cargo build -p rebon-cli --release --locked --target ${{ matrix.target }}
-          # The plugin binaries: derived from crates/plugins/, never named
-          python3 scripts/build_npm_package.py --build-plugin-binaries --target ${{ matrix.target }}
-          python3 scripts/build_npm_package.py \
-            --kind platform \
-            --binary target/${{ matrix.target }}/release/rebon \
-            --os darwin --cpu ${{ matrix.cpu }} \
-            --out-dir dist/npm
-      - name: Publish to npm
-        run: bash scripts/npm_publish_dist.sh
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          for pair in aarch64-apple-darwin:arm64 x86_64-apple-darwin:x64; do
+            target="${pair%%:*}"
+            cpu="${pair#*:}"
+            rm -rf dist/npm && mkdir -p dist/npm
+            cargo build -p rebon-cli --release --locked --target "$target"
+            # The plugin binaries: derived from crates/plugins/, never named
+            python3 scripts/build_npm_package.py --build-plugin-binaries --target "$target"
+            python3 scripts/build_npm_package.py \
+              --kind platform \
+              --binary "target/$target/release/rebon" \
+              --os darwin --cpu "$cpu" \
+              --out-dir dist/npm
+            bash scripts/npm_publish_dist.sh
+          done
 
   # Both Linux targets build on a Linux runner via cargo-zigbuild
   # (musl -> fully static), which is also what cross-compiles aarch64.

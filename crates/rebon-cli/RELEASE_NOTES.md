@@ -8,6 +8,13 @@ Each section is a `## <version>` heading followed by one to four `- ` items.
 Keep every item within 36 columns: that is the narrowest the banner's notes
 column gets, and a longer line is cut off.
 
+## 1.38.1
+
+- Leaner CLI: -43% size, -284 deps
+- Plugins use sibling rebon-verve
+- Gate math, outline & heavy tools
+- Fix status line & CI test races
+
 ## 1.38.0
 
 - Leaner CLI: -43% size, -284 deps
