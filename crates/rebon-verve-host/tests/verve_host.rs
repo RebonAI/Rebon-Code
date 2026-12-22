@@ -104,6 +104,7 @@ async fn input_comes_in_output_goes_out_and_the_loops_code_is_the_exit() {
 /// isolate host and the `rebon-verve` runner a contained plugin starts. The
 /// composition's resolver picks it over the vendored bundle by asking
 /// `isBuiltin('cordis')`.
+#[cfg(feature = "dsh")]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_native_cordis_is_a_builtin_in_the_host_and_the_runner() {
     let dir = tempfile::tempdir().unwrap();
@@ -137,6 +138,37 @@ async fn the_native_cordis_is_a_builtin_in_the_host_and_the_runner() {
         String::from_utf8_lossy(&runner.stdout).trim(),
         "[true,\"function\"]"
     );
+}
+
+/// Without the optional `dsh` feature, Cordis is not registered as a builtin
+/// in either the isolate host or the `rebon-verve` runner.
+#[cfg(not(feature = "dsh"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn native_cordis_is_absent_without_dsh_feature() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = host(
+        dir.path(),
+        r#"
+  const { isBuiltin } = await import('node:module');
+  output.write(JSON.stringify(isBuiltin('cordis')) + '\n');
+  return 0;
+"#,
+    );
+    let host = started(script, None);
+    let stdout = read_all(host.stdout).await;
+    let stderr = read_all(host.stderr).await;
+    assert_eq!(stdout, "false\n", "{stderr}");
+    assert!(host.process.wait().await.success());
+
+    let runner = std::process::Command::new(env!("CARGO_BIN_EXE_rebon-verve"))
+        .args([
+            "-e",
+            "console.log(JSON.stringify(require('node:module').isBuiltin('cordis')))",
+        ])
+        .output()
+        .unwrap();
+    assert!(runner.status.success(), "{runner:?}");
+    assert_eq!(String::from_utf8_lossy(&runner.stdout).trim(), "false");
 }
 
 #[tokio::test(flavor = "multi_thread")]
