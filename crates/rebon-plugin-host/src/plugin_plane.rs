@@ -754,13 +754,15 @@ impl PluginPlane {
             exposed_tools: config.exposed_tools.clone(),
             exposed_seats: config.exposed_seats.clone(),
         };
-        let host = HostConfig::new(config.runner.clone(), config.host_script.clone())
+        let mut host = HostConfig::new(config.runner.clone(), config.host_script.clone())
+            .with_engine(HostEngine::Process)
             .with_host_epoch(main_epoch)
             .with_loader(&config.loader)
             .with_working_directory(config.working_directory.clone())
             .with_tool_invoker(invoker, config.exposed_tools.iter().cloned())
             .with_seat_dispatcher(seats, config.exposed_seats.iter().cloned())
             .with_event_publisher(events);
+        host.runner_args = vec![std::ffi::OsString::from("--allow-all")];
         let supervisor = Arc::new(PluginHostSupervisor::start(host).await?);
 
         let workspace_root = config.working_directory.to_string_lossy().into_owned();

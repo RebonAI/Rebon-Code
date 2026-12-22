@@ -54,6 +54,35 @@ pub fn agents_dir(config_dir: &Path) -> PathBuf {
     config_dir.join("acp-agents")
 }
 
+/// Where npm packages are fetched from when installing an npm-backed ACP agent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NpmOptions {
+    /// Registry URL; npm's public registry when `None`.
+    pub registry: Option<String>,
+    /// Never touch the network: use cached packages or fail.
+    pub offline: bool,
+    /// Optional HTTP proxy (`http://host:port`).
+    pub proxy: Option<String>,
+}
+
+impl NpmOptions {
+    /// Reads default registry and proxy settings from environment variables.
+    pub fn from_env(registry: Option<String>, offline: bool) -> Self {
+        let first = |names: &[&str]| {
+            names.iter().find_map(|name| {
+                std::env::var(name)
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+            })
+        };
+        Self {
+            registry: registry.or_else(|| first(&["NPM_CONFIG_REGISTRY", "npm_config_registry"])),
+            offline,
+            proxy: first(&["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]),
+        }
+    }
+}
+
 /// Installs `agent` as the entry `id` (by default [`crate::default_id`]).
 /// `npm` says where an npm agent's package is fetched from.
 pub async fn install(
@@ -61,7 +90,7 @@ pub async fn install(
     config_dir: &Path,
     agent: &RegistryAgent,
     id: Option<&str>,
-    npm: rebon_npx::Options,
+    npm: NpmOptions,
 ) -> Result<Installed> {
     let method = crate::choose(agent, crate::current_platform(), crate::on_path)
         .map_err(|why| anyhow::anyhow!("{} cannot be installed: {why}", agent.name))?;
@@ -199,17 +228,41 @@ fn entry(
 
 /// Installs an npm agent's package where `rebon-verve x` finds it, so the
 /// first session starts at once.
-async fn fetch_package(
-    config_dir: &Path,
-    package: &str,
-    options: rebon_npx::Options,
-) -> Result<()> {
-    let npx = rebon_npx::Npx::in_config_dir(config_dir, options);
-    let spec = package.to_string();
-    tokio::task::spawn_blocking(move || npx.ensure(&spec).map(drop))
+async fn fetch_package(config_dir: &Path, package: &str, options: NpmOptions) -> Result<()> {
+    let runner = rebon_types::sibling_binary::verve_runner()
+        .map_err(|problem| anyhow::anyhow!("{package} could not be installed: {problem}"))?;
+    let mut cmd = tokio::process::Command::new(runner);
+    cmd.arg(rebon_types::node_command::X_SUBCOMMAND)
+        .arg("--install-only");
+    if let Some(registry) = &options.registry {
+        cmd.arg("--registry").arg(registry);
+    }
+    if options.offline {
+        cmd.arg("--offline");
+    }
+    cmd.arg("--").arg(package);
+    cmd.env("REBON_CONFIG_DIR", config_dir);
+    if let Some(proxy) = &options.proxy {
+        cmd.env("HTTPS_PROXY", proxy).env("HTTP_PROXY", proxy);
+    }
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let output = cmd
+        .output()
         .await
-        .context("the install of the package was interrupted")?
-        .map_err(|error| anyhow::anyhow!("{package} could not be installed: {error}"))
+        .with_context(|| format!("{package} could not be installed: failed to run rebon-verve"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr.trim();
+        if detail.is_empty() {
+            bail!(
+                "{package} could not be installed (rebon-verve exited with {})",
+                output.status
+            );
+        }
+        bail!("{package} could not be installed: {detail}");
+    }
+    Ok(())
 }
 
 /// Writes `entry`, then clears away the download of the version it
@@ -674,8 +727,8 @@ mod tests {
         registry
     }
 
-    fn npm_from(registry: &rebon_npx::test_registry::TestRegistry) -> rebon_npx::Options {
-        rebon_npx::Options {
+    fn npm_from(registry: &rebon_npx::test_registry::TestRegistry) -> NpmOptions {
+        NpmOptions {
             registry: Some(registry.url()),
             offline: false,
             proxy: None,
@@ -684,6 +737,7 @@ mod tests {
 
     #[tokio::test]
     async fn adding_an_npm_agent_installs_it_and_writes_the_launcher_entry() {
+        rebon_npx::test_registry::use_the_built_runner();
         let config = tempfile::tempdir().unwrap();
         let registry = registry_with_pi();
         let (pi, _) = npm_pi();
@@ -722,6 +776,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_npm_agent_that_cannot_be_installed_leaves_config_json_alone() {
+        rebon_npx::test_registry::use_the_built_runner();
         let config = tempfile::tempdir().unwrap();
         // A registry that has no `pi-acp`.
         let registry = rebon_npx::test_registry::TestRegistry::start();

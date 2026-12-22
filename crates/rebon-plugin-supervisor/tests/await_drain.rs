@@ -90,13 +90,13 @@ async fn loaded(
 ) -> (Arc<PluginHostSupervisor>, String, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let root = package(dir.path());
-    let supervisor = PluginHostSupervisor::start(
-        HostConfig::new(runner, real_host())
-            .with_startup_timeout(Duration::from_secs(20))
-            .with_working_directory(env::temp_dir()),
-    )
-    .await
-    .expect("the host starts");
+    let mut config = HostConfig::new(runner, real_host())
+        .with_startup_timeout(Duration::from_secs(20))
+        .with_working_directory(env::temp_dir());
+    config.runner_args = vec!["--allow-all".into()];
+    let supervisor = PluginHostSupervisor::start(config)
+        .await
+        .expect("the host starts");
     supervisor
         .load_plugin(&load_request(root.clone()))
         .await
@@ -130,7 +130,7 @@ async fn slow_call_in_flight(
 /// Nothing running: the wait is over before it starts.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_quiet_unload_needs_no_wait() {
-    let runner = PathBuf::new();
+    let runner = runner();
     let (supervisor, _, _dir) = loaded(&runner).await;
     supervisor.unload_plugin(ID).await.unwrap();
 
@@ -147,7 +147,7 @@ async fn a_quiet_unload_needs_no_wait() {
 /// and the call still gets the answer of the run it was made to.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_wait_ends_when_the_last_call_does() {
-    let runner = PathBuf::new();
+    let runner = runner();
     let (supervisor, root, _dir) = loaded(&runner).await;
     let call = slow_call_in_flight(&supervisor).await;
 
@@ -177,7 +177,7 @@ async fn the_wait_ends_when_the_last_call_does() {
 /// running, the plugin stays draining, and a later wait still sees it finish.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deadline_reports_what_is_still_running() {
-    let runner = PathBuf::new();
+    let runner = runner();
     let (supervisor, root, _dir) = loaded(&runner).await;
     let call = slow_call_in_flight(&supervisor).await;
     supervisor.unload_plugin(ID).await.unwrap();
@@ -203,7 +203,7 @@ async fn a_deadline_reports_what_is_still_running() {
 /// A dead host runs nothing, so a drain waiting on it is over.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_host_dying_ends_the_wait() {
-    let runner = PathBuf::new();
+    let runner = runner();
     let (supervisor, _, _dir) = loaded(&runner).await;
     let _call = slow_call_in_flight(&supervisor).await;
     supervisor.unload_plugin(ID).await.unwrap();
@@ -228,7 +228,7 @@ async fn the_host_dying_ends_the_wait() {
 /// counts. The wait sees the caller walking away, not only the host finishing.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unread_stream_holds_the_drain_until_dropped() {
-    let runner = PathBuf::new();
+    let runner = runner();
     let (supervisor, _, _dir) = loaded(&runner).await;
     let stream = supervisor
         .call_service_streaming(
@@ -262,7 +262,7 @@ async fn an_unread_stream_holds_the_drain_until_dropped() {
 /// unloaded. Neither is a drain, so neither may block.
 #[tokio::test(flavor = "multi_thread")]
 async fn there_is_no_drain_to_wait_for() {
-    let runner = PathBuf::new();
+    let runner = runner();
     let (supervisor, _, _dir) = loaded(&runner).await;
 
     assert_eq!(
@@ -370,7 +370,7 @@ async fn an_unanswered_shutdown_is_bounded_and_still_reaps() {
 /// was running is answered with that.
 #[tokio::test(flavor = "multi_thread")]
 async fn terminate_ends_the_host_and_answers_what_it_owed() {
-    let runner = PathBuf::new();
+    let runner = runner();
     let (supervisor, _, _dir) = loaded(&runner).await;
     let call = slow_call_in_flight(&supervisor).await;
 

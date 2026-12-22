@@ -10,6 +10,9 @@ description = "In-process rebon agent session assembly: resolves a provider (reb
 [features]
 # Optional Cordis/DSH integration. Disabled by default in release builds.
 dsh = ["rebon-plugin-host/dsh"]
+# Optional in-process Boa JavaScript workflow orchestration plugin.
+# Disabled by default so main binaries do not link `boa_engine` / Cranelift.
+workflow = ["dep:rebon-plugin-workflow"]
 
 [dependencies]
 rebon-kernel.workspace = true
@@ -36,7 +39,7 @@ rebon-plugin-mcp.workspace = true
 rebon-plugin-tasks.workspace = true
 rebon-plugin-plan-mode.workspace = true
 rebon-plugin-agents.workspace = true
-rebon-plugin-workflow.workspace = true
+rebon-plugin-workflow = { workspace = true, optional = true }
 rebon-plugin-model-prompt.workspace = true
 rebon-plugin-model-routing.workspace = true
 rebon-plugin-updater.workspace = true

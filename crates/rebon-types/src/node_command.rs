@@ -196,6 +196,8 @@ pub struct NpxArgs {
     pub registry: Option<String>,
     /// `--offline`: do not reach the network.
     pub offline: bool,
+    /// `--install-only`: install the package into the npx cache without running it.
+    pub install_only: bool,
 }
 
 /// Flags `npx` takes that change nothing here: it never asks, so `--yes` is
@@ -240,6 +242,7 @@ impl NpxArgs {
                 "-p" | "--package" => parsed.packages.push(value(flag)?),
                 "--registry" => parsed.registry = Some(value(flag)?),
                 "--offline" => parsed.offline = true,
+                "--install-only" => parsed.install_only = true,
                 flag if NPX_IGNORED.contains(&flag) && inline.is_none() => {}
                 "-c" | "--call" | "--no" | "-n" | "--no-install" => {
                     return Err(NodeCommandError::new(format!(
@@ -284,6 +287,9 @@ impl NpxArgs {
         }
         if self.offline {
             args.push("--offline".into());
+        }
+        if self.install_only {
+            args.push("--install-only".into());
         }
         // `--` so that a command that starts with a dash is still the command.
         args.push("--".into());

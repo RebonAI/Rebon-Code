@@ -8,12 +8,16 @@ publish.workspace = true
 description = "Runs and supervises the plugin host — a Verve isolate, or a rebon-verve process for a contained one: epochs, in-flight accounting, fail-all on death, and explicit restart."
 
 [features]
+# Run the plugin host inside this process via `rebon-verve-host` instead of
+# spawning the sibling `rebon-verve` binary. Off by default so main binaries
+# do not statically link Verve/Boa/Cranelift/OXC/Wasmi.
+in-process-verve = ["dep:rebon-verve-host"]
 # Optional Cordis/DSH composition support. Off by default.
-dsh = ["rebon-verve-host/dsh"]
+dsh = ["in-process-verve", "rebon-verve-host/dsh"]
 
 [dependencies]
 rebon-plugin-protocol.workspace = true
-rebon-verve-host.workspace = true
+rebon-verve-host = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

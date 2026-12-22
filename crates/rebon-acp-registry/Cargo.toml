@@ -10,9 +10,8 @@ description = "The public ACP agent registry: the agent CLIs it lists, how each 
 [dependencies]
 # The `acpAgents` entry an install writes, and the config home it goes in.
 rebon-config.workspace = true
-# An npm agent is installed by Rebon's own `npx`, and its entry is the
-# `rebon-verve x` command line.
-rebon-npx.workspace = true
+# An npm agent is installed by spawning `rebon-verve x --install-only` so
+# `rebon-acp-registry` and `rebon-cli` do not statically link Verve.
 rebon-types.workspace = true
 anyhow.workspace = true
 clap.workspace = true

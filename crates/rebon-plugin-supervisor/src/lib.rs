@@ -398,7 +398,7 @@ impl HostConfig {
             runner_args: Vec::new(),
             environment: None,
             launcher: None,
-            engine: HostEngine::Isolate,
+            engine: HostEngine::Process,
             // A constructor default the caller overrides per host; a vanished
             // cwd is not this crate's error to raise.
             working_directory: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),

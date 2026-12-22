@@ -15,6 +15,29 @@ use std::{env, path::PathBuf, time::Duration};
 use rebon_plugin_protocol::{Payload, PluginLoadRequest};
 use rebon_plugin_supervisor::{HostConfig, PluginHostSupervisor};
 
+fn runner() -> PathBuf {
+    if let Some(path) = env::var_os("REBON_VERVE") {
+        return PathBuf::from(path);
+    }
+    let exe = env::current_exe().expect("the test knows its own path");
+    let name = if cfg!(windows) {
+        "rebon-verve.exe"
+    } else {
+        "rebon-verve"
+    };
+    let built = exe
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("a test binary lives in target/<profile>/deps")
+        .join(name);
+    assert!(
+        built.is_file(),
+        "process hosts need the runner: build it with \
+         `cargo build -p rebon-verve-host --bin rebon-verve`, or set REBON_VERVE"
+    );
+    built
+}
+
 fn real_host() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../runtimes/node/plugin-host/src/cli.mjs")
 }
@@ -55,20 +78,20 @@ fn load_request(root: String) -> PluginLoadRequest {
 }
 
 async fn started(runner: &std::path::Path) -> PluginHostSupervisor {
-    PluginHostSupervisor::start(
-        HostConfig::new(runner, real_host())
-            .with_startup_timeout(Duration::from_secs(20))
-            .with_working_directory(env::temp_dir()),
-    )
-    .await
-    .expect("the host starts")
+    let mut config = HostConfig::new(runner, real_host())
+        .with_startup_timeout(Duration::from_secs(20))
+        .with_working_directory(env::temp_dir());
+    config.runner_args = vec!["--allow-all".into()];
+    PluginHostSupervisor::start(config)
+        .await
+        .expect("the host starts")
 }
 
 /// Baseline: nothing in flight, so both sides finish the drain and the same id
 /// loads again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reload_after_a_quiet_unload_succeeds() {
-    let runner = PathBuf::new();
+    let runner = runner();
     let dir = tempfile::tempdir().unwrap();
     let root = plugin_package(dir.path());
     let supervisor = started(&runner).await;
@@ -103,7 +126,7 @@ async fn a_reload_after_a_quiet_unload_succeeds() {
 /// walking away closes the gap.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unload_while_a_finished_stream_is_unread() {
-    let runner = PathBuf::new();
+    let runner = runner();
     let dir = tempfile::tempdir().unwrap();
     let root = plugin_package(dir.path());
     let supervisor = started(&runner).await;
@@ -172,7 +195,7 @@ async fn an_unload_while_a_finished_stream_is_unread() {
 /// its id could never be used again.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_abandoned_one_shot_call_stops_being_counted() {
-    let runner = PathBuf::new();
+    let runner = runner();
     let dir = tempfile::tempdir().unwrap();
     let root = plugin_package(dir.path());
     let supervisor = started(&runner).await;

@@ -98,6 +98,10 @@ jobs:
             echo "cordis-verve leaked into the default release dependency graph (must stay behind --features dsh)" >&2
             exit 1
           fi
+          if cargo tree -p rebon-cli -i verve >/dev/null 2>&1 || cargo tree -p rebon-cli -i boa_engine >/dev/null 2>&1; then
+            echo "verve or boa_engine leaked into the default rebon-cli binary (JS/plugins must run via sibling rebon-verve)" >&2
+            exit 1
+          fi
       - name: Containment limits probe
         # Diagnostic, never fails the job: reports which setrlimit calls this
         # mac accepts from a forked child, with the exact values the code-mode

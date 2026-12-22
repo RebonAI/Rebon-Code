@@ -94,7 +94,7 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     }
 }
 
-/// `x`: install the package, then run its command.
+/// `x`: install the package, then run its command (unless `--install-only` is set).
 fn x(program: &str, npx: &NpxArgs) -> ExitCode {
     let cache = Npx::in_config_home(Options::from_env(npx.registry.clone(), npx.offline));
     let script = match cache.script(npx) {
@@ -104,6 +104,9 @@ fn x(program: &str, npx: &NpxArgs) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if npx.install_only {
+        return ExitCode::SUCCESS;
+    }
     let mut line = vec!["-A".to_string(), script.to_string_lossy().into_owned()];
     line.extend(npx.args.iter().cloned());
     run(program, line)

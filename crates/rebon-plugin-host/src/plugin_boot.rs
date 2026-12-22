@@ -221,7 +221,7 @@ impl PlaneRuntimeStatus {
 }
 
 /// What [`PlaneRuntimeStatus::runtime`] says.
-pub const PLANE_RUNTIME: &str = "Verve, in rebon";
+pub const PLANE_RUNTIME: &str = "Verve (rebon-verve)";
 
 /// Reads the current state: one config read and a `stat`.
 pub fn plane_runtime_status() -> PlaneRuntimeStatus {
@@ -648,8 +648,13 @@ async fn boot_process_plugin_plane(
         return None;
     }
 
-    // The runner only a container needs; the plane's own host is in process.
-    let runner = plane_runner();
+    let runner = match rebon_types::sibling_binary::verve_runner() {
+        Ok(runner) => runner,
+        Err(reason) => {
+            ctx.dispose();
+            return refuse(CompositionRefusal::Failed { reason });
+        }
+    };
 
     // The three registration faces, published exactly as the embedded path
     // publishes them — what a composition provides is the same fact either way.

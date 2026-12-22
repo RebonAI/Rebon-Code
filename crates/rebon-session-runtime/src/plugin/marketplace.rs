@@ -928,38 +928,118 @@ fn git_clone(
     Ok(())
 }
 
-/// The npm package's published tarball, fetched into `scratch` and unpacked,
-/// as `npm pack` and an unpack did — by Verve's installer, so no npm, and no
-/// install script ever runs.
+/// The npm package's published tarball, fetched directly over HTTP into
+/// `scratch` and unpacked without Node, npm, or install scripts.
 fn npm_pack(
     package: &str,
     version: Option<&str>,
     registry: Option<&str>,
     scratch: &Path,
 ) -> anyhow::Result<PathBuf> {
-    let spec = match version {
-        Some(version) if !package.starts_with("https://") => format!("{package}@{version}"),
-        _ => package.to_owned(),
-    };
-    let mut options = verve::npm::InstallOptions::default();
-    if let Some(registry) = registry {
-        // A registry is a folder of packages: npm reads one without its
-        // trailing slash the same as with it.
-        let registry = if registry.ends_with('/') {
-            registry.to_owned()
-        } else {
-            format!("{registry}/")
-        };
-        options.registry = verve::npm::Url::parse(&registry)
-            .with_context(|| format!("{registry} is not a registry URL"))?;
+    let pack_dir = scratch.join("pack");
+    std::fs::create_dir_all(&pack_dir)
+        .with_context(|| format!("creating {}", pack_dir.display()))?;
+    let tarball_path = pack_dir.join("package.tgz");
+
+    if package.starts_with("https://") || package.starts_with("http://") {
+        let bytes = http_get(package)
+            .with_context(|| format!("fetching {package} from npm"))?;
+        std::fs::write(&tarball_path, bytes)
+            .with_context(|| format!("writing {}", tarball_path.display()))?;
+        return unpack_archive_folder(
+            &tarball_path,
+            &scratch.join("unpacked"),
+            PackageLimits::default(),
+        );
     }
-    let packed = verve::npm::pack(&spec, &options, &scratch.join("pack"))
-        .map_err(|error| anyhow!("fetching {spec} from npm: {error}"))?;
+
+    let (pkg_name, spec_version) = split_npm_package_spec(package);
+    let wanted = version.or(spec_version).unwrap_or("latest");
+    let base = registry
+        .unwrap_or("https://registry.npmjs.org")
+        .trim_end_matches('/');
+    let encoded_name = pkg_name.replace('/', "%2F");
+    let meta_url = format!("{base}/{encoded_name}");
+    let meta_bytes = http_get(&meta_url)
+        .with_context(|| format!("fetching npm metadata for {pkg_name} from {meta_url}"))?;
+    let packument: serde_json::Value = serde_json::from_slice(&meta_bytes)
+        .with_context(|| format!("parsing npm metadata for {pkg_name}"))?;
+
+    let resolved_version = packument
+        .get("dist-tags")
+        .and_then(|tags| tags.get(wanted))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(wanted);
+    let version_entry = packument
+        .get("versions")
+        .and_then(|versions| versions.get(resolved_version))
+        .ok_or_else(|| {
+            anyhow!("npm package {pkg_name} has no published version `{resolved_version}`")
+        })?;
+    let dist = version_entry
+        .get("dist")
+        .ok_or_else(|| anyhow!("npm package {pkg_name}@{resolved_version} is missing `dist`"))?;
+    let tarball_url = dist
+        .get("tarball")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| {
+            anyhow!("npm package {pkg_name}@{resolved_version} is missing `dist.tarball`")
+        })?;
+    let tarball_bytes = http_get(tarball_url)
+        .with_context(|| format!("fetching tarball for {pkg_name}@{resolved_version}"))?;
+
+    if let Some(integrity) = dist.get("integrity").and_then(serde_json::Value::as_str) {
+        verify_npm_integrity(&tarball_bytes, integrity, pkg_name, resolved_version)?;
+    }
+
+    std::fs::write(&tarball_path, tarball_bytes)
+        .with_context(|| format!("writing {}", tarball_path.display()))?;
     unpack_archive_folder(
-        &packed.tarball,
+        &tarball_path,
         &scratch.join("unpacked"),
         PackageLimits::default(),
     )
+}
+
+fn split_npm_package_spec(spec: &str) -> (&str, Option<&str>) {
+    let trimmed = spec.trim();
+    if let Some(rest) = trimmed.strip_prefix('@') {
+        if let Some(slash) = rest.find('/') {
+            let after_scope = slash + 1;
+            if let Some(at) = rest[after_scope..].find('@') {
+                let split_idx = 1 + after_scope + at;
+                return (&trimmed[..split_idx], Some(&trimmed[split_idx + 1..]));
+            }
+        }
+        (trimmed, None)
+    } else if let Some((name, version)) = trimmed.split_once('@') {
+        (name, Some(version))
+    } else {
+        (trimmed, None)
+    }
+}
+
+fn verify_npm_integrity(
+    bytes: &[u8],
+    integrity: &str,
+    pkg_name: &str,
+    version: &str,
+) -> anyhow::Result<()> {
+    use base64::Engine as _;
+    use sha2::Digest as _;
+    for token in integrity.split_whitespace() {
+        if let Some(expected_b64) = token.strip_prefix("sha512-") {
+            let actual_b64 = base64::engine::general_purpose::STANDARD
+                .encode(sha2::Sha512::digest(bytes));
+            if actual_b64 != expected_b64 {
+                bail!(
+                    "integrity mismatch for {pkg_name}@{version}: expected sha512-{expected_b64}, got sha512-{actual_b64}"
+                );
+            }
+            return Ok(());
+        }
+    }
+    Ok(())
 }
 
 fn run(command: &mut Command, what: &str) -> anyhow::Result<()> {

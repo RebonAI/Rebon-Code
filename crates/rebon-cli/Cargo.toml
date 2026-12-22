@@ -21,6 +21,8 @@ dsh = [
     "rebon-session-runtime/dsh",
     "rebon-slash-commands/dsh",
 ]
+# Optional in-process Boa workflow orchestration plugin. Disabled by default.
+workflow = ["rebon-harness/workflow"]
 
 [dependencies]
 rebon-acp.workspace = true

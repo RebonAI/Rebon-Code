@@ -16,13 +16,15 @@ use crate::{host_command, HostConfig};
 /// whether the host shares this process.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HostEngine {
-    /// An isolate inside this process: the trusted plane's shared host and a
-    /// session's loop host.
+    /// `rebon-verve cli.mjs`, a process of its own — either trusted with
+    /// `--allow-all` or confined under Verve's permission flags and an OS
+    /// sandbox.
     #[default]
-    Isolate,
-    /// `rebon-verve cli.mjs`, a process of its own, under Verve's permission
-    /// flags and whatever OS sandbox wraps it: a contained host.
     Process,
+    /// An isolate inside this process (requires the `in-process-verve`
+    /// feature).
+    #[cfg(feature = "in-process-verve")]
+    Isolate,
 }
 
 pub(crate) type HostInput = Box<dyn AsyncWrite + Send + Unpin>;
@@ -41,6 +43,7 @@ pub(crate) enum HostProcess {
     /// A runner process of its own (boxed: a `Child` is far larger than
     /// the isolate's handle).
     Process(Box<Child>),
+    #[cfg(feature = "in-process-verve")]
     Isolate(rebon_verve_host::VerveProcess),
 }
 
@@ -51,6 +54,7 @@ impl HostProcess {
             Self::Process(child) => {
                 let _ = child.start_kill();
             }
+            #[cfg(feature = "in-process-verve")]
             Self::Isolate(process) => process.start_kill(),
         }
     }
@@ -61,6 +65,7 @@ impl HostProcess {
             Self::Process(child) => {
                 let _ = child.wait().await;
             }
+            #[cfg(feature = "in-process-verve")]
             Self::Isolate(process) => {
                 process.wait().await;
             }
@@ -72,6 +77,12 @@ impl HostProcess {
 pub(crate) fn launch(config: &HostConfig) -> io::Result<Launched> {
     match config.engine {
         HostEngine::Process => {
+            if config.launcher.is_none() && config.runner.as_os_str().is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "no rebon-verve runner configured for plugin host",
+                ));
+            }
             let mut child = host_command(config).spawn()?;
             let stdin = child.stdin.take().expect("stdin was piped");
             let stdout = child.stdout.take().expect("stdout was piped");
@@ -83,6 +94,7 @@ pub(crate) fn launch(config: &HostConfig) -> io::Result<Launched> {
                 process: HostProcess::Process(Box::new(child)),
             })
         }
+        #[cfg(feature = "in-process-verve")]
         HostEngine::Isolate => {
             // Refused rather than run unconfined: a launcher and the runner's
             // permission flags are how a contained host is held, and an

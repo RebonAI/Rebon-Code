@@ -131,7 +131,7 @@ pub async fn run(command: AgentCommand) -> anyhow::Result<()> {
                 &config_dir,
                 agent,
                 args.id.as_deref(),
-                rebon_npx::Options::from_env(None, false),
+                install::NpmOptions::from_env(None, false),
             )
             .await?;
             if args.json {

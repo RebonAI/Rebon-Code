@@ -142,42 +142,31 @@ fn contained(root: &str, data: &Path) -> ComposeEntry {
 }
 
 /// The real host with some of what rebon sends it dropped on the floor, so a
-/// test can have a host that never answers one method: a module standing where
-/// `cli.mjs` stands, whose `runHost` hands the real one an input with those
-/// frames taken out.
+/// test can have a host that never answers one method.
 fn deaf_host(into: &Path, methods: &[&str]) -> PathBuf {
-    let real = repo().join("runtimes/node/plugin-host/src/cli.mjs");
+    let real = plain(&repo().join("runtimes/node/plugin-host/src/cli.mjs"));
     let script = into.join("deaf-host.mjs");
     std::fs::write(
         &script,
         format!(
             r#"
-import * as real from {real};
-export const {{ diagnostic, installRejectionDiagnostic, resolveLoader }} = real;
+import {{ PassThrough }} from 'node:stream';
+import {{ createInterface }} from 'node:readline';
+import {{ pathToFileURL }} from 'node:url';
 const DROP = {drop};
-async function* deaf(input) {{
-  const decoder = new TextDecoder();
-  const encoder = new TextEncoder();
-  let pending = '';
-  for await (const chunk of input) {{
-    pending += decoder.decode(chunk, {{ stream: true }});
-    let end;
-    let kept = '';
-    while ((end = pending.indexOf('\n')) >= 0) {{
-      const line = pending.slice(0, end + 1);
-      pending = pending.slice(end + 1);
-      if (!DROP.some((method) => line.includes(JSON.stringify(method)))) kept += line;
-    }}
-    if (kept) yield encoder.encode(kept);
-  }}
-}}
-export function runHost(options) {{
-  return real.runHost({{ ...options, input: deaf(options.input) }});
-}}
+const REAL = {real};
+const filtered = new PassThrough();
+createInterface({{ input: process.stdin, crlfDelay: Infinity }})
+  .on('line', (line) => {{
+    if (!DROP.some((method) => line.includes(JSON.stringify(method)))) filtered.write(line + '\n');
+  }})
+  .on('close', () => filtered.end());
+Object.defineProperty(process, 'stdin', {{ value: filtered, configurable: true }});
+process.argv[1] = REAL;
+await import(pathToFileURL(REAL).href);
 "#,
             drop = serde_json::to_string(methods).unwrap(),
-            real = serde_json::to_string(&url::Url::from_file_path(&real).unwrap().to_string())
-                .unwrap(),
+            real = serde_json::to_string(&real).unwrap(),
         ),
     )
     .unwrap();

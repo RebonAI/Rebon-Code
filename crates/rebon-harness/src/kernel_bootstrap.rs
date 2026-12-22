@@ -208,6 +208,7 @@ pub fn builtin_plugin_defs() -> &'static [PluginDef] {
         rebon_plugin_groups::PLUGIN,
         rebon_plugin_plan_mode::PLUGIN,
         rebon_plugin_agents::PLUGIN,
+        #[cfg(feature = "workflow")]
         rebon_plugin_workflow::PLUGIN,
         rebon_plugin_model_prompt::PLUGIN,
         rebon_plugin_model_routing::PLUGIN,

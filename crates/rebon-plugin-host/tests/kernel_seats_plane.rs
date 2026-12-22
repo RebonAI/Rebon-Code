@@ -33,6 +33,29 @@ use rebon_plugin_supervisor::{
 use rebon_provider::kernel_model_router::ModelRouterPlugin;
 use serde_json::Value;
 
+fn runner() -> PathBuf {
+    if let Some(path) = std::env::var_os("REBON_VERVE") {
+        return PathBuf::from(path);
+    }
+    let exe = std::env::current_exe().expect("the test knows its own path");
+    let name = if cfg!(windows) {
+        "rebon-verve.exe"
+    } else {
+        "rebon-verve"
+    };
+    let built = exe
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("a test binary lives in target/<profile>/deps")
+        .join(name);
+    assert!(
+        built.is_file(),
+        "process hosts need the runner: build it with \
+         `cargo build -p rebon-verve-host --bin rebon-verve`, or set REBON_VERVE"
+    );
+    built
+}
+
 fn host_script() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../runtimes/node/plugin-host/src/cli.mjs")
 }
@@ -83,17 +106,17 @@ async fn probe(
     )
     .expect("manifest written");
 
-    let supervisor = PluginHostSupervisor::start(
-        HostConfig::new(PathBuf::new(), host_script())
-            .with_startup_timeout(Duration::from_secs(20))
-            .with_working_directory(std::env::temp_dir())
-            .with_seat_dispatcher(
-                Arc::new(KernelPlane { ctx }),
-                seats.iter().map(|s| (*s).to_string()),
-            ),
-    )
-    .await
-    .expect("host starts");
+    let mut config = HostConfig::new(runner(), host_script())
+        .with_startup_timeout(Duration::from_secs(20))
+        .with_working_directory(std::env::temp_dir())
+        .with_seat_dispatcher(
+            Arc::new(KernelPlane { ctx }),
+            seats.iter().map(|s| (*s).to_string()),
+        );
+    config.runner_args = vec!["--allow-all".into()];
+    let supervisor = PluginHostSupervisor::start(config)
+        .await
+        .expect("host starts");
 
     supervisor
         .load_plugin(&PluginLoadRequest {
