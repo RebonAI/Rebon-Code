@@ -438,7 +438,6 @@ fn render_streaming_thinking_group(
     verbosity: ToolOutputVerbosity,
     mode: StreamingOverlayRenderMode,
     extras: TranscriptRenderExtras<'_>,
-    show_collapsed_hint_lines: bool,
 ) -> u16 {
     let mut thinking_blocks = Vec::new();
     for segment in segments {
@@ -505,11 +504,8 @@ fn render_streaming_thinking_group(
         consumed = consumed.saturating_add(used);
     }
 
-    let latest_read_search_segment = show_collapsed_hint_lines
-        .then(|| segments.iter().rposition(stream_segment_is_read_search))
-        .flatten();
     let mut rendered_child = consumed > 0;
-    for (segment_idx, segment) in segments.iter().enumerate() {
+    for segment in segments {
         if !stream_segment_has_non_thinking_output(segment) {
             continue;
         }
@@ -534,15 +530,7 @@ fn render_streaming_thinking_group(
             },
         };
         let used = render_stream_segment_without_thinking(
-            overlay,
-            segment,
-            sub,
-            buf,
-            theme,
-            verbosity,
-            mode,
-            extras,
-            latest_read_search_segment == Some(segment_idx),
+            overlay, segment, sub, buf, theme, verbosity, mode, extras,
         );
         if used > 0 {
             rendered_child = true;
@@ -576,7 +564,6 @@ fn render_stream_segment_without_thinking(
     verbosity: ToolOutputVerbosity,
     mode: StreamingOverlayRenderMode,
     extras: TranscriptRenderExtras<'_>,
-    show_collapsed_hint_lines: bool,
 ) -> u16 {
     match segment {
         StreamSegment::Text(text) => {
@@ -597,15 +584,7 @@ fn render_stream_segment_without_thinking(
         }
         StreamSegment::Thinking(_) => 0,
         StreamSegment::ThinkingGroup { segments } => render_streaming_thinking_group(
-            overlay,
-            segments,
-            area,
-            buf,
-            theme,
-            verbosity,
-            mode,
-            extras,
-            show_collapsed_hint_lines,
+            overlay, segments, area, buf, theme, verbosity, mode, extras,
         ),
         StreamSegment::SingleTool(tool) => render_streaming_tool_use_with_content(
             tool,
@@ -620,15 +599,7 @@ fn render_stream_segment_without_thinking(
             true,
         ),
         StreamSegment::Collapsed(run) if verbosity == ToolOutputVerbosity::Compact => {
-            render_collapsed_streaming_group(
-                &run.tools,
-                area,
-                buf,
-                theme,
-                verbosity,
-                show_collapsed_hint_lines,
-                false,
-            )
+            render_collapsed_streaming_group(&run.tools, area, buf, theme, verbosity, false)
         }
         StreamSegment::Collapsed(run) => render_collapsed_stream_run_without_thinking(
             overlay, run, area, buf, theme, verbosity, mode, extras,
@@ -929,7 +900,6 @@ pub(super) fn render_streaming_overlay_with_options(
                 verbosity,
                 render_options.mode,
                 extras,
-                latest_read_search_segment == Some(i),
             ),
             StreamSegment::SingleTool(tool) => render_streaming_tool_use_with_content(
                 tool,
@@ -945,15 +915,7 @@ pub(super) fn render_streaming_overlay_with_options(
             ),
             StreamSegment::Collapsed(run) => {
                 if verbosity == ToolOutputVerbosity::Compact {
-                    render_collapsed_streaming_group(
-                        &run.tools,
-                        sub,
-                        buf,
-                        theme,
-                        verbosity,
-                        latest_read_search_segment == Some(i),
-                        true,
-                    )
+                    render_collapsed_streaming_group(&run.tools, sub, buf, theme, verbosity, true)
                 } else {
                     render_expanded_collapsed_stream_run(
                         overlay,

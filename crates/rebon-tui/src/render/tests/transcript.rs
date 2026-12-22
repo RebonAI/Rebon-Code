@@ -346,7 +346,6 @@ fn collapsed_run_streaming_and_committed_have_same_compact_rows() {
         &theme,
         ToolOutputVerbosity::Compact,
         false,
-        true,
     );
 
     let streaming_rows = semantic_rows(&streaming_buf);

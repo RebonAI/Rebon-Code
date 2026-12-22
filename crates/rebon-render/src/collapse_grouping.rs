@@ -615,22 +615,33 @@ fn is_memory_search(input: &JsonValue, policy: &MemoryPathPolicy) -> bool {
     false
 }
 
-/// Format a bash command for the `⎿` hint: drop blank lines, collapse inline
-/// whitespace runs, then cap the total length.
+/// Format a bash command as a single-line hint: keep the first non-blank line
+/// with collapsed whitespace, summarize any additional non-blank lines as
+/// `(+N lines)`, then cap the total length.
 pub fn command_as_hint(command: &str) -> String {
-    let mut cleaned = String::from("$ ");
-    let mut first = true;
+    let mut first_line = None;
+    let mut extra_lines = 0usize;
     for line in command.split('\n') {
         let compact = collapse_whitespace(line);
         let compact = compact.trim();
         if compact.is_empty() {
             continue;
         }
-        if !first {
-            cleaned.push('\n');
+        if first_line.is_none() {
+            first_line = Some(compact.to_string());
+        } else {
+            extra_lines += 1;
         }
-        cleaned.push_str(compact);
-        first = false;
+    }
+    let mut cleaned = String::from("$ ");
+    if let Some(first) = first_line {
+        cleaned.push_str(&first);
+        if extra_lines > 0 {
+            cleaned.push_str(&format!(
+                " (+{extra_lines} {})",
+                if extra_lines == 1 { "line" } else { "lines" }
+            ));
+        }
     }
     if cleaned.chars().count() > MAX_HINT_CHARS {
         let trimmed: String = cleaned.chars().take(MAX_HINT_CHARS - 1).collect();
@@ -1493,9 +1504,14 @@ mod tests {
     }
 
     #[test]
-    fn command_as_hint_trims_blank_lines_and_collapses_whitespace() {
+    fn command_as_hint_stays_single_line_and_summarizes_extra_lines() {
         let out = command_as_hint("  ls   -la \n\n  /tmp\n\n");
-        assert_eq!(out, "$ ls -la\n/tmp");
+        assert_eq!(out, "$ ls -la (+1 line)");
+        assert!(!out.contains('\n'));
+
+        let heredoc = command_as_hint("python - <<'PY'\nimport zipfile\nprint('hi')\nPY\n");
+        assert_eq!(heredoc, "$ python - <<'PY' (+3 lines)");
+        assert!(!heredoc.contains('\n'));
     }
 
     #[test]

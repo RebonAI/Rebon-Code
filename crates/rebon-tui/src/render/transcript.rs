@@ -146,7 +146,7 @@ impl<'a> PreparedTranscript<'a> {
         cache: &'a mut TranscriptMeasureCache,
         extras: TranscriptRenderExtras<'a>,
     ) -> Self {
-        let layout = prepare_layout(state, width, theme, verbosity, None, cache, false, extras);
+        let layout = prepare_layout(state, width, theme, verbosity, None, cache, extras);
         Self {
             state,
             theme,
@@ -197,7 +197,6 @@ fn prepare_layout(
     verbosity: ToolOutputVerbosity,
     divider_before_index: Option<usize>,
     cache: &mut TranscriptMeasureCache,
-    show_running_transcript_hints: bool,
     extras: TranscriptRenderExtras<'_>,
 ) -> std::sync::Arc<TranscriptLayout> {
     let rows = state.transcript.rows();
@@ -212,7 +211,6 @@ fn prepare_layout(
                 width,
                 verbosity,
                 divider_before_index,
-                show_running_transcript_hints,
                 math_layout_enabled,
                 extras,
             )
@@ -230,7 +228,6 @@ fn prepare_layout(
         width,
         verbosity,
         divider_before_index,
-        show_running_transcript_hints,
         math_layout_enabled,
         latest_visible_thinking_block_id,
         extras,
@@ -256,7 +253,7 @@ pub(super) fn render_transcript_cached_with_running_hints_at(
     suffix_height: usize,
     divider_before_index: Option<usize>,
     cache: &mut TranscriptMeasureCache,
-    show_running_transcript_hints: bool,
+    _show_running_transcript_hints: bool,
     extras: TranscriptRenderExtras<'_>,
     render_time_ms: u64,
 ) -> TranscriptRenderResult {
@@ -271,7 +268,6 @@ pub(super) fn render_transcript_cached_with_running_hints_at(
         verbosity,
         divider_before_index,
         cache,
-        show_running_transcript_hints,
         extras,
     );
     let overlay_h = if !state.overlay.is_empty() {
@@ -439,8 +435,6 @@ fn paint_visible_transcript_segments(
                     height: seg_h,
                 };
                 let add_margin = i > 0 || paint.extras.leading_segment_margin;
-                let show_collapsed_hint_lines =
-                    running_hint_segment_for_layout(paint.layout) == Some(i);
                 let clip_theme = paint.theme.without_math_graphics();
                 let clip_key = ClippedSegmentCacheKey::new(
                     paint.rows,
@@ -451,7 +445,6 @@ fn paint_visible_transcript_segments(
                     paint.verbosity,
                     &clip_theme,
                     add_margin,
-                    show_collapsed_hint_lines,
                     paint
                         .layout
                         .render_key
@@ -476,7 +469,6 @@ fn paint_visible_transcript_segments(
                         &clip_theme,
                         paint.verbosity,
                         add_margin,
-                        show_collapsed_hint_lines,
                         paint
                             .layout
                             .render_key
@@ -518,7 +510,6 @@ fn paint_visible_transcript_segments(
                     paint.theme,
                     paint.verbosity,
                     i > 0 || paint.extras.leading_segment_margin,
-                    running_hint_segment_for_layout(paint.layout) == Some(i),
                     paint
                         .layout
                         .render_key
@@ -769,11 +760,6 @@ fn build_full_layout(
     extras: TranscriptRenderExtras<'_>,
 ) -> TranscriptLayout {
     let segments = build_transcript_segments_with_extras(rows, extras);
-    let running_hint_segment = latest_running_transcript_hint_segment(
-        rows,
-        &segments,
-        render_key.show_running_transcript_hints,
-    );
     let seg_heights = measure_layout_segments(
         rows,
         row_revisions,
@@ -782,7 +768,6 @@ fn build_full_layout(
         cache,
         extras,
         &render_key,
-        running_hint_segment,
     );
     TranscriptLayout::new(
         render_key,
@@ -790,7 +775,6 @@ fn build_full_layout(
         row_signatures,
         segments,
         seg_heights,
-        running_hint_segment,
     )
 }
 
@@ -858,7 +842,6 @@ fn try_live_activity_update_layout(
             extras,
             &layout.render_key,
             segment_idx,
-            layout.running_hint_segment == Some(segment_idx),
         );
         layout.seg_heights[segment_idx] = height;
     }
@@ -877,8 +860,7 @@ fn try_append_layout(
     cache: &mut TranscriptMeasureCache,
     extras: TranscriptRenderExtras<'_>,
 ) -> Option<TranscriptLayout> {
-    if previous.render_key.show_running_transcript_hints
-        || previous.row_count >= rows.len()
+    if previous.row_count >= rows.len()
         || row_signatures.len() != rows.len()
         || !row_signatures
             .get(..previous.row_count)?
@@ -908,7 +890,6 @@ fn try_append_layout(
             extras,
             &layout.render_key,
             segment_idx,
-            false,
         ));
     }
 
@@ -963,7 +944,6 @@ fn try_tail_revision_update_layout(
         extras,
         &layout.render_key,
         segment_idx,
-        false,
     );
     layout.transcript_revision = transcript_revision;
     layout.row_signatures = row_signatures.to_vec();
@@ -980,7 +960,6 @@ fn measure_layout_segments(
     cache: &mut TranscriptMeasureCache,
     extras: TranscriptRenderExtras<'_>,
     render_key: &TranscriptLayoutRenderKey,
-    running_hint_segment: Option<usize>,
 ) -> Vec<u16> {
     segments
         .iter()
@@ -995,7 +974,6 @@ fn measure_layout_segments(
                 extras,
                 render_key,
                 idx,
-                running_hint_segment == Some(idx),
             )
         })
         .collect()
@@ -1010,7 +988,6 @@ fn measure_one_layout_segment(
     extras: TranscriptRenderExtras<'_>,
     render_key: &TranscriptLayoutRenderKey,
     segment_idx: usize,
-    show_collapsed_hint_lines: bool,
 ) -> u16 {
     let scratch_rect = Rect {
         x: 0,
@@ -1029,7 +1006,6 @@ fn measure_one_layout_segment(
         render_key.verbosity,
         segment_idx > 0 || render_key.leading_segment_margin,
         cache,
-        show_collapsed_hint_lines,
         render_key.latest_visible_thinking_block_id.as_deref(),
         extras,
     )
@@ -1077,8 +1053,4 @@ fn offset_segment(segment: TranscriptSegment, offset: usize) -> TranscriptSegmen
                 .collect(),
         },
     }
-}
-
-fn running_hint_segment_for_layout(layout: &TranscriptLayout) -> Option<usize> {
-    layout.running_hint_segment
 }

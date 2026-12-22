@@ -413,10 +413,6 @@ pub fn project_collapsed_read_search(
         mcp_call_count,
         bash_count,
     );
-    let hint_lines = compute_incoming_hint(input)
-        .map(|hint| crate::display_path::display_path(&hint).into_owned())
-        .map(|hint| split_hint_lines(&hint, &compute_shell_progress_suffix(input)))
-        .unwrap_or_default();
     let hook_summary = input.hook_total_ms.filter(|ms| *ms > 0).map(|ms| {
         format!(
             "Ran {} PreToolUse {} ({})",
@@ -446,7 +442,7 @@ pub fn project_collapsed_read_search(
             summary_text,
             show_ellipsis: input.is_active_group,
             show_expand_hint: true,
-            hint_lines,
+            hint_lines: Vec::new(),
             min_hint_display_ms: MIN_HINT_DISPLAY_MS,
             hook_summary,
         }),
@@ -707,138 +703,6 @@ fn build_summary_text(
     parts.join(", ")
 }
 
-fn compute_incoming_hint(input: &CollapsedReadSearchInput) -> Option<String> {
-    let mut incoming_hint = input
-        .latest_display_hint
-        .clone()
-        .and_then(non_blank_string)
-        .or_else(|| {
-            input
-                .read_file_paths
-                .iter()
-                .rev()
-                .find_map(|path| non_blank_string(path.clone()))
-        })
-        .or_else(|| {
-            input
-                .search_args
-                .iter()
-                .rev()
-                .find_map(|arg| non_blank_string(arg.clone()).map(|arg| format!("\"{arg}\"")))
-        });
-
-    if input.is_active_group {
-        for tool_use_id in &input.tool_use_ids {
-            if !input.in_progress_tool_use_ids.contains(tool_use_id) {
-                continue;
-            }
-            let Some(progress) = input
-                .latest_progress_updates
-                .iter()
-                .find(|progress| progress.tool_use_id == *tool_use_id)
-            else {
-                continue;
-            };
-            if let CollapsedProgressUpdateKind::ReplToolCallStart {
-                tool_name,
-                command,
-                pattern,
-                file_path,
-            } = &progress.kind
-            {
-                incoming_hint = file_path
-                    .clone()
-                    .and_then(non_blank_string)
-                    .or_else(|| {
-                        pattern
-                            .clone()
-                            .and_then(non_blank_string)
-                            .map(|pattern| format!("\"{pattern}\""))
-                    })
-                    .or_else(|| command.clone().and_then(non_blank_string))
-                    .or_else(|| non_blank_string(tool_name.clone()));
-            }
-        }
-    }
-
-    incoming_hint
-}
-
-fn non_blank_string(value: String) -> Option<String> {
-    if value.trim().is_empty() {
-        None
-    } else {
-        Some(value)
-    }
-}
-
-fn compute_shell_progress_suffix(input: &CollapsedReadSearchInput) -> String {
-    if !input.is_active_group {
-        return String::new();
-    }
-
-    let mut elapsed = None;
-    let mut lines = 0usize;
-    for tool_use_id in &input.tool_use_ids {
-        if !input.in_progress_tool_use_ids.contains(tool_use_id) {
-            continue;
-        }
-        let Some(progress) = input
-            .latest_progress_updates
-            .iter()
-            .find(|progress| progress.tool_use_id == *tool_use_id)
-        else {
-            continue;
-        };
-        let (candidate_elapsed, candidate_lines) = match progress.kind {
-            CollapsedProgressUpdateKind::BashProgress {
-                elapsed_time_seconds,
-                total_lines,
-            }
-            | CollapsedProgressUpdateKind::PowershellProgress {
-                elapsed_time_seconds,
-                total_lines,
-            } => (Some(elapsed_time_seconds), total_lines),
-            CollapsedProgressUpdateKind::ReplToolCallStart { .. } => (None, 0),
-        };
-        if let Some(candidate_elapsed) = candidate_elapsed {
-            if elapsed.is_none() || candidate_elapsed > elapsed.unwrap() {
-                elapsed = Some(candidate_elapsed);
-                lines = candidate_lines;
-            }
-        }
-    }
-
-    let Some(elapsed) = elapsed else {
-        return String::new();
-    };
-    if elapsed < 2 {
-        return String::new();
-    }
-    let time = format_duration_compact(elapsed * 1000);
-    if lines > 0 {
-        format!(
-            " ({time} · {lines} {})",
-            plural_word(lines, "line", "lines")
-        )
-    } else {
-        format!(" ({time})")
-    }
-}
-
-fn split_hint_lines(hint: &str, shell_progress_suffix: &str) -> Vec<String> {
-    let mut lines = hint
-        .lines()
-        .map(str::trim_end)
-        .filter(|line| !line.trim().is_empty())
-        .map(str::to_string)
-        .collect::<Vec<_>>();
-    if let Some(last) = lines.last_mut() {
-        last.push_str(shell_progress_suffix);
-    }
-    lines
-}
-
 fn push_summary_part(parts: &mut Vec<String>, verb: &str, body: String) {
     let verb = if parts.is_empty() {
         capitalize_ascii_first(verb)
@@ -1075,14 +939,15 @@ mod tests {
     }
 
     #[test]
-    fn active_hint_uses_repl_progress_and_shell_suffix() {
-        let mut input = base_input();
-        input.is_active_group = true;
-        input.raw_read_count = 1;
-        input.tool_use_ids = vec!["u1".into(), "u2".into()];
-        input.in_progress_tool_use_ids = HashSet::from(["u1".into(), "u2".into()]);
-        input.latest_display_hint = Some("old".into());
-        input.latest_progress_updates = vec![
+    fn summary_omits_under_header_hint_lines_for_active_and_inactive_groups() {
+        let mut active = base_input();
+        active.is_active_group = true;
+        active.raw_read_count = 1;
+        active.raw_bash_count = 2;
+        active.tool_use_ids = vec!["u1".into(), "u2".into()];
+        active.in_progress_tool_use_ids = HashSet::from(["u1".into(), "u2".into()]);
+        active.latest_display_hint = Some("$ python - <<'PY'\nprint(1)\nPY".into());
+        active.latest_progress_updates = vec![
             CollapsedProgressUpdate {
                 tool_use_id: "u1".into(),
                 kind: CollapsedProgressUpdateKind::ReplToolCallStart {
@@ -1101,49 +966,26 @@ mod tests {
             },
         ];
 
-        let output = project_collapsed_read_search(&input);
+        let output = project_collapsed_read_search(&active);
         let CollapsedReadSearchProjection::Summary(display) = output.projection else {
             panic!("expected summary");
         };
-        assert_eq!(display.hint_lines, vec!["src/lib.rs (5s · 12 lines)"]);
+        assert!(display.hint_lines.is_empty());
         assert_eq!(display.min_hint_display_ms, MIN_HINT_DISPLAY_MS);
-    }
 
-    #[test]
-    fn inactive_summary_keeps_latest_hint_until_caller_replaces_group() {
-        let mut input = base_input();
-        input.raw_search_count = 1;
-        input.latest_display_hint = Some("\"foo\"".into());
-        input.search_args = vec!["foo".into()];
+        let mut inactive = base_input();
+        inactive.raw_search_count = 1;
+        inactive.read_file_paths = vec!["src/lib.rs".into()];
+        inactive.latest_display_hint = Some("\"foo\"".into());
+        inactive.search_args = vec!["foo".into()];
 
-        let output = project_collapsed_read_search(&input);
+        let output = project_collapsed_read_search(&inactive);
         let CollapsedReadSearchProjection::Summary(display) = output.projection else {
             panic!("expected summary");
         };
-        assert_eq!(display.hint_lines, vec!["\"foo\""]);
+        assert!(display.hint_lines.is_empty());
         assert!(!display.show_loader);
         assert!(display.dim_summary);
-    }
-
-    #[test]
-    fn summary_hint_lines_skip_blank_rows() {
-        let mut input = base_input();
-        input.raw_read_count = 1;
-        input.read_file_paths = vec!["src/lib.rs".into()];
-        input.latest_display_hint = Some("\n\n".into());
-
-        let output = project_collapsed_read_search(&input);
-        let CollapsedReadSearchProjection::Summary(display) = output.projection else {
-            panic!("expected summary");
-        };
-        assert_eq!(display.hint_lines, vec!["src/lib.rs"]);
-
-        input.latest_display_hint = Some("first\n\nsecond\n".into());
-        let output = project_collapsed_read_search(&input);
-        let CollapsedReadSearchProjection::Summary(display) = output.projection else {
-            panic!("expected summary");
-        };
-        assert_eq!(display.hint_lines, vec!["first", "second"]);
     }
 
     #[test]

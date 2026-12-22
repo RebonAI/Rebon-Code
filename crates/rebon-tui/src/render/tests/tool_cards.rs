@@ -3243,8 +3243,12 @@ fn collapsed_run_renders_aggregated_summary_with_ctrl_o_hint() {
         snap.contains("(Ctrl+O to expand)"),
         "missing inline expand hint: {snap:?}"
     );
-    // Latest hint line appears below the summary with `⎿` gutter.
-    assert!(snap.contains("⎿"), "missing hint gutter: {snap:?}");
+    // Collapsed summary stays on its own line without `⎿` hint rows underneath.
+    assert_eq!(used, 1, "collapsed summary should occupy 1 row: {snap:?}");
+    assert!(
+        !snap.contains("⎿"),
+        "collapsed summary must not render hint gutter rows: {snap:?}"
+    );
     // Per-tool card headers should NOT appear — the run is collapsed.
     assert!(
         !snap.contains("● Grep"),
@@ -3812,8 +3816,8 @@ fn thinking_between_streaming_tool_uses_preserves_collapse_run() {
         "the standalone thinking and collapsed summary should each remain expandable: {snap:?}"
     );
     assert!(
-        snap.contains("rebon/**"),
-        "latest collapsed hint should remain visible: {snap:?}"
+        !snap.contains("rebon/**") && !snap.contains('⎿'),
+        "collapsed summary must not render under-header hint lines: {snap:?}"
     );
     // Per-tool cards must not survive the collapse.
     assert!(
@@ -3857,8 +3861,8 @@ fn thinking_after_streaming_collapsed_group_is_absorbed_immediately() {
         "collapsed read group missing: {snap:?}"
     );
     assert!(
-        snap.contains("src/b.rs"),
-        "latest read hint should remain visible: {snap:?}"
+        !snap.contains("src/b.rs") && !snap.contains('⎿'),
+        "collapsed read group must not render under-header hint lines: {snap:?}"
     );
     assert!(
         !snap.contains("post-read reasoning"),
@@ -4275,8 +4279,12 @@ fn normal_mode_expands_lifecycle_mixed_collapsed_streaming_group() {
         "compact collapsed group should show expansion hint: {compact_snap:?}"
     );
     assert!(
-        compact_snap.contains("Cargo.toml") || compact_snap.contains("needle"),
-        "compact collapsed group should show summary or hint context: {compact_snap:?}"
+        compact_snap.contains("Searching for 1 pattern, reading 1 file"),
+        "compact collapsed group should show summary wording: {compact_snap:?}"
+    );
+    assert!(
+        !compact_snap.contains('⎿'),
+        "compact collapsed group should not render hint rows: {compact_snap:?}"
     );
 
     let mut normal_buf = new_buf(100, 14);
@@ -5609,7 +5617,7 @@ fn committed_collapsed_group_uses_past_tense_and_omits_per_tool_cards() {
 }
 
 #[test]
-fn streaming_collapsed_hint_lines_only_render_for_latest_segment() {
+fn streaming_collapsed_groups_omit_under_header_hint_lines() {
     let mut overlay = StreamingOverlay::new();
     overlay.upsert_streaming_tool_use(streaming_tool(
         "t1",
@@ -5663,83 +5671,17 @@ fn streaming_collapsed_hint_lines_only_render_for_latest_segment() {
         "text divider should render between groups: {snap:?}"
     );
     assert!(
-        snap.contains("new.rs"),
-        "latest collapsed segment should render its under-header hint: {snap:?}"
+        !snap.contains("old.rs") && !snap.contains("new.rs"),
+        "collapsed groups should omit under-header path hints: {snap:?}"
     );
     assert!(
-        !snap.contains("old.rs"),
-        "earlier collapsed segment hint should be replaced: {snap:?}"
-    );
-    assert_eq!(
-        snap.matches("⎿").count(),
-        1,
-        "only the latest collapsed segment should have a hint gutter: {snap:?}"
+        !snap.contains("⎿"),
+        "collapsed groups should not render hint gutters: {snap:?}"
     );
 }
 
 #[test]
-fn streaming_collapsed_hint_lines_render_when_latest_visible_segment_is_collapsed() {
-    let mut overlay = StreamingOverlay::new();
-    overlay.upsert_streaming_tool_use(streaming_tool(
-        "t1",
-        "Grep",
-        ToolKind::Search,
-        ToolCallStatus::Completed,
-        vec![("pattern", json!("old-pattern"))],
-    ));
-    overlay.upsert_streaming_tool_use(streaming_tool(
-        "t2",
-        "Read",
-        ToolKind::Read,
-        ToolCallStatus::Completed,
-        vec![("file_path", json!("old.rs"))],
-    ));
-    overlay.append_streaming_text("assistant text splits groups");
-    overlay.upsert_streaming_tool_use(streaming_tool(
-        "t3",
-        "Grep",
-        ToolKind::Search,
-        ToolCallStatus::Completed,
-        vec![("pattern", json!("new-pattern"))],
-    ));
-    overlay.upsert_streaming_tool_use(streaming_tool(
-        "t4",
-        "Read",
-        ToolKind::Read,
-        ToolCallStatus::Completed,
-        vec![("file_path", json!("new.rs"))],
-    ));
-
-    let mut buf = new_buf(120, 16);
-    render_streaming_overlay(
-        &overlay,
-        Rect::new(0, 0, 120, 16),
-        &mut buf,
-        &RenderTheme::plain(),
-        ToolOutputVerbosity::Compact,
-    );
-    let snap = (0..16)
-        .map(|y| row_text(&buf, y))
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    assert!(
-        snap.contains("new.rs"),
-        "latest collapsed segment should render its under-header hint: {snap:?}"
-    );
-    assert!(
-        !snap.contains("old.rs"),
-        "earlier collapsed segment hint should be replaced: {snap:?}"
-    );
-    assert_eq!(
-        snap.matches("⎿").count(),
-        1,
-        "only the latest visible collapsed segment should have a hint gutter: {snap:?}"
-    );
-}
-
-#[test]
-fn streaming_collapsed_hint_lines_persist_after_later_assistant_text() {
+fn streaming_collapsed_group_before_assistant_text_omits_hint_lines() {
     let mut overlay = StreamingOverlay::new();
     overlay.upsert_streaming_tool_use(streaming_tool(
         "t1",
@@ -5786,16 +5728,13 @@ fn streaming_collapsed_hint_lines_persist_after_later_assistant_text() {
         "later assistant text should render: {snap:?}"
     );
     assert!(
-        snap.contains("crates/rebon-tui/src/render.rs"),
-        "latest collapsed hint should persist after later assistant text: {snap:?}"
+        !snap.contains("crates/rebon-tui/src/render.rs")
+            && !snap.contains("crates/rebon-tui/src/streaming.rs"),
+        "collapsed group should not render under-header file hints: {snap:?}"
     );
     assert!(
-        !snap.contains("crates/rebon-tui/src/streaming.rs"),
-        "only the latest read hint should render: {snap:?}"
-    );
-    assert!(
-        snap.contains("⎿"),
-        "collapsed group followed by assistant text should keep the hint gutter: {snap:?}"
+        !snap.contains("⎿"),
+        "collapsed group followed by assistant text should not render hint gutter: {snap:?}"
     );
 }
 
@@ -6059,69 +5998,13 @@ fn running_turn_keeps_collapsed_thinking_out_of_reasoning_groups() {
     assert!(!snap.contains("Reasoning ("), "{snap:?}");
     assert!(!snap.contains("first reasoning"), "{snap:?}");
     assert!(!snap.contains("second reasoning"), "{snap:?}");
-    assert!(snap.contains("src/latest.rs"), "{snap:?}");
-    assert_eq!(snap.matches('⎿').count(), 1, "{snap:?}");
+    assert!(snap.contains("Read 2 files"), "{snap:?}");
+    assert!(!snap.contains("src/latest.rs"), "{snap:?}");
+    assert!(!snap.contains('⎿'), "{snap:?}");
 }
 
 #[test]
-fn running_turn_shows_latest_committed_collapsed_hint_lines() {
-    use crate::state::{reducer, Action};
-    let mut s = AppState::new();
-    reducer(&mut s, Action::Commit(user("u0", "please inspect files")));
-    reducer(
-        &mut s,
-        Action::Commit(assistant_tool_uses(
-            "a1",
-            vec![
-                ("toolu_1", "Grep", json!({ "pattern": "old-pattern" })),
-                ("toolu_2", "Read", json!({ "file_path": "old.rs" })),
-            ],
-        )),
-    );
-    reducer(
-        &mut s,
-        Action::Commit(user_tool_results(
-            "u1",
-            vec![
-                ("toolu_1", "matches for old-pattern", None),
-                ("toolu_2", "contents of old.rs", None),
-            ],
-        )),
-    );
-
-    let mut buf = new_buf(120, 12);
-    let mut cache = TranscriptMeasureCache::new();
-    render_transcript_cached_with_running_hints(
-        &s,
-        Rect::new(0, 0, 120, 12),
-        &mut buf,
-        &RenderTheme::plain(),
-        0,
-        ToolOutputVerbosity::Compact,
-        0,
-        None,
-        &mut cache,
-        true,
-        TranscriptRenderExtras::empty(),
-    );
-    let snap = all_text(&buf);
-
-    assert!(
-        snap.contains("Searched for 1 pattern, read 1 file"),
-        "collapsed running-turn header should remain visible: {snap:?}"
-    );
-    assert!(
-        snap.contains("old.rs"),
-        "latest committed collapsed group should show hint while turn is running: {snap:?}"
-    );
-    assert!(
-        snap.contains("⎿"),
-        "running committed collapsed group should render hint gutter: {snap:?}"
-    );
-}
-
-#[test]
-fn running_turn_hint_cache_switches_off_when_idle() {
+fn running_turn_committed_collapsed_group_omits_hint_lines_and_keeps_stable_height() {
     use crate::state::{reducer, Action};
     let mut s = AppState::new();
     reducer(&mut s, Action::Commit(user("u0", "please inspect files")));
@@ -6147,11 +6030,11 @@ fn running_turn_hint_cache_switches_off_when_idle() {
     );
 
     let mut cache = TranscriptMeasureCache::new();
-    let mut with_hint = new_buf(120, 12);
-    render_transcript_cached_with_running_hints(
+    let mut running = new_buf(120, 12);
+    let running_res = render_transcript_cached_with_running_hints(
         &s,
         Rect::new(0, 0, 120, 12),
-        &mut with_hint,
+        &mut running,
         &RenderTheme::plain(),
         0,
         ToolOutputVerbosity::Compact,
@@ -6161,10 +6044,23 @@ fn running_turn_hint_cache_switches_off_when_idle() {
         true,
         TranscriptRenderExtras::empty(),
     );
-    assert!(all_text(&with_hint).contains("old.rs"));
+    let running_snap = all_text(&running);
+
+    assert!(
+        running_snap.contains("Searched for 1 pattern, read 1 file"),
+        "collapsed running-turn header should remain visible: {running_snap:?}"
+    );
+    assert!(
+        !running_snap.contains("old.rs"),
+        "committed collapsed group should not render under-header hint while running: {running_snap:?}"
+    );
+    assert!(
+        !running_snap.contains("⎿"),
+        "committed collapsed group should not render hint gutter while running: {running_snap:?}"
+    );
 
     let mut idle = new_buf(120, 12);
-    render_transcript_cached_with_running_hints(
+    let idle_res = render_transcript_cached_with_running_hints(
         &s,
         Rect::new(0, 0, 120, 12),
         &mut idle,
@@ -6177,16 +6073,13 @@ fn running_turn_hint_cache_switches_off_when_idle() {
         false,
         TranscriptRenderExtras::empty(),
     );
-    let snap = all_text(&idle);
+    let idle_snap = all_text(&idle);
 
-    assert!(
-        !snap.contains("old.rs"),
-        "cached hinted height must not leak after the turn stops: {snap:?}"
+    assert_eq!(
+        running_res.total_lines, idle_res.total_lines,
+        "running vs idle height should stay identical without hint rows"
     );
-    assert!(
-        !snap.contains("⎿"),
-        "cached hinted render must not leak hint gutter after the turn stops: {snap:?}"
-    );
+    assert_eq!(running_snap, idle_snap);
 }
 
 #[test]
@@ -6373,4 +6266,115 @@ fn argumentless_tool_header_does_not_repeat_its_own_name() {
             "{verbosity:?}: {snap}"
         );
     }
+}
+
+#[test]
+fn collapsed_multiline_bash_heredoc_group_stays_single_summary_line_until_expanded() {
+    let heredoc = "python - <<'PY'\n\
+import zipfile, sys\n\
+p='./_inbox/package.zip'\n\
+with zipfile.ZipFile(p) as z:\n\
+    for i, n in enumerate(z.namelist()):\n\
+        print(i, repr(n), z.getinfo(n).file_size)\n\
+PY";
+
+    let mut overlay = StreamingOverlay::new();
+    overlay.upsert_streaming_tool_use(streaming_tool(
+        "t1",
+        "Bash",
+        ToolKind::Execute,
+        ToolCallStatus::Completed,
+        vec![("command", json!("python -c 'print(1)'"))],
+    ));
+    overlay.upsert_streaming_tool_use(streaming_tool(
+        "t2",
+        "Bash",
+        ToolKind::Execute,
+        ToolCallStatus::InProgress,
+        vec![("command", json!(heredoc))],
+    ));
+
+    let mut compact_buf = new_buf(120, 12);
+    let compact_used = render_streaming_overlay(
+        &overlay,
+        Rect::new(0, 0, 120, 12),
+        &mut compact_buf,
+        &RenderTheme::plain(),
+        ToolOutputVerbosity::Compact,
+    );
+    let compact_snap = all_rows(&compact_buf).join("\n");
+
+    assert_eq!(
+        compact_used, 1,
+        "multiline bash group must collapse to 1 summary row: {compact_snap:?}"
+    );
+    assert!(
+        compact_snap.contains("Running 2 bash commands… (Ctrl+O to expand)"),
+        "{compact_snap:?}"
+    );
+    assert!(
+        !compact_snap.contains('⎿'),
+        "collapsed multiline bash group must not render `⎿` hint lines: {compact_snap:?}"
+    );
+    assert!(
+        !compact_snap.contains("import zipfile"),
+        "multiline bash script leaked into compact summary: {compact_snap:?}"
+    );
+
+    let mut verbose_buf = new_buf(120, 20);
+    render_streaming_overlay(
+        &overlay,
+        Rect::new(0, 0, 120, 20),
+        &mut verbose_buf,
+        &RenderTheme::plain(),
+        ToolOutputVerbosity::Verbose,
+    );
+    let verbose_snap = all_rows(&verbose_buf).join("\n");
+    assert!(
+        verbose_snap.contains("Bash (python - <<'PY'"),
+        "Ctrl+O verbose mode should still expand the bash cards: {verbose_snap:?}"
+    );
+}
+
+#[test]
+fn single_long_powershell_header_folds_to_three_lines_in_compact_mode() {
+    let long_cmd = "Get-ChildItem -Recurse -File | Where-Object { $_.Extension -in '.rs','.toml','.md' } | Select-Object FullName, Length, LastWriteTime | Sort-Object Length -Descending | Format-Table -AutoSize";
+    let mut overlay = StreamingOverlay::new();
+    overlay.upsert_streaming_tool_use(streaming_tool(
+        "ps-1",
+        "PowerShell",
+        ToolKind::Execute,
+        ToolCallStatus::InProgress,
+        vec![("command", json!(long_cmd))],
+    ));
+
+    let mut compact_buf = new_buf(40, 12);
+    let compact_used = render_streaming_overlay(
+        &overlay,
+        Rect::new(0, 0, 40, 12),
+        &mut compact_buf,
+        &RenderTheme::plain(),
+        ToolOutputVerbosity::Compact,
+    );
+    let compact_rows = all_rows(&compact_buf);
+    assert_eq!(
+        compact_used, 3,
+        "long PowerShell header should fold to 3 lines in compact mode: {compact_rows:?}"
+    );
+    assert!(compact_rows[0].contains("PowerShell (Get-ChildItem"));
+    assert_eq!(compact_rows[1].trim(), "…");
+    assert!(compact_rows[2].contains("-AutoSize)"));
+
+    let mut verbose_buf = new_buf(40, 12);
+    let verbose_used = render_streaming_overlay(
+        &overlay,
+        Rect::new(0, 0, 40, 12),
+        &mut verbose_buf,
+        &RenderTheme::plain(),
+        ToolOutputVerbosity::Verbose,
+    );
+    assert!(
+        verbose_used > 3,
+        "verbose mode should show the full wrapped PowerShell header"
+    );
 }

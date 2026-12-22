@@ -1489,7 +1489,7 @@ pub(super) fn render_streaming_tool_use_with_content(
     // Render the header row (always shown) via its own gutter call so
     // the body block below can own a `⎿` glyph without fighting the
     // single-paragraph wrap used by the legacy all-in-one path.
-    let header_lines = if name == "Bash" {
+    let header_lines = if matches!(name, "Bash" | "PowerShell") {
         let wrapped = hard_wrap_text_lines(
             std::slice::from_ref(&header_text),
             area.width.saturating_sub(GUTTER).max(1),

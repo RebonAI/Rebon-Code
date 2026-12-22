@@ -619,23 +619,16 @@ pub(super) fn render_collapsed_read_search_display(
     buf: &mut Buffer,
     theme: &RenderTheme,
     verbosity: ToolOutputVerbosity,
-    show_hint_lines: bool,
     any_failed: bool,
     any_in_progress: bool,
 ) -> u16 {
-    let height = measure_collapsed_read_search_display_height(
-        display,
-        area.width,
-        verbosity,
-        show_hint_lines,
-    );
+    let height = measure_collapsed_read_search_display_height(display, area.width, verbosity);
     render_collapsed_read_search_display_bounded(
         display,
         area,
         buf,
         theme,
         verbosity,
-        show_hint_lines,
         any_failed,
         any_in_progress,
         true,
@@ -647,7 +640,6 @@ pub(super) fn measure_collapsed_read_search_display_height(
     display: &CollapsedReadSearchDisplay,
     width: u16,
     verbosity: ToolOutputVerbosity,
-    show_hint_lines: bool,
 ) -> u16 {
     if width == 0 {
         return 0;
@@ -655,19 +647,7 @@ pub(super) fn measure_collapsed_read_search_display_height(
 
     let summary_line = collapsed_read_search_summary_line(display, verbosity);
     let content_width = width.saturating_sub(GUTTER).max(1);
-    let mut consumed = wrap_height_visible(&summary_line, content_width).max(1);
-
-    if show_hint_lines {
-        for hint in display
-            .hint_lines
-            .iter()
-            .filter(|hint| !hint.trim().is_empty())
-        {
-            consumed = consumed.saturating_add(wrap_height_visible(hint, content_width).max(1));
-        }
-    }
-
-    consumed
+    wrap_height_visible(&summary_line, content_width).max(1)
 }
 
 fn collapsed_read_search_summary_line(
@@ -693,7 +673,6 @@ fn render_collapsed_read_search_display_bounded(
     buf: &mut Buffer,
     theme: &RenderTheme,
     verbosity: ToolOutputVerbosity,
-    show_hint_lines: bool,
     any_failed: bool,
     any_in_progress: bool,
     clip_to_area: bool,
@@ -711,7 +690,7 @@ fn render_collapsed_read_search_display_bounded(
     let gutter_style = tool_gutter_style(theme, any_failed, any_in_progress);
     let gutter_glyph = tool_gutter_glyph(theme, any_failed, any_in_progress);
 
-    let mut consumed = render_gutter_lines(
+    let consumed = render_gutter_lines(
         vec![Line::from(Span::styled(summary_line.clone(), header_style))],
         &summary_line,
         gutter_glyph,
@@ -719,33 +698,6 @@ fn render_collapsed_read_search_display_bounded(
         area,
         buf,
     );
-
-    if show_hint_lines {
-        for hint in display
-            .hint_lines
-            .iter()
-            .filter(|hint| !hint.trim().is_empty())
-        {
-            if consumed >= area.height {
-                break;
-            }
-            let sub = Rect {
-                x: area.x,
-                y: area.y.saturating_add(consumed),
-                width: area.width,
-                height: area.height.saturating_sub(consumed),
-            };
-            let line = Line::from(Span::styled(hint.clone(), theme.thinking));
-            consumed = consumed.saturating_add(render_gutter_lines(
-                vec![line],
-                hint,
-                "⎿",
-                theme.assistant_prefix,
-                sub,
-                buf,
-            ));
-        }
-    }
 
     if clip_to_area {
         consumed.min(area.height)
@@ -755,8 +707,8 @@ fn render_collapsed_read_search_display_bounded(
 }
 
 /// Paint a run of `>= 2` consecutive collapsible tool uses as a single
-/// summary block (e.g. `Searching for 2 patterns, reading 1 file…
-/// (ctrl+o to expand)`) followed by the most recent `⎿ <hint>` line.
+/// summary line (e.g. `Searching for 2 patterns, reading 1 file…
+/// (ctrl+o to expand)`).
 ///
 /// Shares the summary wording with the committed read/search collapse
 /// ([`render_collapsed_read_search_display`]).
@@ -766,7 +718,6 @@ pub(super) fn render_collapsed_streaming_group(
     buf: &mut Buffer,
     theme: &RenderTheme,
     verbosity: ToolOutputVerbosity,
-    show_hint_lines: bool,
     show_expand_hint: bool,
 ) -> u16 {
     if area.height == 0 || area.width == 0 || tools.is_empty() {
@@ -817,7 +768,6 @@ pub(super) fn render_collapsed_streaming_group(
         buf,
         theme,
         verbosity,
-        show_hint_lines,
         any_failed,
         any_in_progress,
     )

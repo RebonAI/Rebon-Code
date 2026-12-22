@@ -158,7 +158,6 @@ pub(super) struct CollapsedMeasureKey {
     pub(super) len: usize,
     pub(super) revision_hash: u64,
     pub(super) width: u16,
-    pub(super) show_hint_lines: bool,
     /// The measured height includes a leading margin row when the group is
     /// the first segment, so the key must include `add_margin` too — mirrors
     /// the row-level `MeasureKey`. Without it a persisted cache could reuse a
@@ -172,7 +171,6 @@ impl CollapsedMeasureKey {
         indices: &[usize],
         row_revisions: &[u64],
         width: u16,
-        show_hint_lines: bool,
         add_margin: bool,
     ) -> Self {
         debug_assert!(!indices.is_empty());
@@ -183,7 +181,6 @@ impl CollapsedMeasureKey {
             len: indices.len(),
             revision_hash,
             width,
-            show_hint_lines,
             add_margin,
         }
     }
@@ -194,7 +191,6 @@ pub(super) struct TranscriptLayoutRenderKey {
     pub(super) width: u16,
     pub(super) verbosity: ToolOutputVerbosity,
     pub(super) divider_before_index: Option<usize>,
-    pub(super) show_running_transcript_hints: bool,
     pub(super) leading_segment_margin: bool,
     pub(super) render_thinking_only_rows: bool,
     pub(super) expand_thinking_rows: bool,
@@ -210,7 +206,6 @@ impl TranscriptLayoutRenderKey {
         width: u16,
         verbosity: ToolOutputVerbosity,
         divider_before_index: Option<usize>,
-        show_running_transcript_hints: bool,
         math_layout_enabled: bool,
         latest_visible_thinking_block_id: Option<String>,
         extras: TranscriptRenderExtras<'_>,
@@ -219,7 +214,6 @@ impl TranscriptLayoutRenderKey {
             width,
             verbosity,
             divider_before_index,
-            show_running_transcript_hints,
             math_layout_enabled,
             leading_segment_margin: extras.leading_segment_margin,
             render_thinking_only_rows: extras.render_thinking_only_rows,
@@ -236,14 +230,12 @@ impl TranscriptLayoutRenderKey {
         width: u16,
         verbosity: ToolOutputVerbosity,
         divider_before_index: Option<usize>,
-        show_running_transcript_hints: bool,
         math_layout_enabled: bool,
         extras: TranscriptRenderExtras<'_>,
     ) -> bool {
         self.width == width
             && self.verbosity == verbosity
             && self.divider_before_index == divider_before_index
-            && self.show_running_transcript_hints == show_running_transcript_hints
             && self.math_layout_enabled == math_layout_enabled
             && self.leading_segment_margin == extras.leading_segment_margin
             && self.render_thinking_only_rows == extras.render_thinking_only_rows
@@ -294,7 +286,6 @@ pub(super) struct TranscriptLayout {
     pub(super) segment_height_prefix: Vec<usize>,
     pub(super) total_msg_lines: usize,
     pub(super) divider_before_segment: Option<usize>,
-    pub(super) running_hint_segment: Option<usize>,
     pub(super) sticky_anchors: Vec<Option<TranscriptStickyAnchor>>,
 }
 
@@ -305,7 +296,6 @@ impl TranscriptLayout {
         row_signatures: Vec<TranscriptRowSignature>,
         segments: Vec<TranscriptSegment>,
         seg_heights: Vec<u16>,
-        running_hint_segment: Option<usize>,
     ) -> Self {
         let row_count = row_signatures.len();
         let mut layout = Self {
@@ -321,7 +311,6 @@ impl TranscriptLayout {
             segment_height_prefix: Vec::new(),
             total_msg_lines: 0,
             divider_before_segment: None,
-            running_hint_segment,
             sticky_anchors: Vec::new(),
         };
         layout.recompute_metrics();
@@ -437,7 +426,6 @@ pub(super) struct ClippedSegmentCacheKey {
     pub(super) supports_hyperlinks: bool,
     pub(super) math_display: u64,
     pub(super) add_margin: bool,
-    pub(super) show_collapsed_hint_lines: bool,
     pub(super) last_thinking_block_id: Option<String>,
     pub(super) live_activity_signature: u64,
     pub(super) render_thinking_only_rows: bool,
@@ -457,7 +445,6 @@ impl ClippedSegmentCacheKey {
         verbosity: ToolOutputVerbosity,
         theme: &RenderTheme,
         add_margin: bool,
-        show_collapsed_hint_lines: bool,
         last_thinking_block_id: Option<&str>,
         extras: TranscriptRenderExtras<'_>,
         render_time_ms: u64,
@@ -476,7 +463,6 @@ impl ClippedSegmentCacheKey {
             supports_hyperlinks: theme.supports_hyperlinks,
             math_display: theme.math_display.cache_discriminant(),
             add_margin,
-            show_collapsed_hint_lines,
             last_thinking_block_id: last_thinking_block_id.map(str::to_string),
             live_activity_signature: segment_live_agent_activity_signature(rows, segment, extras),
             render_thinking_only_rows: extras.render_thinking_only_rows,

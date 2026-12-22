@@ -11,7 +11,7 @@ pub use rebon_render::fold_rows::trailing_collapsible_tool_run_start;
 pub(super) use rebon_render::fold_rows::{
     async_agent_launch_only_assistant_tools, fold_rows, is_async_agent_launch_value, is_meta_user,
     is_thinking_only_assistant, message_has_non_tool_user_content, tool_only_assistant,
-    tool_result_only_user, transcript_segment_contains_collapsed, TranscriptSegment,
+    tool_result_only_user, TranscriptSegment,
 };
 
 /// The terminal's own entry: it holds the extras, and the fold wants the
@@ -21,28 +21,6 @@ pub(super) fn build_transcript_segments_with_extras(
     extras: TranscriptRenderExtras<'_>,
 ) -> Vec<TranscriptSegment> {
     fold_rows(rows, extras.render_thinking_only_rows)
-}
-
-pub(super) fn latest_running_transcript_hint_segment(
-    rows: &[Message],
-    segments: &[TranscriptSegment],
-    turn_running: bool,
-) -> Option<usize> {
-    if !turn_running {
-        return None;
-    }
-
-    let (idx, segment) = segments.iter().enumerate().next_back()?;
-    if !transcript_segment_contains_collapsed(segment) {
-        return None;
-    }
-
-    let latest_user_prompt = rows.iter().rposition(message_has_non_tool_user_content);
-    if latest_user_prompt.is_some_and(|row| segment.first() <= row) {
-        return None;
-    }
-
-    Some(idx)
 }
 
 fn hash_live_agent_tool_activity(
@@ -600,18 +578,9 @@ pub(super) fn render_committed_collapsed_group(
     theme: &RenderTheme,
     verbosity: ToolOutputVerbosity,
     add_margin: bool,
-    show_hint_lines: bool,
 ) -> u16 {
     render_committed_collapsed_group_with_expand_hint(
-        rows,
-        indices,
-        area,
-        buf,
-        theme,
-        verbosity,
-        add_margin,
-        show_hint_lines,
-        true,
+        rows, indices, area, buf, theme, verbosity, add_margin, true,
     )
 }
 
@@ -623,7 +592,6 @@ fn render_committed_collapsed_group_with_expand_hint(
     theme: &RenderTheme,
     verbosity: ToolOutputVerbosity,
     add_margin: bool,
-    show_hint_lines: bool,
     show_expand_hint: bool,
 ) -> u16 {
     if area.height == 0 || area.width == 0 || indices.is_empty() {
@@ -658,7 +626,6 @@ fn render_committed_collapsed_group_with_expand_hint(
         buf,
         theme,
         verbosity,
-        show_hint_lines,
         any_failed,
         false,
     )
@@ -671,7 +638,6 @@ pub(super) fn measure_committed_collapsed_group_height(
     width: u16,
     verbosity: ToolOutputVerbosity,
     add_margin: bool,
-    show_hint_lines: bool,
     show_expand_hint: bool,
 ) -> u16 {
     if width == 0 || indices.is_empty() {
@@ -683,10 +649,7 @@ pub(super) fn measure_committed_collapsed_group_height(
     };
     display.show_expand_hint &= show_expand_hint;
     consumed = consumed.saturating_add(measure_collapsed_read_search_display_height(
-        &display,
-        width,
-        verbosity,
-        show_hint_lines,
+        &display, width, verbosity,
     ));
     consumed
 }
@@ -755,7 +718,6 @@ pub(super) fn render_committed_thinking_group(
     theme: &RenderTheme,
     verbosity: ToolOutputVerbosity,
     add_margin: bool,
-    show_collapsed_hint_lines: bool,
     extras: TranscriptRenderExtras<'_>,
     now_ms: u64,
 ) -> u16 {
@@ -823,14 +785,7 @@ pub(super) fn render_committed_thinking_group(
         ));
     }
 
-    let latest_collapsed_segment = show_collapsed_hint_lines
-        .then(|| {
-            segments
-                .iter()
-                .rposition(transcript_segment_contains_collapsed)
-        })
-        .flatten();
-    for (segment_idx, segment) in segments.iter().enumerate() {
+    for segment in segments {
         if matches!(segment, TranscriptSegment::Single(idx) if is_thinking_only_assistant(&rows[*idx]))
         {
             continue;
@@ -844,21 +799,12 @@ pub(super) fn render_committed_thinking_group(
             width: area.width,
             height: area.height.saturating_sub(consumed),
         };
-        let child_show_collapsed_hint_lines = latest_collapsed_segment == Some(segment_idx);
         let used = match segment {
             TranscriptSegment::Collapsed { indices }
                 if verbosity == ToolOutputVerbosity::Compact =>
             {
                 render_committed_collapsed_group_with_expand_hint(
-                    rows,
-                    indices,
-                    sub,
-                    buf,
-                    theme,
-                    verbosity,
-                    true,
-                    child_show_collapsed_hint_lines,
-                    false,
+                    rows, indices, sub, buf, theme, verbosity, true, false,
                 )
             }
             _ => render_segment(
@@ -869,7 +815,6 @@ pub(super) fn render_committed_thinking_group(
                 theme,
                 verbosity,
                 true,
-                child_show_collapsed_hint_lines,
                 Some(THINKING_GROUP_SUPPRESSION_ID),
                 extras,
                 now_ms,
@@ -891,7 +836,6 @@ pub(super) fn measure_committed_thinking_group_height(
     verbosity: ToolOutputVerbosity,
     add_margin: bool,
     cache: &mut TranscriptMeasureCache,
-    show_collapsed_hint_lines: bool,
     extras: TranscriptRenderExtras<'_>,
 ) -> u16 {
     let mut thinking_blocks = Vec::new();
@@ -927,31 +871,17 @@ pub(super) fn measure_committed_thinking_group_height(
         }
     }
 
-    let latest_collapsed_segment = show_collapsed_hint_lines
-        .then(|| {
-            segments
-                .iter()
-                .rposition(transcript_segment_contains_collapsed)
-        })
-        .flatten();
-    for (segment_idx, segment) in segments.iter().enumerate() {
+    for segment in segments {
         if matches!(segment, TranscriptSegment::Single(idx) if is_thinking_only_assistant(&rows[*idx]))
         {
             continue;
         }
-        let child_show_collapsed_hint_lines = latest_collapsed_segment == Some(segment_idx);
         let used = match segment {
             TranscriptSegment::Collapsed { indices }
                 if verbosity == ToolOutputVerbosity::Compact =>
             {
                 measure_committed_collapsed_group_height(
-                    rows,
-                    indices,
-                    area.width,
-                    verbosity,
-                    true,
-                    child_show_collapsed_hint_lines,
-                    false,
+                    rows, indices, area.width, verbosity, true, false,
                 )
             }
             _ => measure_segment_height(
@@ -964,7 +894,6 @@ pub(super) fn measure_committed_thinking_group_height(
                 verbosity,
                 true,
                 cache,
-                child_show_collapsed_hint_lines,
                 Some(THINKING_GROUP_SUPPRESSION_ID),
                 extras,
             ),
@@ -1244,7 +1173,6 @@ pub(super) fn render_segment(
     theme: &RenderTheme,
     verbosity: ToolOutputVerbosity,
     add_margin: bool,
-    show_collapsed_hint_lines: bool,
     last_thinking_block_id: Option<&str>,
     extras: TranscriptRenderExtras<'_>,
     now_ms: u64,
@@ -1278,16 +1206,7 @@ pub(super) fn render_segment(
             now_ms,
         ),
         TranscriptSegment::ThinkingGroup { segments } => render_committed_thinking_group(
-            rows,
-            segments,
-            area,
-            buf,
-            theme,
-            verbosity,
-            add_margin,
-            show_collapsed_hint_lines,
-            extras,
-            now_ms,
+            rows, segments, area, buf, theme, verbosity, add_margin, extras, now_ms,
         ),
         TranscriptSegment::Collapsed { indices } if verbosity != ToolOutputVerbosity::Compact => {
             let mut consumed: u16 = 0;
@@ -1319,16 +1238,9 @@ pub(super) fn render_segment(
             }
             consumed
         }
-        TranscriptSegment::Collapsed { indices } => render_committed_collapsed_group(
-            rows,
-            indices,
-            area,
-            buf,
-            theme,
-            verbosity,
-            add_margin,
-            show_collapsed_hint_lines,
-        ),
+        TranscriptSegment::Collapsed { indices } => {
+            render_committed_collapsed_group(rows, indices, area, buf, theme, verbosity, add_margin)
+        }
     }
 }
 
@@ -1342,7 +1254,6 @@ pub(super) fn measure_segment_height(
     verbosity: ToolOutputVerbosity,
     add_margin: bool,
     cache: &mut TranscriptMeasureCache,
-    show_collapsed_hint_lines: bool,
     last_thinking_block_id: Option<&str>,
     extras: TranscriptRenderExtras<'_>,
 ) -> u16 {
@@ -1387,7 +1298,6 @@ pub(super) fn measure_segment_height(
             verbosity,
             add_margin,
             cache,
-            show_collapsed_hint_lines,
             extras,
         ),
         TranscriptSegment::Collapsed { indices } if verbosity != ToolOutputVerbosity::Compact => {
@@ -1412,25 +1322,13 @@ pub(super) fn measure_segment_height(
             consumed
         }
         TranscriptSegment::Collapsed { indices } => {
-            let key = CollapsedMeasureKey::new(
-                rows,
-                indices,
-                row_revisions,
-                area.width,
-                show_collapsed_hint_lines,
-                add_margin,
-            );
+            let key =
+                CollapsedMeasureKey::new(rows, indices, row_revisions, area.width, add_margin);
             if let Some(height) = cache.collapsed_group_heights.get(&key) {
                 return *height;
             }
             let height = measure_committed_collapsed_group_height(
-                rows,
-                indices,
-                area.width,
-                verbosity,
-                add_margin,
-                show_collapsed_hint_lines,
-                true,
+                rows, indices, area.width, verbosity, add_margin, true,
             );
             cache.collapsed_group_heights.insert(key, height);
             height
