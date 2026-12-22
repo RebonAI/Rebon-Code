@@ -52,7 +52,7 @@ env:
 
 jobs:
   verify:
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     # The long pole, and nothing was bounding it.
     timeout-minutes: 90
     steps:
@@ -197,7 +197,7 @@ jobs:
   test:
     needs: verify
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'pull_request'
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
