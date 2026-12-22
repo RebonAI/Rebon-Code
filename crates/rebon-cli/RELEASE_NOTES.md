@@ -8,6 +8,12 @@ Each section is a `## <version>` heading followed by one to four `- ` items.
 Keep every item within 36 columns: that is the narrowest the banner's notes
 column gets, and a longer line is cut off.
 
+## 1.37.1
+
+- Cordis & DSH moved to dsh feature
+- Leaner builds & marketplace pkgs
+- Keep plugin-host & mods-runtime
+
 ## 1.37.0
 
 - Append-only history for cache hits
