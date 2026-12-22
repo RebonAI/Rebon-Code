@@ -23,11 +23,15 @@
 //! answer to "what can this plugin do" should be readable without building
 //! anything.
 
+#[cfg(feature = "dsh")]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use rebon_plugin_package::PluginManifest;
-use rebon_types::{KernelPluginManifest, KernelPluginRoot};
+use rebon_types::KernelPluginManifest;
+#[cfg(feature = "dsh")]
+use rebon_types::KernelPluginRoot;
+#[cfg(feature = "dsh")]
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -78,6 +82,7 @@ pub fn plain_path(path: &Path) -> String {
         .replace('\\', "/")
 }
 
+#[cfg(feature = "dsh")]
 #[derive(Debug, Deserialize)]
 struct ManifestFile {
     #[allow(dead_code)]
@@ -85,12 +90,14 @@ struct ManifestFile {
     packages: BTreeMap<String, KernelPluginManifest>,
 }
 
-/// The table of what rebon declares for the packages it ships.
+/// The table of what rebon declares for the vendored DSH packages it ships.
+#[cfg(feature = "dsh")]
 #[derive(Clone, Debug, Default)]
 pub struct PayloadManifests {
     packages: BTreeMap<String, KernelPluginManifest>,
 }
 
+#[cfg(feature = "dsh")]
 impl PayloadManifests {
     /// Reads the table beside the composition runtime.
     ///
@@ -377,6 +384,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "dsh")]
     #[test]
     fn the_shipped_table_still_loads() {
         let table = PayloadManifests::load(

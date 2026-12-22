@@ -144,7 +144,7 @@ fn repo_relative(relative: &str) -> Option<PathBuf> {
     candidate.exists().then(|| candidate)
 }
 
-/// The plane's own scripts: the host, the composition loader and its root.
+/// The plane's own scripts: the host, the loader and its package root.
 pub fn plane_scripts() -> Result<PlaneScripts, String> {
     let host_script = rebon_plugin_supervisor::locate_host_script()
         .ok()
@@ -152,11 +152,19 @@ pub fn plane_scripts() -> Result<PlaneScripts, String> {
         .ok_or_else(|| {
             "no plugin host script; set REBON_PLUGIN_HOST_JS to an absolute cli.mjs".to_owned()
         })?;
+    #[cfg(feature = "dsh")]
     let loader = rebon_plugin_supervisor::locate_compose_loader()
         .ok()
         .or_else(|| repo_relative("runtimes/node/compose-runtime/src/index.mjs"))
         .ok_or_else(|| {
             "no composition loader; set REBON_COMPOSE_LOADER_JS to an absolute index.mjs".to_owned()
+        })?;
+    #[cfg(not(feature = "dsh"))]
+    let loader = rebon_plugin_supervisor::locate_mods_loader()
+        .ok()
+        .or_else(|| repo_relative("runtimes/node/mods-runtime/src/index.mjs"))
+        .ok_or_else(|| {
+            "no mods loader; set REBON_MODS_LOADER_JS to an absolute index.mjs".to_owned()
         })?;
     let compose_root = loader
         .parent()

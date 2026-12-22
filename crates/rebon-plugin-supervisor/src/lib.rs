@@ -107,7 +107,11 @@ use launch::{launch, HostInput, HostOutput, HostProcess, Launched};
 /// somewhere other than beside the executable.
 pub const HOST_SCRIPT_ENV: &str = "REBON_PLUGIN_HOST_JS";
 
-/// Where the composition loader is, when it is not next to the executable.
+/// Where the Claude Code mods loader is, when it is not next to the executable.
+pub const MODS_LOADER_ENV: &str = "REBON_MODS_LOADER_JS";
+
+/// Where the DSH/Cordis composition loader is, when it is not next to the executable.
+#[cfg(feature = "dsh")]
 pub const COMPOSE_LOADER_ENV: &str = "REBON_COMPOSE_LOADER_JS";
 
 /// How much of the host's stderr is kept for a failure message.
@@ -628,11 +632,36 @@ fn locate_shipped_script(relative: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-/// Where the composition loader lives.
+/// Where the Claude Code mods loader lives (`mods-runtime/src/index.mjs`).
 ///
-/// The same shape as [`locate_host_script`], and for the same reason: a
-/// deployed rebon carries these next to its executable, and a checkout points
-/// at them explicitly.
+/// The same shape as [`locate_host_script`]: a deployed rebon carries these
+/// next to its executable, and a checkout points at them explicitly.
+pub fn locate_mods_loader() -> Result<PathBuf, SupervisorError> {
+    if let Some(path) = std::env::var_os(MODS_LOADER_ENV) {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Err(SupervisorError::HostScript(format!(
+                "{MODS_LOADER_ENV} must be an absolute path, got {}",
+                path.display()
+            )));
+        }
+        if !path.is_file() {
+            return Err(SupervisorError::HostScript(format!(
+                "{MODS_LOADER_ENV} points at {}, which does not exist",
+                path.display()
+            )));
+        }
+        return Ok(path);
+    }
+    locate_shipped_script("mods-runtime/src/index.mjs").ok_or_else(|| {
+        SupervisorError::HostScript(format!(
+            "no mods loader found; set {MODS_LOADER_ENV} to an absolute index.mjs"
+        ))
+    })
+}
+
+/// Where the DSH/Cordis composition loader lives (`compose-runtime/src/index.mjs`).
+#[cfg(feature = "dsh")]
 pub fn locate_compose_loader() -> Result<PathBuf, SupervisorError> {
     if let Some(path) = std::env::var_os(COMPOSE_LOADER_ENV) {
         let path = PathBuf::from(path);
@@ -2581,11 +2610,8 @@ mod tests {
     #[test]
     fn a_rootless_exe_dir_yields_only_the_beside_candidate() {
         // A parentless directory has no Resources sibling to offer.
-        let candidates = shipped_script_candidates(Path::new("/"), "compose-runtime/src/index.mjs");
-        assert_eq!(
-            candidates,
-            vec![Path::new("/compose-runtime/src/index.mjs")]
-        );
+        let candidates = shipped_script_candidates(Path::new("/"), "mods-runtime/src/index.mjs");
+        assert_eq!(candidates, vec![Path::new("/mods-runtime/src/index.mjs")]);
     }
 
     #[test]

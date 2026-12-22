@@ -17,7 +17,9 @@ use crate::runtime::{
 use crate::session_handoff::{HandedBack, HeldCron, HeldKernelScopes, HeldSessionLoop};
 use crate::startup::SessionStartupParams;
 use rebon_acp::{DefaultHandler, ServerState};
-use rebon_acp_client::{AcpAgentBackend, TranscriptJournal, TranscriptSink};
+#[cfg(feature = "dsh")]
+use rebon_acp_client::TranscriptJournal;
+use rebon_acp_client::{AcpAgentBackend, TranscriptSink};
 use rebon_agent_core::model_router::{
     AgentModelRouter, ConfigurableModelRouter, ProviderModelRuntime, ProviderRuntimeResolver,
 };
@@ -300,6 +302,7 @@ fn runtime_cwd_path(overrides: &RuntimeOverride) -> PathBuf {
 /// wherever the composition runs. There used to be two other answers — an
 /// isolate on a thread here, or the same isolate in a spawned
 /// `rebon-kernel-host` — and both hosted that composition on V8.
+#[cfg(feature = "dsh")]
 pub fn kernel_loop_spawner() -> Arc<dyn rebon_plugin_host::loop_host::LoopHostSpawner> {
     let kernel = rebon_harness::kernel_bootstrap::process_kernel();
     Arc::new(rebon_plugin_host::kernel_loop_plane::PlaneLoopSpawner::new(
@@ -547,6 +550,7 @@ fn build_tui_session_agents(
     // the install hint, never a silent absence from this list).
     // Registered host-side under the `kernel:` prefix — never a
     // config `acpAgents` surface.
+    #[cfg(feature = "dsh")]
     {
         let config_dir = config_home_dir();
         for vendor in rebon_plugin_host::loop_host::KNOWN_LOOP_VENDORS {

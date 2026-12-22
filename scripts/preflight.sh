@@ -201,7 +201,7 @@ if [ -n "$node_bin" ] && [ "$("$node_bin" -p "process.versions.node" 2>/dev/null
     # `dot` for the same reason `cargo test` runs with `-q`: the default TAP
     # reporter narrates every passing assertion.
     "$node_bin" --test --test-reporter=dot runtimes/node/plugin-host/test/*.test.mjs
-    "$node_bin" --test --test-reporter=dot runtimes/node/compose-runtime/test/*.test.mjs
+    "$node_bin" --test --test-reporter=dot runtimes/node/mods-runtime/test/*.test.mjs
 else
     skip "node --test suites (CI runs them on Node $PINNED_NODE)"
 fi
@@ -211,9 +211,7 @@ fi
 say "the plugin plane on Verve"
 retry "rebon-plugin-protocol" cargo test -q -p rebon-plugin-protocol --locked
 retry "rebon-plugin-supervisor" cargo test -q -p rebon-plugin-supervisor --locked
-for suite in plugin_plane_e2e plugin_plane_loop_e2e kernel_loop_backend_plane kernel_mainline_deepseek_js plane_boot_failure_stands; do
-    retry "rebon-harness $suite" cargo test -q -p rebon-harness --test "$suite" --locked -- --test-threads=1
-done
+retry "rebon-harness plane_boot_failure_stands" cargo test -q -p rebon-harness --test plane_boot_failure_stands --locked -- --test-threads=1
 retry "rebon-code-runner" cargo test -q -p rebon-code-runner --locked -- --test-threads=1
 retry "rebon-kernel-seats kernel_code_mode_js" cargo test -q -p rebon-kernel-seats --test kernel_code_mode_js --locked
 for suite in kernel_seats_plane plane_unload mods_plane mods_container; do

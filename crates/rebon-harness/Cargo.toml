@@ -7,6 +7,10 @@ rust-version.workspace = true
 publish.workspace = true
 description = "In-process rebon agent session assembly: resolves a provider (rebon-config), builds the ModelClient middleware stack, and constructs an EngineQueryExecutor-backed session. Shared by rebon-cli (TUI/ACP) and the GPUI app via build_headless_session."
 
+[features]
+# Optional Cordis/DSH integration. Disabled by default in release builds.
+dsh = ["rebon-plugin-host/dsh"]
+
 [dependencies]
 rebon-kernel.workspace = true
 # The three crates split out of this one. The harness names all three

@@ -1,3 +1,4 @@
+#![cfg(feature = "dsh")]
 //! Upstream DeepSeek Harness packages, unchanged from npm, on rebon's plane.
 //!
 //! The sample bundle (`tests/fixtures/dsh-upstream`) names thirteen current

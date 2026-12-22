@@ -7,6 +7,10 @@ rust-version.workspace = true
 publish.workspace = true
 description = "Runs and supervises the plugin host — a Verve isolate, or a rebon-verve process for a contained one: epochs, in-flight accounting, fail-all on death, and explicit restart."
 
+[features]
+# Optional Cordis/DSH composition support. Off by default.
+dsh = ["rebon-verve-host/dsh"]
+
 [dependencies]
 rebon-plugin-protocol.workspace = true
 rebon-verve-host.workspace = true

@@ -12,6 +12,16 @@ default-run = "rebon"
 name = "rebon"
 path = "src/main.rs"
 
+[features]
+# Optional Cordis/DSH composition runtime and external vendor loops.
+# Disabled by default in release builds.
+dsh = [
+    "rebon-plugin-host/dsh",
+    "rebon-harness/dsh",
+    "rebon-session-runtime/dsh",
+    "rebon-slash-commands/dsh",
+]
+
 [dependencies]
 rebon-acp.workspace = true
 rebon-acp-client.workspace = true

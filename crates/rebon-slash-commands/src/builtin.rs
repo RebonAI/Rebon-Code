@@ -273,9 +273,17 @@ pub fn builtin_command_table() -> Vec<CommandSpec> {
             .kind(Panel),
         CommandSpec::new(
             "kernel",
-            "Run this session on rebon's native engine or an embedded kernel loop",
+            if cfg!(feature = "dsh") {
+                "Run this session on rebon's native engine or an embedded kernel loop"
+            } else {
+                "Inspect or reload kernel plugins"
+            },
         )
-        .hint("[rebon|dsh|pi|opencode|reload|list]")
+        .hint(if cfg!(feature = "dsh") {
+            "[rebon|dsh|pi|opencode|reload|list]"
+        } else {
+            "[rebon|plugins|reload|list]"
+        })
         .surfaces(Surfaces::TUI_ONLY.with(CONTROL))
         .kind(Session),
         CommandSpec::new("hosted", "Detach this session into a background worker")

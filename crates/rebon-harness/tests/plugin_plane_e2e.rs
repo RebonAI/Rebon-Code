@@ -1,3 +1,4 @@
+#![cfg(feature = "dsh")]
 //! The whole composition, on the plugin plane, from rebon's side.
 //!
 //! This is `kernel_compose_deepseek_js.rs` and `kernel_compose_dsh_tools_js.rs`
@@ -566,7 +567,9 @@ async fn the_marketplaces_dsh_packages_load_and_register_their_tools() {
         else {
             return;
         };
-        let package = repo().join("marketplace/plugins").join(id);
+        let package = repo()
+            .join("runtimes/node/compose-runtime/marketplace/plugins")
+            .join(id);
         let (declared_as, manifest) = read_package_manifest(&package.join(module))
             .expect("the package declares a kernel plugin");
         assert_eq!(declared_as, id);

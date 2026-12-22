@@ -1,3 +1,4 @@
+#![cfg(feature = "dsh")]
 //! A per-session agent loop, running on the plugin plane.
 //!
 //! `kernel_compose_agent_loop_js.rs` said over the new transport, and driven the

@@ -1,3 +1,4 @@
+#![cfg(feature = "dsh")]
 //! `/agent kernel:dsh` acceptance at the backend seam: a loop on the plugin
 //! plane drives one full tool turn through the [`AgentBackend`] contract — the
 //! same trait `AgentBackendSwitch` points a session at — with streamed

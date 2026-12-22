@@ -536,8 +536,10 @@ async fn build_acp_server_inner(
         declared: declared_agents,
         config_error: acp_config_error,
         projects_root: projects_root(),
+        #[cfg(feature = "dsh")]
         config_dir: crate::rebon_config::config_home_dir(),
         transcript_sink: Some(transcript_sink),
+        #[cfg(feature = "dsh")]
         kernel_spawner: crate::session::build::kernel_loop_spawner(),
     }));
     let handler = handler

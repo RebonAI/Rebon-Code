@@ -11,8 +11,11 @@
 //! Recognising `/kernel` in typed text stays with the other parsers, in
 //! the binary's `tui::runner::commands`.
 
-use rebon_agent_core::routing::{AgentCommandResult, SessionAgents, KERNEL_CAVEAT};
+#[cfg(feature = "dsh")]
+use rebon_agent_core::routing::KERNEL_CAVEAT;
+use rebon_agent_core::routing::{AgentCommandResult, SessionAgents};
 use rebon_config::LOCAL_AGENT_ID;
+#[cfg(feature = "dsh")]
 use rebon_plugin_host::loop_host::{
     describe_loop_host, loop_backend_id, loop_vendor, KNOWN_LOOP_VENDORS,
 };
@@ -203,56 +206,66 @@ pub fn handle_kernel_command(
             };
         }
     }
-    let Some(vendor) = loop_vendor(args) else {
-        let known = KNOWN_LOOP_VENDORS
-            .iter()
-            .map(|vendor| vendor.id)
-            .collect::<Vec<_>>()
-            .join(", ");
-        return AgentCommandResult {
-            text: format!("no kernel named `{args}` — known kernels: rebon, {known}"),
-            is_err: true,
+    #[cfg(feature = "dsh")]
+    {
+        let Some(vendor) = loop_vendor(args) else {
+            let known = KNOWN_LOOP_VENDORS
+                .iter()
+                .map(|vendor| vendor.id)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return AgentCommandResult {
+                text: format!("no kernel named `{args}` — known kernels: rebon, {known}"),
+                is_err: true,
+            };
         };
-    };
-    if !vendor.bundled {
-        return AgentCommandResult {
-            text: format!(
-                "`{}` holds a seat in the kernel roster, but its loop assembly is \
-                 not bundled in this build yet",
-                vendor.id
-            ),
-            is_err: true,
-        };
-    }
-    let backend_id = loop_backend_id(vendor.id);
-    if !agents.has_kernel_backend(&backend_id) {
-        return AgentCommandResult {
-            text: format!(
-                "`{id}` is not configured — add `kernelPlugins.loops.{id}` \
-                 (`{{\"provider\": …, \"model\": …}}`) to config.json, then start \
-                 a new session",
-                id = vendor.id
-            ),
-            is_err: true,
-        };
-    }
-
-    match agents.switch_to(&backend_id) {
-        Ok(label) => {
-            let mut text = format!("Session now runs on {label} (takes effect next turn).");
-            text.push_str(&format!("\n  {KERNEL_CAVEAT}"));
-            // Say where this session's turns will actually run, so the choice
-            // is verifiable at the moment it is made and not only in the log.
-            text.push_str(&format!("\n  host: {}", describe_loop_host()));
-            AgentCommandResult {
-                text,
-                is_err: false,
-            }
+        if !vendor.bundled {
+            return AgentCommandResult {
+                text: format!(
+                    "`{}` holds a seat in the kernel roster, but its loop assembly is \
+                     not bundled in this build yet",
+                    vendor.id
+                ),
+                is_err: true,
+            };
         }
-        Err(message) => AgentCommandResult {
-            text: message,
+        let backend_id = loop_backend_id(vendor.id);
+        if !agents.has_kernel_backend(&backend_id) {
+            return AgentCommandResult {
+                text: format!(
+                    "`{id}` is not configured — add `kernelPlugins.loops.{id}` \
+                     (`{{\"provider\": …, \"model\": …}}`) to config.json, then start \
+                     a new session",
+                    id = vendor.id
+                ),
+                is_err: true,
+            };
+        }
+
+        match agents.switch_to(&backend_id) {
+            Ok(label) => {
+                let mut text = format!("Session now runs on {label} (takes effect next turn).");
+                text.push_str(&format!("\n  {KERNEL_CAVEAT}"));
+                // Say where this session's turns will actually run, so the choice
+                // is verifiable at the moment it is made and not only in the log.
+                text.push_str(&format!("\n  host: {}", describe_loop_host()));
+                AgentCommandResult {
+                    text,
+                    is_err: false,
+                }
+            }
+            Err(message) => AgentCommandResult {
+                text: message,
+                is_err: true,
+            },
+        }
+    }
+    #[cfg(not(feature = "dsh"))]
+    {
+        AgentCommandResult {
+            text: format!("no kernel named `{args}` — known kernels: rebon"),
             is_err: true,
-        },
+        }
     }
 }
 
@@ -290,27 +303,34 @@ fn render_kernel_list(agents: &SessionAgents<rebon_acp_client::AcpAgentBackend>)
     let mut out = String::from("Kernels for this session:\n");
     let marker = if current == LOCAL_AGENT_ID { "*" } else { " " };
     out.push_str(&format!("{marker} rebon — Rebon (local engine, native)\n"));
-    for vendor in KNOWN_LOOP_VENDORS {
-        let backend_id = loop_backend_id(vendor.id);
-        let marker = if current.eq_ignore_ascii_case(&backend_id) {
-            "*"
-        } else {
-            " "
-        };
-        let status = if !vendor.bundled {
-            "assembly not bundled in this build yet".to_string()
-        } else if agents.has_kernel_backend(&backend_id) {
-            "configured".to_string()
-        } else {
-            format!("not configured (kernelPlugins.loops.{})", vendor.id)
-        };
-        out.push_str(&format!(
-            "{marker} {} — {}  [{}]\n",
-            vendor.id, vendor.label, status
-        ));
+    #[cfg(feature = "dsh")]
+    {
+        for vendor in KNOWN_LOOP_VENDORS {
+            let backend_id = loop_backend_id(vendor.id);
+            let marker = if current.eq_ignore_ascii_case(&backend_id) {
+                "*"
+            } else {
+                " "
+            };
+            let status = if !vendor.bundled {
+                "assembly not bundled in this build yet".to_string()
+            } else if agents.has_kernel_backend(&backend_id) {
+                "configured".to_string()
+            } else {
+                format!("not configured (kernelPlugins.loops.{})", vendor.id)
+            };
+            out.push_str(&format!(
+                "{marker} {} — {}  [{}]\n",
+                vendor.id, vendor.label, status
+            ));
+        }
+        out.push_str(&format!("\nHost: {}", describe_loop_host()));
+        out.push_str("\nUse /kernel <name> to switch; /kernel rebon returns to the native engine.");
     }
-    out.push_str(&format!("\nHost: {}", describe_loop_host()));
-    out.push_str("\nUse /kernel <name> to switch; /kernel rebon returns to the native engine.");
+    #[cfg(not(feature = "dsh"))]
+    {
+        out.push_str("\nUse /kernel plugins or /kernel reload to inspect or reload plugins.");
+    }
     out
 }
 
@@ -318,10 +338,14 @@ fn render_kernel_list(agents: &SessionAgents<rebon_acp_client::AcpAgentBackend>)
 mod tests {
     use super::*;
 
+    #[cfg(feature = "dsh")]
     use std::sync::Arc;
 
+    #[cfg(feature = "dsh")]
     use rebon_agent_core::{AgentBackend, LocalAgentBackend, StubPromptExecutor};
-    use rebon_harness::agent_assembly::test_support::{session_agents, session_agents_declared};
+    use rebon_harness::agent_assembly::test_support::session_agents;
+    #[cfg(feature = "dsh")]
+    use rebon_harness::agent_assembly::test_support::session_agents_declared;
 
     fn temp_root(name: &str) -> tempfile::TempDir {
         tempfile::Builder::new()
@@ -382,6 +406,7 @@ mod tests {
         assert_eq!(agents.current_id(), LOCAL_AGENT_ID);
     }
 
+    #[cfg(feature = "dsh")]
     #[test]
     fn kernel_switch_paths_answer_by_vendor_state() {
         let root = temp_root("kernel-states");

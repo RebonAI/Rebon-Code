@@ -743,30 +743,43 @@ pub async fn plugin_status(
         Err(problem) => (Vec::new(), Vec::new(), Some(problem)),
     };
 
-    let kernel_backends = agents.kernel_backend_ids();
-    let loops = rebon_plugin_host::loop_host::KNOWN_LOOP_VENDORS
-        .iter()
-        .map(|vendor| {
-            let backend_id = rebon_plugin_host::loop_host::loop_backend_id(vendor.id);
-            let config = rebon_plugin_host::kernel_loop_backend::KernelLoopConfig::for_vendor(
-                &config_dir,
-                vendor.id,
-            );
-            KernelLoopOption {
-                id: vendor.id.to_string(),
-                label: vendor.label.to_string(),
-                bundled: vendor.bundled,
-                configured: config.is_some(),
-                switchable: kernel_backends.contains(&backend_id),
-                provider: config.as_ref().map(|config| config.provider.clone()),
-                model: config.as_ref().map(|config| config.model.clone()),
-                backend_id,
-            }
-        })
-        .collect::<Vec<_>>();
+    #[cfg(feature = "dsh")]
+    let loops = {
+        let kernel_backends = agents.kernel_backend_ids();
+        rebon_plugin_host::loop_host::KNOWN_LOOP_VENDORS
+            .iter()
+            .map(|vendor| {
+                let backend_id = rebon_plugin_host::loop_host::loop_backend_id(vendor.id);
+                let config = rebon_plugin_host::kernel_loop_backend::KernelLoopConfig::for_vendor(
+                    &config_dir,
+                    vendor.id,
+                );
+                KernelLoopOption {
+                    id: vendor.id.to_string(),
+                    label: vendor.label.to_string(),
+                    bundled: vendor.bundled,
+                    configured: config.is_some(),
+                    switchable: kernel_backends.contains(&backend_id),
+                    provider: config.as_ref().map(|config| config.provider.clone()),
+                    model: config.as_ref().map(|config| config.model.clone()),
+                    backend_id,
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    #[cfg(not(feature = "dsh"))]
+    let loops: Vec<KernelLoopOption> = {
+        let _ = agents;
+        Vec::new()
+    };
+
+    #[cfg(feature = "dsh")]
+    let host = rebon_plugin_host::loop_host::describe_loop_host().to_string();
+    #[cfg(not(feature = "dsh"))]
+    let host = "on the plugin plane (Verve, in rebon)".to_string();
 
     PluginStatus {
-        host: rebon_plugin_host::loop_host::describe_loop_host().to_string(),
+        host,
         runtime: PluginRuntimeStatus {
             configured_plugins: runtime.configured_plugins,
             runtime: runtime.runtime.to_owned(),

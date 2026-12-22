@@ -38,11 +38,15 @@
 //! two tasks on one runtime), and a plane that refused because it lost that
 //! race would be a plugin that silently does not exist.
 
+#[cfg(feature = "dsh")]
 pub mod compose_patches;
 pub mod container;
+#[cfg(feature = "dsh")]
 pub mod kernel_loop_backend;
+#[cfg(feature = "dsh")]
 pub mod kernel_loop_plane;
 pub mod kernel_node_host;
+#[cfg(feature = "dsh")]
 pub mod loop_host;
 pub mod mods;
 pub mod plugin_boot;

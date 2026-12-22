@@ -40,10 +40,12 @@ pub struct SessionAgentRouterConfig {
     pub config_error: Option<String>,
     pub projects_root: PathBuf,
     /// Where `config.json` lives — the kernel loop vendors are read from it.
+    #[cfg(feature = "dsh")]
     pub config_dir: PathBuf,
     /// Mirrors journalled rows into the live transcript projection.
     pub transcript_sink: Option<rebon_acp_client::TranscriptSink>,
     /// Where a kernel loop runs.
+    #[cfg(feature = "dsh")]
     pub kernel_spawner: Arc<dyn rebon_plugin_host::loop_host::LoopHostSpawner>,
 }
 
@@ -84,6 +86,7 @@ pub struct SessionAgentRouter {
     /// The kernel loop vendors configured when the router was built, as
     /// `(backend id, label, config)`. Read once: the option list a client is
     /// shown has to match what a switch will accept.
+    #[cfg(feature = "dsh")]
     kernel_vendors: Vec<(
         String,
         &'static str,
@@ -110,6 +113,7 @@ impl rebon_agent_core::file_history::FileHistoryTracker for NoHistoryTracker {
 
 impl SessionAgentRouter {
     pub fn new(config: SessionAgentRouterConfig) -> Self {
+        #[cfg(feature = "dsh")]
         let kernel_vendors = rebon_plugin_host::loop_host::KNOWN_LOOP_VENDORS
             .iter()
             .filter_map(|vendor| {
@@ -130,6 +134,7 @@ impl SessionAgentRouter {
             .unwrap_or_else(|| "auto".to_string());
         Self {
             config,
+            #[cfg(feature = "dsh")]
             kernel_vendors,
             slots: Mutex::new(HashMap::new()),
             efforts: Mutex::new(HashMap::new()),
@@ -197,6 +202,7 @@ impl SessionAgentRouter {
                 .iter()
                 .map(|agent| (agent.id.clone(), agent.label.clone())),
         );
+        #[cfg(feature = "dsh")]
         values.extend(
             self.kernel_vendors
                 .iter()
@@ -206,11 +212,19 @@ impl SessionAgentRouter {
     }
 
     /// Ids of the kernel loop backends this router can run.
+    #[cfg_attr(not(feature = "dsh"), allow(dead_code))]
     pub fn kernel_backend_ids(&self) -> Vec<String> {
-        self.kernel_vendors
-            .iter()
-            .map(|(id, _, _)| id.clone())
-            .collect()
+        #[cfg(feature = "dsh")]
+        {
+            self.kernel_vendors
+                .iter()
+                .map(|(id, _, _)| id.clone())
+                .collect()
+        }
+        #[cfg(not(feature = "dsh"))]
+        {
+            Vec::new()
+        }
     }
 
     /// The agent a session's next turn runs on. A session this router has
@@ -226,7 +240,7 @@ impl SessionAgentRouter {
 
     /// The choices a session sees, with the current one marked.
     /// Only the tests reach the router this way; production asks the slot.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "dsh"))]
     pub fn choices(
         &self,
         session_id: &str,
@@ -256,6 +270,7 @@ impl SessionAgentRouter {
 
     fn build_slot(&self, session_id: &str, cwd: &str) -> SessionSlot {
         let switch = Arc::new(AgentBackendSwitch::new(self.config.local.clone()));
+        #[cfg_attr(not(feature = "dsh"), allow(unused_mut))]
         let mut agents = rebon_harness::agent_assembly::build_session_agents(
             self.config.declared.clone(),
             switch.clone(),
@@ -270,6 +285,7 @@ impl SessionAgentRouter {
             rebon_acp_client::always_write(),
         )
         .with_config_error(self.config.config_error.clone());
+        #[cfg(feature = "dsh")]
         for (backend_id, label, loop_config) in &self.kernel_vendors {
             let mut journal = rebon_acp_client::TranscriptJournal::new(
                 self.config.projects_root.clone(),
@@ -355,8 +371,10 @@ mod tests {
     use super::*;
     use rebon_agent_core::{LocalAgentBackend, StubPromptExecutor};
 
+    #[cfg(feature = "dsh")]
     struct NoLoops;
 
+    #[cfg(feature = "dsh")]
     #[async_trait]
     impl rebon_plugin_host::loop_host::LoopHostSpawner for NoLoops {
         async fn spawn(
@@ -374,12 +392,15 @@ mod tests {
             declared: Vec::new(),
             config_error: None,
             projects_root: config_dir.join("projects"),
+            #[cfg(feature = "dsh")]
             config_dir: config_dir.to_path_buf(),
             transcript_sink: None,
+            #[cfg(feature = "dsh")]
             kernel_spawner: Arc::new(NoLoops),
         })
     }
 
+    #[cfg(feature = "dsh")]
     #[test]
     fn a_session_starts_on_the_local_engine_and_remembers_a_switch() {
         let dir = tempfile::tempdir().unwrap();

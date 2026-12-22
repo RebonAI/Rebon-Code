@@ -129,7 +129,15 @@ fn node(program: &str, line: Vec<String>) -> ExitCode {
 
 /// What the runtime is given before the script runs.
 fn setup(runtime: &mut verve::Runtime) -> Result<(), String> {
-    cordis_verve::install(runtime).map(drop)
+    #[cfg(feature = "dsh")]
+    {
+        cordis_verve::install(runtime).map(drop)
+    }
+    #[cfg(not(feature = "dsh"))]
+    {
+        let _ = runtime;
+        Ok(())
+    }
 }
 
 /// Verve's `run`, with the PATH a run that grants everything is given.

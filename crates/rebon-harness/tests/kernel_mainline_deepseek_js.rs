@@ -1,3 +1,4 @@
+#![cfg(feature = "dsh")]
 //! Production-shape acceptance for a plugin model route: nothing but
 //! user-facing configuration drives the whole chain. `config.json` names
 //! the composition (`kernelPlugins` with the real llm-deepseek plugin and a

@@ -11,8 +11,13 @@ description = "Runs the plugin host's JavaScript on Verve inside this process: a
 name = "rebon-verve"
 path = "src/bin/rebon-verve.rs"
 
+[features]
+# Optional Cordis/DSH runtime integration. Disabled by default so release
+# builds never compile or link `cordis-verve`.
+dsh = ["dep:cordis-verve"]
+
 [dependencies]
-cordis-verve.workspace = true
+cordis-verve = { workspace = true, optional = true }
 verve.workspace = true
 # The command line `rebon-verve` reads as Node's and as `npx`'s, and where the
 # config home it puts `node` and `npx` in is.

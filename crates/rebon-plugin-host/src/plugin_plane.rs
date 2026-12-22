@@ -69,13 +69,17 @@ use serde_json::Value;
 use rebon_kernel_seats::kernel_compose_tools::{ComposeToolDispatch, ComposeToolRegistry};
 use rebon_provider::kernel_llm_dispatch::{register_llm_host, unregister_llm_host, LlmRoute};
 
+#[cfg(feature = "dsh")]
 mod remote;
+#[cfg(feature = "dsh")]
 pub use remote::RemoteEventStream;
 
 /// The reserved plugin id of the composition control plugin.
+#[cfg(feature = "dsh")]
 pub const COMPOSE_PLUGIN_ID: &str = "rebon:compose";
 
 /// Wall-clock budget for the control plugin's own report call.
+#[cfg(feature = "dsh")]
 const REPORT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The scope rebon's own dealings with a composition happen on, by default.
@@ -273,6 +277,7 @@ pub struct PluginPlaneConfig {
     pub lifecycle_sink: Option<SharedLifecycleSink>,
 }
 
+#[cfg(feature = "dsh")]
 impl PluginPlaneConfig {
     fn control_config(&self) -> Value {
         serde_json::json!({
@@ -288,11 +293,13 @@ impl PluginPlaneConfig {
 /// The topic the composition publishes the Host events a DeepSeek Harness
 /// client hears on (`settings/document-updated`, …); see
 /// `compose-runtime/src/plugin.mjs`.
+#[cfg(feature = "dsh")]
 pub const REMOTE_EVENT_TOPIC: &str = "compose:remote-event";
 
 /// What a realm's `profileContext` says: its home, rebon's counterpart of
 /// `DSH_HOME`. The shared host's is `<config home>/dsh`; a container's is its
 /// own data directory, the one place it may write.
+#[cfg(feature = "dsh")]
 fn profile(home: &Path) -> Value {
     serde_json::json!({ "home": home.to_string_lossy(), "name": "rebon" })
 }
@@ -300,6 +307,7 @@ fn profile(home: &Path) -> Value {
 /// The composition control plugin's load request: the package that creates
 /// the realm, configured with its shape. One for the shared host and one per
 /// container, so both are built here.
+#[cfg(feature = "dsh")]
 fn control_request(compose_root: &Path, config: Value) -> PluginLoadRequest {
     PluginLoadRequest {
         plugin_id: COMPOSE_PLUGIN_ID.to_owned(),
@@ -660,7 +668,9 @@ struct ContainerTemplate {
     loader: PathBuf,
     compose_root: PathBuf,
     payload_dir: Option<PathBuf>,
+    #[cfg(feature = "dsh")]
     web: Value,
+    #[cfg(feature = "dsh")]
     modules: BTreeMap<String, String>,
     invoker: Arc<dyn ToolInvoker>,
     seats: Arc<KernelSeats>,
@@ -708,6 +718,7 @@ impl PluginPlane {
         let mods = Arc::new(std::sync::OnceLock::new());
         let epochs = Arc::new(HostEpochs::new());
         let main_epoch = epochs.next();
+        #[cfg(feature = "dsh")]
         let control_config = config.control_config();
         let seats = Arc::new(KernelSeats {
             ctx: ctx.clone(),
@@ -715,6 +726,7 @@ impl PluginPlane {
             processes: Arc::new(crate::process_seat::ProcessSeat::default()),
             shared_host: HostEpochs::range_of(main_epoch),
         });
+        #[cfg(feature = "dsh")]
         let events = Arc::new(KernelEvents::new(
             ctx.clone(),
             main_epoch,
@@ -723,6 +735,8 @@ impl PluginPlane {
                 .expect("control_config 已构造 profile.home")
                 .to_owned(),
         ));
+        #[cfg(not(feature = "dsh"))]
+        let events = Arc::new(KernelEvents::new(ctx.clone()));
         let template = ContainerTemplate {
             epochs: Arc::clone(&epochs),
             runner: config.runner.clone(),
@@ -730,7 +744,9 @@ impl PluginPlane {
             loader: config.loader.clone(),
             compose_root: config.compose_root.clone(),
             payload_dir: config.payload_dir.clone(),
+            #[cfg(feature = "dsh")]
             web: config.web.clone(),
+            #[cfg(feature = "dsh")]
             modules: config.modules.clone(),
             invoker: Arc::clone(&invoker),
             seats: Arc::clone(&seats),
@@ -747,19 +763,21 @@ impl PluginPlane {
             .with_event_publisher(events);
         let supervisor = Arc::new(PluginHostSupervisor::start(host).await?);
 
-        // The control plugin creates the realm every entry mounts into, so it
-        // is loaded before any of them — and a failure here is the whole
-        // composition failing rather than one entry.
-        let control = control_request(&config.compose_root, control_config);
-        supervisor.load_plugin(&control).await?;
         let workspace_root = config.working_directory.to_string_lossy().into_owned();
         let scope = config
             .scope_id
             .clone()
             .unwrap_or_else(|| DEFAULT_PLANE_SCOPE.to_owned());
-        supervisor
-            .open_scope(COMPOSE_PLUGIN_ID, &scope, &workspace_root)
-            .await?;
+        // The control plugin creates the Cordis realm every DSH entry mounts
+        // into; only started when the optional `dsh` feature is enabled.
+        #[cfg(feature = "dsh")]
+        {
+            let control = control_request(&config.compose_root, control_config);
+            supervisor.load_plugin(&control).await?;
+            supervisor
+                .open_scope(COMPOSE_PLUGIN_ID, &scope, &workspace_root)
+                .await?;
+        }
 
         let hosts = PlaneHosts::new(Arc::clone(&supervisor));
         let plane = Arc::new(Self {
@@ -959,25 +977,28 @@ impl PluginPlane {
                 .await
                 .map_err(|error| refuse(format!("starting its host: {error}")))?,
         );
-        let control = control_request(
-            &compose_root,
-            serde_json::json!({
-                "payloadDir": payload_dir.as_ref().map(|p| p.to_string_lossy().into_owned()),
-                "entries": [],
-                "web": template.web,
-                "modules": template.modules,
-                "profile": profile(&real(&data)),
-            }),
-        );
-        let realm = async {
-            supervisor.load_plugin(&control).await?;
-            supervisor
-                .open_scope(COMPOSE_PLUGIN_ID, &self.scope, &self.workspace_root)
-                .await
-        };
-        if let Err(error) = realm.await {
-            let _ = supervisor.shutdown().await;
-            return Err(error);
+        #[cfg(feature = "dsh")]
+        {
+            let control = control_request(
+                &compose_root,
+                serde_json::json!({
+                    "payloadDir": payload_dir.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                    "entries": [],
+                    "web": template.web,
+                    "modules": template.modules,
+                    "profile": profile(&real(&data)),
+                }),
+            );
+            let realm = async {
+                supervisor.load_plugin(&control).await?;
+                supervisor
+                    .open_scope(COMPOSE_PLUGIN_ID, &self.scope, &self.workspace_root)
+                    .await
+            };
+            if let Err(error) = realm.await {
+                let _ = supervisor.shutdown().await;
+                return Err(error);
+            }
         }
         Ok((supervisor, confinement.keep_alive))
     }
@@ -1144,6 +1165,7 @@ impl PluginPlane {
             self.unload_best_effort(host, &entry.id).await;
             return Err(error);
         }
+        #[cfg(feature = "dsh")]
         let extras = match self.report_for(host, &entry.id).await {
             Ok(extras) => extras,
             // Not every composition entry is a Cordis plugin. A module
@@ -1167,6 +1189,8 @@ impl PluginPlane {
                 return Err(error);
             }
         };
+        #[cfg(not(feature = "dsh"))]
+        let extras = Value::Null;
         if let Err(error) = self.register(
             host,
             &entry.id,
@@ -1949,9 +1973,12 @@ impl PluginPlane {
         Ok(())
     }
 
-    /// Every plugin currently loaded, control plugin first.
+    /// Every plugin currently loaded (control plugin first under `dsh`).
     pub fn loaded(&self) -> Vec<String> {
+        #[cfg(feature = "dsh")]
         let mut ids = vec![COMPOSE_PLUGIN_ID.to_owned()];
+        #[cfg(not(feature = "dsh"))]
+        let mut ids = Vec::new();
         ids.extend(
             self.registered
                 .lock()
@@ -1965,6 +1992,7 @@ impl PluginPlane {
     /// Winds the host down and withdraws every registration the composition
     /// made, whichever way it ends.
     pub async fn shutdown(&self) {
+        #[cfg(feature = "dsh")]
         self.template.events.remote_events.close();
         self.template.seats.processes.shutdown().await;
         let _ = self.hosts.main().shutdown().await;
@@ -1991,6 +2019,7 @@ impl PluginPlane {
     }
 
     /// Asks the composition for the facts the ready report has no field for.
+    #[cfg(feature = "dsh")]
     async fn report_for(
         &self,
         host: &Arc<PluginHostSupervisor>,
@@ -2587,6 +2616,7 @@ fn wire_surface(surface: Surface) -> PluginCommandSurface {
 /// Both carry the same code, so the variant is what separates them; the code
 /// is then matched rather than the message, which is written for a person and
 /// may be reworded without warning.
+#[cfg(feature = "dsh")]
 fn entry_was_not_mounted_by_the_composition(error: &HostCallError) -> bool {
     let HostCallError::Rejected { payload, .. } = error else {
         return false;
@@ -2771,25 +2801,39 @@ impl SeatDispatcher for KernelSeats {
 struct KernelEvents {
     ctx: Context,
     plane_epoch: u64,
+    #[cfg(feature = "dsh")]
     remote_events: remote::RemoteEvents,
 }
 
 impl KernelEvents {
+    #[cfg(feature = "dsh")]
     fn new(ctx: Context, main_epoch: u64, home: String) -> Self {
-        // 只需在同一进程的 kernel 中唯一；不能把 HostEpochs 的随机基址当隔离保证。
-        // 保持 JSON 安全整数，耗尽时拒绝复用。容器与 supervisor 重启复用本 publisher。
-        static NEXT_PLANE_EPOCH: AtomicU64 = AtomicU64::new(1);
-        let plane_epoch = NEXT_PLANE_EPOCH
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |epoch| {
-                (epoch < (1 << 52)).then_some(epoch + 1)
-            })
-            .expect("plugin plane epochs exhausted");
+        let plane_epoch = Self::next_plane_epoch();
         let remote_events = remote::RemoteEvents::new(&ctx, plane_epoch, main_epoch, home);
         Self {
             ctx,
             plane_epoch,
             remote_events,
         }
+    }
+
+    #[cfg(not(feature = "dsh"))]
+    fn new(ctx: Context) -> Self {
+        Self {
+            ctx,
+            plane_epoch: Self::next_plane_epoch(),
+        }
+    }
+
+    fn next_plane_epoch() -> u64 {
+        // 只需在同一进程的 kernel 中唯一；不能把 HostEpochs 的随机基址当隔离保证。
+        // 保持 JSON 安全整数，耗尽时拒绝复用。容器与 supervisor 重启复用本 publisher。
+        static NEXT_PLANE_EPOCH: AtomicU64 = AtomicU64::new(1);
+        NEXT_PLANE_EPOCH
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |epoch| {
+                (epoch < (1 << 52)).then_some(epoch + 1)
+            })
+            .expect("plugin plane epochs exhausted")
     }
 }
 
@@ -2857,7 +2901,7 @@ impl ComposeToolDispatch for PlaneToolDispatch {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dsh"))]
 mod report_failure_tests {
     use super::*;
     use rebon_plugin_protocol::{RegistryError, TerminalStatus, UNKNOWN_PLUGIN_CODE};

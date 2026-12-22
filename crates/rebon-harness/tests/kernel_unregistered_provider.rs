@@ -1,3 +1,4 @@
+#![cfg(feature = "dsh")]
 //! The path the TUI takes when someone selects a plugin model provider that
 //! is not actually there, walked end to end: `resolve_runtime_model` →
 //! `provider_registry::build_client` → `bind_plane_model_provider` →

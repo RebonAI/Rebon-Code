@@ -435,7 +435,9 @@ impl MarketplaceManager {
             )?
         };
         let mut installs = MarketplaceInstalls::load(&self.config_home)?;
+        #[cfg_attr(not(feature = "dsh"), allow(unused_mut))]
         let mut shape = PluginShape::of(&folder);
+        #[cfg(feature = "dsh")]
         if matches!(shape, PluginShape::Unsupported { .. })
             && super::dsh_npm::is_cordis_npm_package(&folder)
         {

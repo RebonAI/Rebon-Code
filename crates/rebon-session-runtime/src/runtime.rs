@@ -9,7 +9,9 @@
 //!
 //! None of it draws anything. It sat in the binary's `tui::wiring` because that is
 //! where sessions were assembled, not because a terminal was involved.
-use crate::build::{kernel_loop_spawner, system_prompt_config_for_engine};
+#[cfg(feature = "dsh")]
+use crate::build::kernel_loop_spawner;
+use crate::build::system_prompt_config_for_engine;
 use crate::mcp::SessionMcp;
 use crate::rebon_config;
 use rebon_acp::{DefaultHandler, ServerState};
@@ -336,6 +338,7 @@ impl SessionRuntimeFactory {
 
         let mut write_roots = vec![PathBuf::from(cwd)];
         write_roots.extend(self.runtime_add_dirs.iter().map(PathBuf::from));
+        #[cfg_attr(not(feature = "dsh"), allow(unused_mut))]
         let mut agents = rebon_harness::agent_assembly::build_session_agents(
             self.declared_agents.clone(),
             agent_switch,
@@ -349,33 +352,36 @@ impl SessionRuntimeFactory {
             crate::build::fs_write_gate(Arc::clone(&self.server_state), session_id),
         )
         .with_config_error(self.acp_config_error.clone());
-        let config_dir = rebon_config::config_home_dir();
-        use rebon_plugin_host::kernel_loop_backend::{KernelLoopBackend, KernelLoopConfig};
-        use rebon_plugin_host::loop_host::{KNOWN_LOOP_VENDORS, loop_backend_id};
-        for vendor in KNOWN_LOOP_VENDORS {
-            let Some(loop_config) = KernelLoopConfig::for_vendor(&config_dir, vendor.id) else {
-                continue;
-            };
-            let backend_id = loop_backend_id(vendor.id);
-            let journal = Arc::new(
-                rebon_acp_client::TranscriptJournal::new(
-                    self.projects_root.clone(),
-                    cwd.to_string(),
-                    session_id.to_string(),
+        #[cfg(feature = "dsh")]
+        {
+            let config_dir = rebon_config::config_home_dir();
+            use rebon_plugin_host::kernel_loop_backend::{KernelLoopBackend, KernelLoopConfig};
+            use rebon_plugin_host::loop_host::{loop_backend_id, KNOWN_LOOP_VENDORS};
+            for vendor in KNOWN_LOOP_VENDORS {
+                let Some(loop_config) = KernelLoopConfig::for_vendor(&config_dir, vendor.id) else {
+                    continue;
+                };
+                let backend_id = loop_backend_id(vendor.id);
+                let journal = Arc::new(
+                    rebon_acp_client::TranscriptJournal::new(
+                        self.projects_root.clone(),
+                        cwd.to_string(),
+                        session_id.to_string(),
+                        backend_id.clone(),
+                    )
+                    .with_transcript_sink(self.transcript_sink.clone()),
+                );
+                agents = agents.with_kernel_backend(
                     backend_id.clone(),
-                )
-                .with_transcript_sink(self.transcript_sink.clone()),
-            );
-            agents = agents.with_kernel_backend(
-                backend_id.clone(),
-                vendor.label,
-                Arc::new(KernelLoopBackend::new(
-                    backend_id,
-                    kernel_loop_spawner(),
-                    loop_config,
-                    journal,
-                )),
-            );
+                    vendor.label,
+                    Arc::new(KernelLoopBackend::new(
+                        backend_id,
+                        kernel_loop_spawner(),
+                        loop_config,
+                        journal,
+                    )),
+                );
+            }
         }
         let session_agents = Arc::new(agents);
         if !preferred_agent.eq_ignore_ascii_case(rebon_config::LOCAL_AGENT_ID) {

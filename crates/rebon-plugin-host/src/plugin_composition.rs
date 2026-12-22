@@ -34,7 +34,9 @@ use serde_json::Value;
 
 use rebon_plugin_package::KernelPluginDeclaration;
 
-use crate::plugin_manifests::{entry_for, plain_path, read_package_manifest, PayloadManifests};
+#[cfg(feature = "dsh")]
+use crate::plugin_manifests::PayloadManifests;
+use crate::plugin_manifests::{entry_for, plain_path, read_package_manifest};
 use crate::plugin_plane::{ComposeEntry, ComposeNode};
 
 /// A composition, ready to load.
@@ -100,15 +102,28 @@ pub fn plane_composition(
     };
     let mut composition = match config.get("kernelPlugins") {
         Some(section) => {
-            let manifests = PayloadManifests::load(&roots.runtime)?;
-            compose_section(
-                section,
-                roots,
-                all_tools,
-                &manifests,
-                &installed_kernel_plugins(config_dir),
-                config_dir,
-            )
+            #[cfg(feature = "dsh")]
+            {
+                let manifests = PayloadManifests::load(&roots.runtime)?;
+                compose_section(
+                    section,
+                    roots,
+                    all_tools,
+                    &manifests,
+                    &installed_kernel_plugins(config_dir),
+                    config_dir,
+                )
+            }
+            #[cfg(not(feature = "dsh"))]
+            {
+                let _ = roots;
+                compose_section_without_dsh(
+                    section,
+                    all_tools,
+                    &installed_kernel_plugins(config_dir),
+                    config_dir,
+                )
+            }
         }
         None => PlaneComposition::default(),
     };
@@ -197,6 +212,7 @@ pub fn installed_kernel_plugins(config_dir: &Path) -> Vec<KernelPluginDeclaratio
 }
 
 /// The pure half, so the resolution rules are testable without a config file.
+#[cfg(feature = "dsh")]
 pub fn compose_section(
     section: &Value,
     roots: &CompositionRoots,
@@ -219,6 +235,44 @@ pub fn compose_section(
         tracing::warn!(%warning, "kernelPlugins patch layer");
     }
 
+    compose_resolved_entries(
+        section,
+        &resolved.entries,
+        Some((roots, manifests)),
+        all_tools,
+        installed,
+        config_dir,
+    )
+}
+
+/// Pure composition resolution without vendored DSH payload manifests or
+/// Cordis patch layers (default release build).
+#[cfg(not(feature = "dsh"))]
+pub fn compose_section_without_dsh(
+    section: &Value,
+    all_tools: &[String],
+    installed: &[KernelPluginDeclaration],
+    config_dir: &Path,
+) -> PlaneComposition {
+    let entries: Vec<Value> = section
+        .get("plugins")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    compose_resolved_entries(section, &entries, all_tools, installed, config_dir)
+}
+
+#[cfg(feature = "dsh")]
+type DshContext<'a> = Option<(&'a CompositionRoots, &'a PayloadManifests)>;
+
+fn compose_resolved_entries(
+    section: &Value,
+    entries: &[Value],
+    #[cfg(feature = "dsh")] dsh: DshContext<'_>,
+    all_tools: &[String],
+    installed: &[KernelPluginDeclaration],
+    config_dir: &Path,
+) -> PlaneComposition {
     let modules: BTreeMap<String, PathBuf> = section
         .get("modules")
         .and_then(Value::as_object)
@@ -248,10 +302,10 @@ pub fn compose_section(
     };
     let mut realm = BTreeMap::new();
     out.structure = walk(
-        &resolved.entries,
-        roots,
+        entries,
+        #[cfg(feature = "dsh")]
+        dsh,
         all_tools,
-        manifests,
         &modules,
         installed,
         config_dir,
@@ -350,9 +404,8 @@ fn realm_order(
 #[allow(clippy::too_many_arguments)]
 fn walk(
     entries: &[Value],
-    roots: &CompositionRoots,
+    #[cfg(feature = "dsh")] dsh: DshContext<'_>,
     all_tools: &[String],
-    manifests: &PayloadManifests,
     modules: &BTreeMap<String, PathBuf>,
     installed: &[KernelPluginDeclaration],
     config_dir: &Path,
@@ -375,7 +428,15 @@ fn walk(
             // A group is a container, not a module: it becomes structure and
             // nothing is loaded for it.
             let children = walk(
-                group, roots, all_tools, manifests, modules, installed, config_dir, out, realm,
+                group,
+                #[cfg(feature = "dsh")]
+                dsh,
+                all_tools,
+                modules,
+                installed,
+                config_dir,
+                out,
+                realm,
             );
             nodes.push(ComposeNode {
                 id: id.to_owned(),
@@ -391,7 +452,15 @@ fn walk(
             .to_owned();
         let config = entry.get("config").cloned().unwrap_or(Value::Null);
         match load_request(
-            id, &name, config, roots, all_tools, manifests, modules, installed, config_dir,
+            id,
+            &name,
+            config,
+            #[cfg(feature = "dsh")]
+            dsh,
+            all_tools,
+            modules,
+            installed,
+            config_dir,
         ) {
             Ok((request, facts)) => {
                 realm.insert(request.id.clone(), facts);
@@ -416,29 +485,31 @@ fn load_request(
     id: &str,
     name: &str,
     config: Value,
-    roots: &CompositionRoots,
+    #[cfg(feature = "dsh")] dsh: DshContext<'_>,
     all_tools: &[String],
-    manifests: &PayloadManifests,
     modules: &BTreeMap<String, PathBuf>,
     installed: &[KernelPluginDeclaration],
     config_dir: &Path,
 ) -> Result<(ComposeEntry, RealmFacts), String> {
-    if let Some(manifest) = manifests.get(name) {
-        let entry = manifest
-            .entry
-            .clone()
-            .ok_or_else(|| format!("the manifest for {name} names no module"))?;
-        // In rebon's own table, the package an entry belongs to *is* the
-        // payload tree, so only `runtime` needs saying.
-        let root = if PayloadManifests::root_is_runtime(manifest) {
-            roots.runtime.clone()
-        } else {
-            roots.payload.clone()
-        };
-        return Ok((
-            entry_for(manifest, id, root, entry, config, all_tools),
-            RealmFacts::of(manifest),
-        ));
+    #[cfg(feature = "dsh")]
+    if let Some((roots, manifests)) = dsh {
+        if let Some(manifest) = manifests.get(name) {
+            let entry = manifest
+                .entry
+                .clone()
+                .ok_or_else(|| format!("the manifest for {name} names no module"))?;
+            // In rebon's own table, the package an entry belongs to *is* the
+            // payload tree, so only `runtime` needs saying.
+            let root = if PayloadManifests::root_is_runtime(manifest) {
+                roots.runtime.clone()
+            } else {
+                roots.payload.clone()
+            };
+            return Ok((
+                entry_for(manifest, id, root, entry, config, all_tools),
+                RealmFacts::of(manifest),
+            ));
+        }
     }
     let Some(module) = modules.get(name) else {
         // Nothing pointed at a file, so the name has to have been declared by
@@ -517,6 +588,7 @@ mod tests {
     use super::*;
     use rebon_types::KernelPluginManifest;
 
+    #[cfg(feature = "dsh")]
     fn roots() -> CompositionRoots {
         CompositionRoots {
             payload: PathBuf::from("/payload"),
@@ -524,6 +596,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "dsh")]
     fn manifests() -> PayloadManifests {
         PayloadManifests::load(
             &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../runtimes/node/compose-runtime"),
@@ -531,19 +604,36 @@ mod tests {
         .expect("the shipped manifest table parses")
     }
 
+    fn run_compose_section(
+        section: &Value,
+        all_tools: &[String],
+        installed: &[KernelPluginDeclaration],
+        config_dir: &Path,
+    ) -> PlaneComposition {
+        #[cfg(feature = "dsh")]
+        {
+            compose_section(
+                section,
+                &roots(),
+                all_tools,
+                &manifests(),
+                installed,
+                config_dir,
+            )
+        }
+        #[cfg(not(feature = "dsh"))]
+        {
+            compose_section_without_dsh(section, all_tools, installed, config_dir)
+        }
+    }
+
+    #[cfg(feature = "dsh")]
     #[test]
     fn a_vendored_package_takes_its_declarations_from_the_table() {
         let section = serde_json::json!({
             "plugins": [{ "id": "llm", "name": "@deepseek-ai/dsh-llm-deepseek", "config": { "a": 1 } }]
         });
-        let out = compose_section(
-            &section,
-            &roots(),
-            &[],
-            &manifests(),
-            &[],
-            Path::new("/nowhere"),
-        );
+        let out = run_compose_section(&section, &[], &[], Path::new("/nowhere"));
 
         assert_eq!(out.entries.len(), 1);
         let entry = &out.entries[0];
@@ -575,11 +665,9 @@ mod tests {
         let section = serde_json::json!({
             "plugins": [{ "id": "demo", "name": "demo-plane", "config": { "a": 1 } }]
         });
-        let out = compose_section(
+        let out = run_compose_section(
             &section,
-            &roots(),
             &[],
-            &manifests(),
             &[installed("demo-plane", "/packages/demo", "index.mjs")],
             Path::new("/nowhere"),
         );
@@ -625,14 +713,7 @@ mod tests {
             realm("skills", &["fs"], &["skills"]),
             realm("orphan", &["agents"], &[]),
         ];
-        let out = compose_section(
-            &section,
-            &roots(),
-            &[],
-            &manifests(),
-            &declared,
-            Path::new("/nowhere"),
-        );
+        let out = run_compose_section(&section, &[], &declared, Path::new("/nowhere"));
         let order: Vec<&str> = out.entries.iter().map(|entry| entry.id.as_str()).collect();
         assert_eq!(
             order,
@@ -665,11 +746,9 @@ mod tests {
             "plugins": [{ "id": "demo", "name": "demo-plane" }],
             "modules": { "demo-plane": module.to_string_lossy() }
         });
-        let out = compose_section(
+        let out = run_compose_section(
             &section,
-            &roots(),
             &[],
-            &manifests(),
             &[installed("demo-plane", "/packages/demo", "index.mjs")],
             Path::new("/nowhere"),
         );
@@ -686,14 +765,7 @@ mod tests {
     #[test]
     fn a_name_nothing_declares_is_skipped_and_says_where_it_looked() {
         let section = serde_json::json!({ "plugins": [{ "id": "x", "name": "nowhere" }] });
-        let out = compose_section(
-            &section,
-            &roots(),
-            &[],
-            &manifests(),
-            &[],
-            Path::new("/nowhere"),
-        );
+        let out = run_compose_section(&section, &[], &[], Path::new("/nowhere"));
 
         assert!(out.entries.is_empty());
         assert_eq!(out.skipped.len(), 1);
@@ -703,23 +775,18 @@ mod tests {
         assert!(reason.contains("installed"), "{reason}");
     }
 
+    #[cfg(feature = "dsh")]
     #[test]
     fn the_whole_tool_set_sentinel_expands_to_what_this_build_exposes() {
         let section = serde_json::json!({
             "plugins": [{ "id": "loop", "name": "@deepseek-ai/dsh-agent-loop" }]
         });
         let tools = vec!["Read".to_string(), "Write".to_string()];
-        let out = compose_section(
-            &section,
-            &roots(),
-            &tools,
-            &manifests(),
-            &[],
-            Path::new("/nowhere"),
-        );
+        let out = run_compose_section(&section, &tools, &[], Path::new("/nowhere"));
         assert_eq!(out.entries[0].invokable_tools, tools);
     }
 
+    #[cfg(feature = "dsh")]
     #[test]
     fn a_group_is_structure_and_loads_nothing_of_its_own() {
         let section = serde_json::json!({
@@ -729,14 +796,7 @@ mod tests {
                 "group": [{ "id": "sessions", "name": "@deepseek-ai/dsh-session" }],
             }]
         });
-        let out = compose_section(
-            &section,
-            &roots(),
-            &[],
-            &manifests(),
-            &[],
-            Path::new("/nowhere"),
-        );
+        let out = run_compose_section(&section, &[], &[], Path::new("/nowhere"));
 
         assert_eq!(out.entries.len(), 1, "only the leaf loads");
         assert_eq!(out.entries[0].id, "sessions");
@@ -749,34 +809,21 @@ mod tests {
     #[test]
     fn an_entry_with_no_manifest_anywhere_is_skipped_by_name() {
         let section = serde_json::json!({ "plugins": [{ "id": "mystery", "name": "who-knows" }] });
-        let out = compose_section(
-            &section,
-            &roots(),
-            &[],
-            &manifests(),
-            &[],
-            Path::new("/nowhere"),
-        );
+        let out = run_compose_section(&section, &[], &[], Path::new("/nowhere"));
 
         assert!(out.entries.is_empty());
         assert_eq!(out.skipped.len(), 1);
         assert!(out.skipped[0].contains("mystery"), "{:?}", out.skipped);
     }
 
+    #[cfg(feature = "dsh")]
     #[test]
     fn patches_still_apply_before_anything_is_resolved() {
         let section = serde_json::json!({
             "plugins": [{ "id": "llm", "name": "@deepseek-ai/dsh-llm-deepseek" }],
             "patches": [{ "remove": "llm" }],
         });
-        let out = compose_section(
-            &section,
-            &roots(),
-            &[],
-            &manifests(),
-            &[],
-            Path::new("/nowhere"),
-        );
+        let out = run_compose_section(&section, &[], &[], Path::new("/nowhere"));
         assert!(out.entries.is_empty(), "the patch layer removed the entry");
     }
 }

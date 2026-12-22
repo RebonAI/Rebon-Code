@@ -7,6 +7,10 @@ rust-version.workspace = true
 publish.workspace = true
 description = "Slash-command catalog readers, parser, and side-effect-free text formatters shared by front ends. The live catalog is served by the command seat, with built-in data as the pre-boot fallback; runtime sampling and command dispatch belong to consumers. Framework-free; depends only on rebon-types and tracing."
 
+[features]
+# Optional Cordis/DSH loop commands. Disabled by default.
+dsh = []
+
 [dependencies]
 rebon-types.workspace = true
 tracing.workspace = true

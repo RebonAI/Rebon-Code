@@ -67,19 +67,19 @@ NODE_ROOT = REPO_ROOT / "runtimes" / "node"
 # mods): `builtin_marketplace_dir` looks for it beside the executable.
 MARKETPLACE_ROOT = REPO_ROOT / "marketplace"
 # The plugin plane's script trees, laid out next to the executable so
-# rebon-plugin-supervisor's locate_host_script/locate_compose_loader find them
+# rebon-plugin-supervisor's locate_host_script/locate_mods_loader find them
 # in an install the way tests find them in a checkout. Test directories stay
-# in the repo; the payload ships because the composition runtime resolves the
-# vendored dsh packages from `compose-runtime/payload`.
+# in the repo. Release packages ship plugin-host + mods-runtime only; the
+# optional DSH compose-runtime tree is only added when `--include-dsh` is set.
 PLANE_SCRIPT_SETS = (
     ("plugin-host", ("src", "package.json")),
+    ("mods-runtime", ("src", "package.json")),
+)
+DSH_SCRIPT_SETS = (
     (
         "compose-runtime",
         ("src", "payload", "package.json", "payload-manifests.json"),
     ),
-    # The Claude Code mods loader the composition runtime imports by
-    # relative path, so it has to sit beside it.
-    ("mods-runtime", ("src", "package.json")),
 )
 FORBIDDEN_RELEASE_SUFFIXES = (".pdb", ".map", ".rs", ".ts", ".tsx")
 FORBIDDEN_RELEASE_DIR_NAMES = {".git", "node_modules", "target", "dist"}
@@ -183,6 +183,12 @@ def parse_args() -> argparse.Namespace:
         default="platform",
         help="Build the current platform package, root wrapper package (@rebon/cli), "
         "bare `rebon` alias package, or all of them.",
+    )
+    parser.add_argument(
+        "--include-dsh",
+        action="store_true",
+        help="Include optional DSH compose-runtime assets for `--features dsh` builds "
+        "(omitted from standard release packages).",
     )
     return parser.parse_args()
 
@@ -505,6 +511,7 @@ def copy_binary(
     npm_os: str,
     ripgrep_path: Path | None = None,
     plugin_binary_files: list[Path] | None = None,
+    include_dsh: bool = False,
 ) -> None:
     bin_dir = package_dir / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -530,11 +537,14 @@ def copy_binary(
             rg_target.chmod(
                 rg_target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
             )
-    copy_plane_scripts(bin_dir)
+    copy_plane_scripts(bin_dir, include_dsh=include_dsh)
 
 
-def copy_plane_scripts(dest_dir: Path) -> None:
-    for package_name, entries in PLANE_SCRIPT_SETS:
+def copy_plane_scripts(dest_dir: Path, include_dsh: bool = False) -> None:
+    script_sets = (
+        PLANE_SCRIPT_SETS + DSH_SCRIPT_SETS if include_dsh else PLANE_SCRIPT_SETS
+    )
+    for package_name, entries in script_sets:
         source_root = NODE_ROOT / package_name
         target_root = dest_dir / package_name
         for entry in entries:
@@ -567,6 +577,7 @@ def copy_windows_assets(
     ripgrep_path: Path | None = None,
     sandbox_win_path: Path | None = None,
     plugin_binary_files: list[Path] | None = None,
+    include_dsh: bool = False,
 ) -> None:
     bin_dir = package_dir / "bin"
     payload_dir = package_dir / "payload"
@@ -587,7 +598,7 @@ def copy_windows_assets(
         shutil.copy2(plugin_binary, payload_dir / plugin_binary.name)
     # Beside the exe: the managed install copies payload/ wholesale, so the
     # plane's scripts follow rebon.exe wherever it ends up running from.
-    copy_plane_scripts(payload_dir)
+    copy_plane_scripts(payload_dir, include_dsh=include_dsh)
     if ripgrep_path is not None and ripgrep_path.exists():
         shutil.copy2(ripgrep_path, payload_dir / ripgrep_binary_name("win32"))
     if sandbox_win_path is not None and sandbox_win_path.exists():
@@ -635,7 +646,7 @@ def validate_release_payload(package_dir: Path) -> None:
         )
 
 
-# What `locate_host_script` and `locate_compose_loader` look for beside the
+# What `locate_host_script` and `locate_mods_loader` look for beside the
 # executable. A platform package that ships without them boots with the
 # plugin plane down and says so only at WARN — which is how a whole
 # distribution can run for a release without anyone noticing
@@ -644,8 +655,9 @@ def validate_release_payload(package_dir: Path) -> None:
 # layout that moved, not a source file that vanished.
 PLANE_ENTRYPOINTS = (
     "plugin-host/src/cli.mjs",
-    "compose-runtime/src/index.mjs",
+    "mods-runtime/src/index.mjs",
 )
+DSH_ENTRYPOINTS = ("compose-runtime/src/index.mjs",)
 
 
 def plane_bin_dir_name(npm_os: str) -> str:
@@ -657,12 +669,17 @@ def plane_bin_dir_name(npm_os: str) -> str:
     return "payload" if npm_os == "win32" else "bin"
 
 
-def validate_plane_scripts(package_dir: Path, bin_dir_name: str) -> None:
+def validate_plane_scripts(
+    package_dir: Path, bin_dir_name: str, include_dsh: bool = False
+) -> None:
     """Fail the build if the plugin plane's entrypoints are not beside the binary."""
     bin_dir = package_dir / bin_dir_name
+    entrypoints = (
+        PLANE_ENTRYPOINTS + DSH_ENTRYPOINTS if include_dsh else PLANE_ENTRYPOINTS
+    )
     missing = [
         relative
-        for relative in PLANE_ENTRYPOINTS
+        for relative in entrypoints
         if not (bin_dir / relative).is_file()
     ]
     if missing:
@@ -691,6 +708,7 @@ def build_platform_package(
     npm_os: str | None,
     npm_cpu: str | None,
     out_dir: Path,
+    include_dsh: bool = False,
 ) -> PackageBuildResult:
     resolved_npm_os = npm_os or detect_npm_os()
     resolved_npm_cpu = npm_cpu or detect_npm_cpu()
@@ -748,6 +766,7 @@ def build_platform_package(
                 ripgrep_path,
                 sandbox_win_path,
                 plugin_binary_files,
+                include_dsh=include_dsh,
             )
         else:
             copy_binary(
@@ -757,9 +776,12 @@ def build_platform_package(
                 resolved_npm_os,
                 ripgrep_path,
                 plugin_binary_files,
+                include_dsh=include_dsh,
             )
             copy_postinstall_script(package_dir)
-        validate_plane_scripts(package_dir, plane_bin_dir_name(resolved_npm_os))
+        validate_plane_scripts(
+            package_dir, plane_bin_dir_name(resolved_npm_os), include_dsh=include_dsh
+        )
         validate_plugin_binaries(
             package_dir, plane_bin_dir_name(resolved_npm_os), resolved_npm_os
         )
@@ -858,6 +880,7 @@ def build_packages(
     npm_os: str | None,
     npm_cpu: str | None,
     out_dir: Path,
+    include_dsh: bool = False,
 ) -> list[PackageBuildResult]:
     results: list[PackageBuildResult] = []
     if kind in ("platform", "all"):
@@ -870,6 +893,7 @@ def build_packages(
                 npm_os=npm_os,
                 npm_cpu=npm_cpu,
                 out_dir=out_dir,
+                include_dsh=include_dsh,
             )
         )
     elif build:
@@ -910,6 +934,7 @@ def main() -> None:
         npm_os=args.npm_os,
         npm_cpu=args.npm_cpu,
         out_dir=args.out_dir,
+        include_dsh=args.include_dsh,
     ):
         print_summary(result)
 

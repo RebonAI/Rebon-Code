@@ -1011,7 +1011,7 @@
   "ModsSettingsReload": "Reload in running sessions",
   "ModsSettingsRow": "{events} hook patterns · {commands} commands · {tools} tools",
   "MarketplaceSettingsTitle": "Plugin marketplace ({count} plugins)",
-  "MarketplaceSettingsDescription": "Catalogs in the Claude Code marketplace format. A Claude Code mod installs under {folder} and loads in new sessions; a DeepSeek Harness (DSH) package installs as a kernel plugin and turns on at the next start.",
+  "MarketplaceSettingsDescription": "Catalogs in the Claude Code marketplace format. A Claude Code mod installs under {folder} and loads in new sessions; a kernel plugin package installs for the plugin host and turns on at the next start.",
   "MarketplaceSettingsRefresh": "Refresh",
   "MarketplaceSettingsUpdateAll": "Update marketplaces",
   "MarketplaceSettingsAddPlaceholder": "owner/repo, a git URL, a URL to marketplace.json, or a folder",

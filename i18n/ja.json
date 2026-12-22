@@ -1011,7 +1011,7 @@
   "app.ModsSettingsReload": "実行中のセッションで再読み込み",
   "app.ModsSettingsRow": "フック {events} · コマンド {commands} · ツール {tools}",
   "app.MarketplaceSettingsTitle": "プラグインマーケットプレイス（{count} 件）",
-  "app.MarketplaceSettingsDescription": "Claude Code マーケットプレイス形式のカタログです。Claude Code mod は {folder} にインストールされ新しいセッションで読み込まれます。DeepSeek Harness (DSH) パッケージはカーネルプラグインとしてインストールされ、次回起動時に有効になります。",
+  "app.MarketplaceSettingsDescription": "Claude Code マーケットプレイス形式のカタログです。Claude Code mod は {folder} にインストールされ新しいセッションで読み込まれます。カーネルプラグインパッケージはプラグインホスト向けにインストールされ、次回起動時に有効になります。",
   "app.MarketplaceSettingsRefresh": "再読み込み",
   "app.MarketplaceSettingsUpdateAll": "マーケットプレイスを更新",
   "app.MarketplaceSettingsAddPlaceholder": "owner/repo、git URL、marketplace.json の URL、またはフォルダー",

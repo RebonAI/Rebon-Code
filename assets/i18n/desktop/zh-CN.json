@@ -1011,7 +1011,7 @@
   "ModsSettingsReload": "在运行中的会话里重新载入",
   "ModsSettingsRow": "{events} 个钩子模式 · {commands} 个命令 · {tools} 个工具",
   "MarketplaceSettingsTitle": "插件市场（{count} 个插件）",
-  "MarketplaceSettingsDescription": "Claude Code 市场格式的插件目录。Claude Code mod 安装到 {folder}，新会话会加载它；DeepSeek Harness (DSH) 包作为内核插件安装，下次启动时生效。",
+  "MarketplaceSettingsDescription": "Claude Code 市场格式的插件目录。Claude Code mod 安装到 {folder}，新会话会加载它；内核插件包安装到插件宿主中，下次启动时生效。",
   "MarketplaceSettingsRefresh": "刷新",
   "MarketplaceSettingsUpdateAll": "更新市场",
   "MarketplaceSettingsAddPlaceholder": "owner/repo、git 地址、marketplace.json 的 URL 或本地文件夹",

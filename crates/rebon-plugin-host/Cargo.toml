@@ -7,6 +7,11 @@ rust-version.workspace = true
 publish.workspace = true
 description = "The Node plugin plane: the in-process host that loads external plugins, the composition it is asked to run, the manifests that describe one, the patches applied to a vendored payload, the decision about when to start a host at all, and the provider registry an external provider is loaded onto."
 
+[features]
+# Optional Cordis/DSH composition runtime and external vendor loop support.
+# Disabled by default in release builds.
+dsh = ["rebon-plugin-supervisor/dsh"]
+
 [dependencies]
 # The plane registers what a plugin provides on kernel seats and forks a scope
 # per plugin.

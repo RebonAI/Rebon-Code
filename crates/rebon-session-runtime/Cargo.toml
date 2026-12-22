@@ -65,6 +65,13 @@ tokio.workspace = true
 tracing.workspace = true
 
 [features]
+# Optional Cordis/DSH integration (npm package adaptation + vendor loops).
+# Disabled by default in release builds.
+dsh = [
+    "rebon-plugin-host/dsh",
+    "rebon-harness/dsh",
+    "rebon-slash-commands/dsh",
+]
 # Exposes the fixtures and test-only helpers that `rebon-cli` needs for the
 # command tests that stayed with the terminal (they build an `AppState`, so
 # they cannot live here). Off by default; nothing in a release build reaches it.

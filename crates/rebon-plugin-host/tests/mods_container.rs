@@ -151,17 +151,31 @@ async fn a_contained_mod_reads_its_own_writes_its_data_and_asks_for_the_rest() {
     ctx.provide_json(SYSTEM_PROMPT_SERVICE, ComposePromptSections::new())
         .unwrap();
     let tools = Arc::new(RecordingTools::default());
+    #[cfg(feature = "dsh")]
+    let (loader, compose_root, payload_dir) = (
+        PathBuf::from(plain(
+            &repo.join("runtimes/node/compose-runtime/src/index.mjs"),
+        )),
+        PathBuf::from(plain(&repo.join("runtimes/node/compose-runtime"))),
+        Some(PathBuf::from(plain(
+            &repo.join("runtimes/node/compose-runtime/payload"),
+        ))),
+    );
+    #[cfg(not(feature = "dsh"))]
+    let (loader, compose_root, payload_dir) = (
+        PathBuf::from(plain(
+            &repo.join("runtimes/node/mods-runtime/src/index.mjs"),
+        )),
+        PathBuf::from(plain(&repo.join("runtimes/node/mods-runtime"))),
+        None,
+    );
     let plane = PluginPlane::start(
         PluginPlaneConfig {
             runner,
             host_script: PathBuf::from(plain(&repo.join("runtimes/node/plugin-host/src/cli.mjs"))),
-            loader: PathBuf::from(plain(
-                &repo.join("runtimes/node/compose-runtime/src/index.mjs"),
-            )),
-            compose_root: PathBuf::from(plain(&repo.join("runtimes/node/compose-runtime"))),
-            payload_dir: Some(PathBuf::from(plain(
-                &repo.join("runtimes/node/compose-runtime/payload"),
-            ))),
+            loader,
+            compose_root,
+            payload_dir,
             structure: Vec::new(),
             web: Value::Null,
             modules: BTreeMap::new(),

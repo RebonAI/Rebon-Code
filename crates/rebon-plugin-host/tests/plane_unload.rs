@@ -220,17 +220,31 @@ async fn with_plane_on<F, Fut>(
     ctx.provide_json(SYSTEM_PROMPT_SERVICE, ComposePromptSections::new())
         .expect("the prompt section seat provides");
 
+    #[cfg(feature = "dsh")]
+    let (loader, compose_root, payload_dir) = (
+        PathBuf::from(plain(
+            &repo.join("runtimes/node/compose-runtime/src/index.mjs"),
+        )),
+        PathBuf::from(plain(&repo.join("runtimes/node/compose-runtime"))),
+        Some(PathBuf::from(plain(
+            &repo.join("runtimes/node/compose-runtime/payload"),
+        ))),
+    );
+    #[cfg(not(feature = "dsh"))]
+    let (loader, compose_root, payload_dir) = (
+        PathBuf::from(plain(
+            &repo.join("runtimes/node/mods-runtime/src/index.mjs"),
+        )),
+        PathBuf::from(plain(&repo.join("runtimes/node/mods-runtime"))),
+        None,
+    );
     let plane = PluginPlane::start(
         PluginPlaneConfig {
             runner,
             host_script: PathBuf::from(plain(&host_script)),
-            loader: PathBuf::from(plain(
-                &repo.join("runtimes/node/compose-runtime/src/index.mjs"),
-            )),
-            compose_root: PathBuf::from(plain(&repo.join("runtimes/node/compose-runtime"))),
-            payload_dir: Some(PathBuf::from(plain(
-                &repo.join("runtimes/node/compose-runtime/payload"),
-            ))),
+            loader,
+            compose_root,
+            payload_dir,
             structure: vec![
                 ComposeNode {
                     id: ID.into(),

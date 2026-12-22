@@ -20,6 +20,7 @@ use background::RuntimeFieldsExt;
 mod file_scanner;
 mod goal;
 mod hosted_wakeups;
+#[cfg(feature = "dsh")]
 mod kernel_cmd;
 mod oauth_drive;
 // The session runtime is a crate of its own, so these aliases keep every
@@ -423,6 +424,7 @@ enum Command {
     /// stays, so signing in again restores it.
     Logout(rebon_plugin_onboarding::cli::LogoutArgs),
     /// Manage the embedded kernel's loop vendors.
+    #[cfg(feature = "dsh")]
     Kernel {
         #[command(subcommand)]
         command: KernelCommand,
@@ -648,6 +650,7 @@ enum MarketplaceCommand {
     },
 }
 
+#[cfg(feature = "dsh")]
 #[derive(Debug, Subcommand, PartialEq, Eq)]
 enum KernelCommand {
     /// Show loop vendors and where they run.
@@ -1196,6 +1199,7 @@ async fn run_headless_command(command: Command) -> anyhow::Result<()> {
         Command::Remote { command } => rebon_plugin_remote::cli::run_remote_command(command),
         Command::Login(args) => rebon_plugin_onboarding::cli::run_login(args).await,
         Command::Logout(args) => rebon_plugin_onboarding::cli::run_logout(args),
+        #[cfg(feature = "dsh")]
         Command::Kernel { command } => kernel_cmd::run(command).await,
         Command::Update { command } => {
             rebon_plugin_updater::cli::run_update_cli_command(command).await

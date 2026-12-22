@@ -84,15 +84,18 @@ jobs:
         run: cargo metadata --format-version 1 --no-deps
       - name: Cargo check
         run: cargo check -p rebon-cli --locked
-      - name: No JS engine in the build graph
-        # V8 is gone. The one engine rebon links is Verve's Boa, and the way
-        # another comes back is one dependency line — so it is checked rather
-        # than remembered.
+      - name: No JS engine or optional DSH/Cordis in the default build graph
+        # V8 is gone, and `cordis-verve` / DSH integration stays behind the
+        # optional `--features dsh` flag so release builds never link it.
         run: |
           set -eu
           cargo check -p rebon-harness -p rebon-kernel-seats -p rebon-provider -p rebon-plugin-host --locked
           if cargo tree -p rebon-cli -i deno_core >/dev/null 2>&1; then
             echo "deno_core is back in rebon-cli's dependency graph" >&2
+            exit 1
+          fi
+          if cargo tree -p rebon-cli -i cordis-verve >/dev/null 2>&1 || cargo tree -p rebon-verve-host -i cordis-verve >/dev/null 2>&1; then
+            echo "cordis-verve leaked into the default release dependency graph (must stay behind --features dsh)" >&2
             exit 1
           fi
       - name: Containment limits probe
@@ -142,7 +145,7 @@ jobs:
           # `node --test`; Node is a development tool here and nothing more —
           # the product runs that same JavaScript on Verve.
           $node = (@(Get-Command node -CommandType Application -ErrorAction Stop))[0].Source
-          foreach ($suite in 'plugin-host', 'compose-runtime', 'mods-runtime') {
+          foreach ($suite in 'plugin-host', 'mods-runtime') {
             $tests = Get-ChildItem "runtimes/node/$suite/test/*.test.mjs" | ForEach-Object { $_.FullName }
             & $node --test @tests
             if ($LASTEXITCODE -ne 0) { throw "$suite unit tests failed with exit code $LASTEXITCODE" }
@@ -161,19 +164,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Plugin supervisor tests failed with exit code $LASTEXITCODE" }
           cargo test -p rebon-plugin-host --lib --locked
           if ($LASTEXITCODE -ne 0) { throw 'Plugin host unit tests failed' }
-          # The embedder half: a real host, the real composition runtime, and
-          # rebon's own kernel seats on this side. Serial: these share one
-          # process kernel and process-wide registration slots.
-          cargo test -p rebon-harness --test plugin_plane_e2e --locked -- --test-threads=1
-          if ($LASTEXITCODE -ne 0) { throw "Plugin plane end-to-end tests failed with exit code $LASTEXITCODE" }
-          # A whole agent loop on a host of its own. Sets process-wide
-          # environment, so it runs alone.
-          cargo test -p rebon-harness --test plugin_plane_loop_e2e --locked -- --test-threads=1
-          if ($LASTEXITCODE -ne 0) { throw "Plugin plane loop tests failed with exit code $LASTEXITCODE" }
-          cargo test -p rebon-harness --test kernel_loop_backend_plane --locked -- --test-threads=1
-          if ($LASTEXITCODE -ne 0) { throw "Kernel loop backend tests failed with exit code $LASTEXITCODE" }
-          cargo test -p rebon-harness --test kernel_mainline_deepseek_js --locked -- --test-threads=1
-          if ($LASTEXITCODE -ne 0) { throw "Mainline composition tests failed with exit code $LASTEXITCODE" }
           cargo test -p rebon-harness --test plane_boot_failure_stands --locked -- --test-threads=1
           if ($LASTEXITCODE -ne 0) { throw "Plane boot failure tests failed with exit code $LASTEXITCODE" }
           # Code Mode: model-authored programs in a contained rebon-verve.
@@ -203,41 +193,6 @@ jobs:
             # where the platform-specific containment is actually spelled out.
             cargo check -p rebon-code-runner --locked --target "$target"
           done
-
-  dsh-integration:
-    name: DSH integration (macOS)
-    runs-on: macos-15
-    timeout-minutes: 90
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout RebonCode
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Cache the cargo registry
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-registry-
-      - name: Build the DSH runner
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo build -p rebon-verve-host --bin rebon-verve --locked
-          echo "REBON_VERVE=$GITHUB_WORKSPACE/target/debug/rebon-verve" >> "$GITHUB_ENV"
-      - name: Test plugin host library
-        run: cargo test -p rebon-plugin-host --lib --locked
-      - name: Test real upstream DSH npm packages
-        run: cargo test -p rebon-session-runtime --test dsh_upstream --locked -- --ignored --test-threads=1
-      - name: Test the upstream DSH base profile
-        run: cargo test -p rebon-session-runtime --lib the_dsh_base_profile_runs_the_rows_that_are_plugins --locked -- --ignored --test-threads=1
-      - name: Test contained plugin boundaries
-        run: cargo test -p rebon-harness --test plugin_plane_e2e a_contained_plugin_is_confined --locked -- --test-threads=1
 
   test:
     needs: verify
