@@ -1,27 +1,36 @@
+#[cfg(feature = "terminal-math")]
 use std::{
     collections::VecDeque,
-    hash::{Hash, Hasher},
     sync::{Mutex, OnceLock},
 };
+use std::hash::{Hash, Hasher};
 
+#[cfg(feature = "terminal-math")]
 use image::{DynamicImage, RgbImage};
+use ratatui::buffer::Buffer;
+#[cfg(feature = "terminal-math")]
 use ratatui::{
-    buffer::Buffer,
     layout::Rect,
     style::{Color, Style},
     text::{Line, Span, Text},
     widgets::{Paragraph, Widget},
 };
+#[cfg(feature = "terminal-math")]
 use ratatui_image::{
     picker::{Picker, ProtocolType},
     protocol::Protocol,
     Image as RatatuiImage, Resize,
 };
+#[cfg(feature = "terminal-math")]
 use rebon_message_tui::widget_subtree::{line_content, wrap_terminal_text};
+#[cfg(feature = "terminal-math")]
 use rebon_width::WidthStr;
 
+#[cfg(feature = "terminal-math")]
 const MATH_IMAGE_CACHE_MAX_ENTRIES: usize = 128;
+#[cfg(feature = "terminal-math")]
 const MATH_IMAGE_CACHE_MAX_PIXELS: u64 = 16_000_000;
+#[cfg(feature = "terminal-math")]
 const FORMULA_MASK_MARKER: Color = Color::Rgb(1, 2, 3);
 
 /// Native terminal graphics protocol used for formula image overlays.
@@ -80,6 +89,7 @@ pub(super) fn markdown_render_options(
     rebon_message_tui::MarkdownRenderOptions::default().with_math(mode.math_enabled())
 }
 
+#[cfg(feature = "terminal-math")]
 pub(super) fn apply_math_image_layers(
     layers: &[rebon_message_tui::HyperlinkPaintLayer],
     theme: &super::RenderTheme,
@@ -114,6 +124,15 @@ pub(super) fn apply_math_image_layers(
     }
 }
 
+#[cfg(not(feature = "terminal-math"))]
+pub(super) fn apply_math_image_layers(
+    _layers: &[rebon_message_tui::HyperlinkPaintLayer],
+    _theme: &super::RenderTheme,
+    _buf: &mut Buffer,
+) {
+}
+
+#[cfg(feature = "terminal-math")]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct MathImageCacheKey {
     bitmap_hash: u64,
@@ -124,18 +143,21 @@ struct MathImageCacheKey {
     height: u16,
 }
 
+#[cfg(feature = "terminal-math")]
 struct MathImageCacheEntry {
     key: MathImageCacheKey,
     protocol: Protocol,
     pixels: u64,
 }
 
+#[cfg(feature = "terminal-math")]
 struct MathImagePicker {
     protocol: MathGraphicsProtocol,
     cell_size: (u16, u16),
     picker: Picker,
 }
 
+#[cfg(feature = "terminal-math")]
 #[derive(Default)]
 struct MathImageCache {
     entries: VecDeque<MathImageCacheEntry>,
@@ -143,6 +165,7 @@ struct MathImageCache {
     pixels: u64,
 }
 
+#[cfg(feature = "terminal-math")]
 impl MathImageCache {
     fn render(
         &mut self,
@@ -223,11 +246,13 @@ impl MathImageCache {
     }
 }
 
+#[cfg(feature = "terminal-math")]
 fn math_image_cache() -> &'static Mutex<MathImageCache> {
     static CACHE: OnceLock<Mutex<MathImageCache>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(MathImageCache::default()))
 }
 
+#[cfg(feature = "terminal-math")]
 fn protocol_type(protocol: MathGraphicsProtocol) -> ProtocolType {
     match protocol {
         MathGraphicsProtocol::Kitty => ProtocolType::Kitty,
@@ -236,6 +261,7 @@ fn protocol_type(protocol: MathGraphicsProtocol) -> ProtocolType {
     }
 }
 
+#[cfg(feature = "terminal-math")]
 fn bitmap_hash(bitmap: &rebon_message_tui::FormulaBitmap) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     bitmap.width.hash(&mut hasher);
@@ -244,6 +270,7 @@ fn bitmap_hash(bitmap: &rebon_message_tui::FormulaBitmap) -> u64 {
     hasher.finish()
 }
 
+#[cfg(feature = "terminal-math")]
 fn composite_formula_bitmap(
     bitmap: &rebon_message_tui::FormulaBitmap,
     background: [u8; 3],
@@ -264,6 +291,7 @@ fn composite_formula_bitmap(
     RgbImage::from_raw(bitmap.width, bitmap.height, rgb).map(DynamicImage::ImageRgb8)
 }
 
+#[cfg(feature = "terminal-math")]
 fn formula_paint_area(
     layer: &rebon_message_tui::HyperlinkPaintLayer,
     formula: &rebon_message_tui::RenderedFormula,
@@ -316,6 +344,7 @@ fn formula_paint_area(
     Some(area)
 }
 
+#[cfg(feature = "terminal-math")]
 fn formula_mask_text(
     text: &Text<'static>,
     formula: &rebon_message_tui::RenderedFormula,
@@ -361,6 +390,7 @@ fn formula_mask_text(
     Some(Text::from(lines))
 }
 
+#[cfg(feature = "terminal-math")]
 fn marked_run(mask: &Buffer, y: u16) -> Option<(u16, u16)> {
     let mut run_start = None;
     let mut run_end = None;
@@ -386,6 +416,7 @@ fn marked_run(mask: &Buffer, y: u16) -> Option<(u16, u16)> {
     run_start.map(|start| (start, run_end.unwrap_or(start)))
 }
 
+#[cfg(feature = "terminal-math")]
 fn theme_background(name: rebon_design_system::theme::ThemeName) -> [u8; 3] {
     use rebon_design_system::theme::ThemeName;
 
@@ -398,6 +429,7 @@ fn theme_background(name: rebon_design_system::theme::ThemeName) -> [u8; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "terminal-math")]
     use ratatui::text::Line;
 
     #[test]
@@ -439,6 +471,7 @@ mod tests {
         assert_ne!(kitty.cache_discriminant(), sixel.cache_discriminant());
     }
 
+    #[cfg(feature = "terminal-math")]
     #[test]
     fn formula_mask_tracks_wrapping_and_rejects_split_images() {
         let formula = rebon_message_tui::RenderedFormula {
@@ -474,6 +507,7 @@ mod tests {
         assert_eq!(formula_paint_area(&wrapped_layer, &formula, &buf), None);
     }
 
+    #[cfg(feature = "terminal-math")]
     #[test]
     fn graphics_mode_overlays_the_unicode_fallback_with_protocol_cells() {
         let bitmap = rebon_message_tui::FormulaBitmap {
@@ -518,6 +552,7 @@ mod tests {
         assert!(buf[(0, 0)].symbol().contains('\u{1b}'));
     }
 
+    #[cfg(feature = "terminal-math")]
     #[test]
     fn bitmap_compositing_keeps_fallback_available_for_invalid_assets() {
         let invalid = rebon_message_tui::FormulaBitmap {

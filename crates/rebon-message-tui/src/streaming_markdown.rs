@@ -490,6 +490,7 @@ mod tests {
         assert_eq!(plain_lines(&split.unstable), vec!["hello".to_string()]);
     }
 
+    #[cfg(feature = "terminal-math")]
     #[test]
     fn streaming_math_is_configured_and_default_off() {
         let mut off = StreamingMarkdownRenderer::new();
@@ -503,6 +504,7 @@ mod tests {
         assert_eq!(rendered.unstable_formulas[0].source, "$x^2$");
     }
 
+    #[cfg(feature = "terminal-math")]
     #[test]
     fn streaming_backslash_delimiters_keep_scanner_modes_in_each_half() {
         let mut renderer = StreamingMarkdownRenderer::with_options(MarkdownRenderOptions::math());
@@ -526,6 +528,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "terminal-math")]
     #[test]
     fn streaming_unclosed_math_stays_literal_until_closed() {
         let mut renderer = StreamingMarkdownRenderer::with_options(MarkdownRenderOptions::math());
@@ -548,6 +551,7 @@ mod tests {
         assert_eq!(closed.unstable_formulas.len(), 1);
     }
 
+    #[cfg(feature = "terminal-math")]
     #[test]
     fn streaming_formula_sidecars_remain_local_to_both_halves() {
         let mut renderer = StreamingMarkdownRenderer::with_options(MarkdownRenderOptions::math());

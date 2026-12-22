@@ -23,6 +23,9 @@ dsh = [
 ]
 # Optional in-process Boa workflow orchestration plugin. Disabled by default.
 workflow = ["rebon-harness/workflow"]
+# Optional offline terminal math rasterization (RaTeX + resvg + ratatui-image).
+# Disabled by default; keeps tachyonfx animations and clipboard image paste.
+terminal-math = ["rebon-tui/terminal-math"]
 
 [dependencies]
 rebon-acp.workspace = true

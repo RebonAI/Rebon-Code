@@ -177,6 +177,7 @@ fn math_rendering_defaults_off_and_preserves_literal_source() {
     assert!(!snap.contains('\u{1b}'));
 }
 
+#[cfg(feature = "terminal-math")]
 #[test]
 fn unicode_math_rendering_replaces_source_with_portable_half_blocks() {
     let mut theme = RenderTheme::plain();
@@ -199,6 +200,7 @@ fn unicode_math_rendering_replaces_source_with_portable_half_blocks() {
     );
 }
 
+#[cfg(feature = "terminal-math")]
 #[test]
 fn native_math_graphics_overlay_is_emitted_only_in_graphics_mode() {
     let mut theme = RenderTheme::plain();

@@ -400,6 +400,7 @@ fn assistant_text_body_widget_collects_merged_streaming_hyperlinks() {
     assert_eq!(layers[0].hyperlinks[1].line, 2);
 }
 
+#[cfg(feature = "terminal-math")]
 #[test]
 fn assistant_text_widget_sidecar_carries_links_and_formula_assets() {
     let widget = AssistantTextBodyWidget::from_raw_with_options(

@@ -7,6 +7,12 @@ rust-version.workspace = true
 publish.workspace = true
 description = "The ratatui half of the message stack: turns the projections rebon-render produces into ratatui Text, Lines and widget subtrees for chat message rows. Everything that is not a terminal concern lives in rebon-render, which this crate depends on and never the other way round."
 
+[features]
+# Offline terminal formula rasterization (RaTeX + resvg + embedded KaTeX fonts).
+# Disabled by default so CLI builds stay lean; desktop still uses `rebon-math`
+# directly.
+terminal-math = ["dep:rebon-math"]
+
 [dependencies]
 # The projection this crate paints. The direction is one-way on purpose: a
 # projection that needed a terminal type would stop being usable by
@@ -27,6 +33,6 @@ rebon-design-system = { workspace = true }
 rebon-shell = { workspace = true }
 # Offline formula rendering (RaTeX -> SVG -> RGBA). A leaf on purpose: it
 # drags resvg / usvg / tiny-skia / rustybuzz and the embedded KaTeX fonts.
-rebon-math = { workspace = true }
+rebon-math = { workspace = true, optional = true }
 
 [dev-dependencies]

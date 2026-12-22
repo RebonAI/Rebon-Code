@@ -7,6 +7,15 @@ rust-version.workspace = true
 publish.workspace = true
 description = "Ratatui-based transcript, message, and prompt-input rendering for rebon. Provides terminal UI rendering helpers and compatibility-focused buffer tests."
 
+[features]
+# Offline terminal formula rasterization and native terminal image protocol
+# rendering (Kitty/Sixel/iTerm2). Disabled by default to keep CLI builds lean.
+terminal-math = [
+    "rebon-message-tui/terminal-math",
+    "dep:ratatui-image",
+    "dep:image",
+]
+
 [dependencies]
 rebon-types.workspace = true
 
@@ -54,9 +63,9 @@ rebon-tools-core.workspace = true
 # Ratatui is the terminal rendering engine. We intentionally depend on a
 # recent stable line so buffer/golden tests have access to the `TestBackend`
 # helper.
-ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
-ratatui-image = { workspace = true }
-image = { workspace = true }
+ratatui = { workspace = true, features = ["crossterm", "unstable-rendered-line-info"] }
+ratatui-image = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
 
 # Grapheme / display-width aware measurement. Needed so wrap_height
 # matches terminal column width (CJK = 2, combining = 0, emoji = 2)

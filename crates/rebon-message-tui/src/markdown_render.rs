@@ -52,14 +52,48 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
 };
+#[cfg(feature = "terminal-math")]
 use rebon_math::{
     render_formula, FormulaColor, FormulaDisplayMode as CoreFormulaDisplayMode, FormulaRenderError,
     FormulaRenderOptions, FORMULA_CELL_HEIGHT_PX, FORMULA_CELL_WIDTH_PX,
 };
+#[cfg(feature = "terminal-math")]
 pub use rebon_math::{
     FormulaAsset, FormulaBitmap, MAX_FORMULA_BITMAP_PIXELS, MAX_FORMULA_SOURCE_BYTES,
     MAX_FORMULA_TERMINAL_ROWS,
 };
+
+#[cfg(not(feature = "terminal-math"))]
+/// Maximum accepted formula source length, including delimiters.
+pub const MAX_FORMULA_SOURCE_BYTES: usize = 8 * 1024;
+#[cfg(not(feature = "terminal-math"))]
+/// Maximum number of pixels allocated for one rasterized formula.
+pub const MAX_FORMULA_BITMAP_PIXELS: u64 = 4_000_000;
+#[cfg(not(feature = "terminal-math"))]
+/// Maximum terminal rows reserved for one displayed formula.
+pub const MAX_FORMULA_TERMINAL_ROWS: u16 = 16;
+
+#[cfg(not(feature = "terminal-math"))]
+/// Raw straight-alpha RGBA8 pixels in row-major order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FormulaBitmap {
+    /// Bitmap width in pixels.
+    pub width: u32,
+    /// Bitmap height in pixels.
+    pub height: u32,
+    /// Straight-alpha RGBA8 pixels.
+    pub rgba: Vec<u8>,
+}
+
+#[cfg(not(feature = "terminal-math"))]
+/// Vector and raster representations of one formula.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FormulaAsset {
+    /// SVG emitted by the formula pipeline when `terminal-math` is enabled.
+    pub svg: String,
+    /// Rasterized formula image when `terminal-math` is enabled.
+    pub bitmap: FormulaBitmap,
+}
 use rebon_render::{
     scan_math_fragments, strip_prompt_xml_tags,
     table_layout::{compute_available_width, compute_column_widths, MIN_COLUMN_WIDTH},
@@ -2793,6 +2827,7 @@ struct PreparedFormula {
     asset: FormulaAsset,
 }
 
+#[cfg(feature = "terminal-math")]
 fn prepare_formula(
     expression: &str,
     source: &str,
@@ -2824,6 +2859,18 @@ fn prepare_formula(
     })
 }
 
+#[cfg(not(feature = "terminal-math"))]
+fn prepare_formula(
+    _expression: &str,
+    _source: &str,
+    _display: FormulaDisplayMode,
+    _terminal_width: usize,
+    _foreground: Option<Color>,
+) -> Result<PreparedFormula, ()> {
+    Err(())
+}
+
+#[cfg(feature = "terminal-math")]
 fn terminal_rgb(color: Color) -> (u8, u8, u8) {
     match color {
         Color::Reset | Color::White => (255, 255, 255),
@@ -2847,6 +2894,7 @@ fn terminal_rgb(color: Color) -> (u8, u8, u8) {
     }
 }
 
+#[cfg(feature = "terminal-math")]
 fn indexed_rgb(index: u8) -> (u8, u8, u8) {
     const ANSI: [(u8, u8, u8); 16] = [
         (0, 0, 0),
@@ -2884,6 +2932,7 @@ fn indexed_rgb(index: u8) -> (u8, u8, u8) {
     }
 }
 
+#[cfg(feature = "terminal-math")]
 #[derive(Debug, Clone, Copy)]
 struct SampledColor {
     red: u8,
@@ -2891,6 +2940,7 @@ struct SampledColor {
     blue: u8,
 }
 
+#[cfg(feature = "terminal-math")]
 fn bitmap_to_half_blocks(bitmap: &FormulaBitmap) -> Text<'static> {
     let columns = bitmap.width.div_ceil(FORMULA_CELL_WIDTH_PX);
     let rows = bitmap.height.div_ceil(FORMULA_CELL_HEIGHT_PX);
@@ -2919,6 +2969,7 @@ fn bitmap_to_half_blocks(bitmap: &FormulaBitmap) -> Text<'static> {
     Text::from(lines)
 }
 
+#[cfg(feature = "terminal-math")]
 fn sample_bitmap(
     bitmap: &FormulaBitmap,
     x0: u32,
@@ -2949,6 +3000,7 @@ fn sample_bitmap(
     })
 }
 
+#[cfg(feature = "terminal-math")]
 fn half_block_cell(top: Option<SampledColor>, bottom: Option<SampledColor>) -> (char, Style) {
     match (top, bottom) {
         (None, None) => (' ', Style::new()),
@@ -4293,6 +4345,22 @@ let x = 1;
         assert!(rendered.formulas.is_empty());
     }
 
+    #[cfg(not(feature = "terminal-math"))]
+    #[test]
+    fn math_falls_back_to_source_text_without_terminal_math_feature() {
+        let rendered = render_markdown_annotated_with_width_and_options(
+            "inline $x^2$\n\n$$\\frac{1}{2}$$",
+            &MarkdownTheme::plain(),
+            48,
+            MarkdownRenderOptions::math(),
+        );
+        assert!(rendered.formulas.is_empty());
+        let visible = plain_lines(&rendered.text).join("\n");
+        assert!(visible.contains("$x^2$"), "{visible:?}");
+        assert!(visible.contains("\\frac{1}{2}"), "{visible:?}");
+    }
+
+    #[cfg(feature = "terminal-math")]
     #[test]
     fn valid_inline_and_display_math_produce_offline_assets_and_half_blocks() {
         let rendered = render_markdown_annotated_with_width_and_options(
@@ -4326,6 +4394,7 @@ let x = 1;
         }
     }
 
+    #[cfg(feature = "terminal-math")]
     #[test]
     fn backslash_delimiters_use_shared_scanner_ranges_and_preserve_modes() {
         let source = r"inline \(x + 1\)
@@ -4346,6 +4415,7 @@ let x = 1;
         assert_eq!(rendered.formulas[1].display, FormulaDisplayMode::Display);
     }
 
+    #[cfg(feature = "terminal-math")]
     #[test]
     fn escaped_dollars_currency_and_code_do_not_steal_formula_delimiters() {
         let source = "cost \\$5.00, then $x+1$, code `$y$`\n\n```text\n$z$\n```";
@@ -4418,6 +4488,7 @@ let x = 1;
         assert!(math_image.formulas.is_empty());
     }
 
+    #[cfg(feature = "terminal-math")]
     #[test]
     fn common_formula_families_render_without_external_tools() {
         for expression in [
@@ -4437,6 +4508,7 @@ let x = 1;
         }
     }
 
+    #[cfg(feature = "terminal-math")]
     #[test]
     fn formula_assets_and_unicode_fallback_are_deterministic() {
         let render = || {
@@ -4452,6 +4524,7 @@ let x = 1;
         assert_eq!(first.formulas, second.formulas);
     }
 
+    #[cfg(feature = "terminal-math")]
     #[test]
     fn hyperlinks_and_formula_sidecars_coexist() {
         let rendered = render_markdown_annotated_with_options(
@@ -4504,6 +4577,7 @@ let x = 1;
         assert!(code_styled_text(&unclosed_table).contains("$x"));
     }
 
+    #[cfg(feature = "terminal-math")]
     #[test]
     fn formula_resource_limits_reject_before_raster_allocation() {
         let oversized_source = format!("${}$", "x".repeat(MAX_FORMULA_SOURCE_BYTES));
