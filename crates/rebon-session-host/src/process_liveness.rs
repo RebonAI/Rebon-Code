@@ -100,7 +100,7 @@ pub fn recorded_process_tree_is_running(
         if active.is_empty() {
             return Ok(false);
         }
-        verify_live_group_leader_identity(pid, expected_identity, &active)?;
+        verify_group_leader_identity_for_group(pid, expected_identity, active.contains(&pid))?;
         return Ok(true);
     }
     #[cfg(not(unix))]
@@ -198,48 +198,61 @@ fn unix_kill(target: libc::pid_t, signal: libc::c_int) -> anyhow::Result<bool> {
     classify_unix_kill_error(target, std::io::Error::last_os_error())
 }
 
+#[cfg(any(unix, test))]
+fn verify_present_leader_identity(
+    pid: u32,
+    expected_identity: Option<&str>,
+    leader_is_active: bool,
+    actual_identity: Option<&str>,
+) -> anyhow::Result<()> {
+    let Some(actual) = actual_identity else {
+        if leader_is_active {
+            let _ = expected_identity
+                .ok_or_else(|| anyhow::anyhow!("process {pid} has no recorded identity"))?;
+            anyhow::bail!("could not verify the identity of process {pid}");
+        }
+        return Ok(());
+    };
+    let expected = expected_identity
+        .ok_or_else(|| anyhow::anyhow!("process {pid} has no recorded identity"))?;
+    if actual != expected {
+        anyhow::bail!(
+            "refusing to signal process group {pid}: present leader identity does not match the recorded owner"
+        );
+    }
+    Ok(())
+}
+
+/// Verify the recorded owner's identity whenever the leader PID still exists
+/// (live, or an unreaped zombie whose identity the OS still exposes).
+///
+/// On Linux, `/proc/<pid>/stat` keeps reporting a zombie's identity, so a
+/// mismatched zombie leader is rejected before signalling or concluding
+/// teardown. On macOS, `libproc` returns `None` for an unreaped zombie; when
+/// the leader is no longer active, an unreadable identity does not block
+/// group teardown because an unreaped PID cannot yet have been reused.
 #[cfg(unix)]
-fn verify_group_leader_identity(pid: u32, expected_identity: Option<&str>) -> anyhow::Result<bool> {
+fn verify_group_leader_identity_for_group(
+    pid: u32,
+    expected_identity: Option<&str>,
+    leader_is_active: bool,
+) -> anyhow::Result<()> {
     let checked_pid = checked_unix_pid(pid)?;
     match unix_kill(checked_pid, 0) {
-        Ok(false) => Ok(false),
+        Ok(false) => Ok(()),
         Ok(true) => {
-            // A zombie is no longer runnable, but its PID still exists and cannot
-            // have been reused until it is reaped. Identity-check it here even
-            // though ordinary liveness treats it as exited; otherwise a stale
-            // record could authorize signalling an unrelated group.
-            let expected = expected_identity
-                .ok_or_else(|| anyhow::anyhow!("process {pid} has no recorded identity"))?;
-            let actual = process_identity(pid)
-                .ok_or_else(|| anyhow::anyhow!("could not verify the identity of process {pid}"))?;
-            if actual != expected {
-                anyhow::bail!(
-                    "refusing to signal process group {pid}: present leader identity does not match the recorded owner"
-                );
-            }
-            Ok(true)
+            let actual = process_identity(pid);
+            verify_present_leader_identity(
+                pid,
+                expected_identity,
+                leader_is_active,
+                actual.as_deref(),
+            )
         }
         Err(error) => {
             Err(error).with_context(|| format!("could not safely probe process-group leader {pid}"))
         }
     }
-}
-
-/// Verify the recorded owner's identity while it is still an active group
-/// member. A leader that already exited keeps its pid until it is reaped, so
-/// no other process can have taken that identity over — and macOS libproc
-/// answers nothing for a zombie, which would otherwise fail every stop that
-/// killed its own worker and then waited for the group to drain.
-#[cfg(unix)]
-fn verify_live_group_leader_identity(
-    pid: u32,
-    expected_identity: Option<&str>,
-    active: &[u32],
-) -> anyhow::Result<()> {
-    if active.contains(&pid) {
-        verify_group_leader_identity(pid, expected_identity)?;
-    }
-    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -367,7 +380,7 @@ fn wait_for_recorded_unix_group_exit(
     let start = std::time::Instant::now();
     loop {
         let active = active_unix_group_members(pid)?;
-        verify_live_group_leader_identity(pid, expected_identity, &active)?;
+        verify_group_leader_identity_for_group(pid, expected_identity, active.contains(&pid))?;
         if active.is_empty() {
             return Ok(());
         }
@@ -389,13 +402,13 @@ fn terminate_recorded_unix_group(
     timeout: Duration,
 ) -> anyhow::Result<()> {
     let active = active_unix_group_members(pid)?;
+    // Verify the leader whenever it is still present (live, or an unreaped
+    // zombie whose identity the OS still exposes) before signalling or
+    // reporting completion.
+    verify_group_leader_identity_for_group(pid, expected_identity, active.contains(&pid))?;
     if active.is_empty() {
         return Ok(());
     }
-    // The scan can take long enough for the leader to exit, so the check sits
-    // directly after it and speaks only for a live leader: a zombie reports no
-    // identity on macOS, and its pid cannot be reused until it is reaped.
-    verify_live_group_leader_identity(pid, expected_identity, &active)?;
     let group = checked_unix_pid(pid)?
         .checked_neg()
         .ok_or_else(|| anyhow::anyhow!("cannot represent process group {pid}"))?;
@@ -1153,6 +1166,24 @@ mod tests {
             panic!("failed to terminate group after leader exit: {error}");
         }
         assert!(active_unix_group_members(leader_pid).unwrap().is_empty());
+    }
+
+    #[test]
+    fn present_leader_identity_checks_readable_zombies_and_allows_unreadable_macos_zombies() {
+        // Inactive zombie with readable identity (Linux procfs): mismatched is rejected, matched passes.
+        let mismatch = verify_present_leader_identity(42, Some("owner"), false, Some("other"))
+            .unwrap_err();
+        assert!(mismatch.to_string().contains("identity does not match"));
+        verify_present_leader_identity(42, Some("owner"), false, Some("owner")).unwrap();
+
+        // Inactive zombie with unreadable identity (macOS libproc): teardown may proceed.
+        verify_present_leader_identity(42, Some("owner"), false, None).unwrap();
+
+        // Active leader with unreadable or missing identity still fails closed.
+        let unreadable = verify_present_leader_identity(42, Some("owner"), true, None).unwrap_err();
+        assert!(unreadable.to_string().contains("could not verify the identity"));
+        let missing = verify_present_leader_identity(42, None, true, None).unwrap_err();
+        assert!(missing.to_string().contains("has no recorded identity"));
     }
 
     #[test]

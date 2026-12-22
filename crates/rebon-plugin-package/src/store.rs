@@ -220,7 +220,7 @@ impl PluginStore {
         // What is installed just changed. `discover` re-checks the file stamps
         // on its own, but a write and a read inside one clock tick would look
         // unchanged to it; this is the half of the answer only the writer has.
-        crate::discovery::invalidate();
+        crate::discovery::invalidate_scope_dir(dir);
         Ok(())
     }
 

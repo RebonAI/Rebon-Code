@@ -208,11 +208,30 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 static ASKED: AtomicU64 = AtomicU64::new(0);
 static RESOLVED: AtomicU64 = AtomicU64::new(0);
 
-/// Say that install state changed under this process. [`PluginStore`] calls it
-/// on every write; a host that learns about a change some other way (a config
-/// event, an install run elsewhere) may call it too.
+/// Say that install state changed under this process. A host that learns about
+/// a change out of band (a config event, an install run elsewhere) calls this
+/// to drop any cached discovery unconditionally.
 pub fn invalidate() {
     GENERATION.fetch_add(1, Ordering::Release);
+    let mut remembered = REMEMBERED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *remembered = None;
+}
+
+/// Drop the remembered answer only when it came from `dir`, so writing to an
+/// unrelated store (such as a concurrent test's tempdir) does not evict a
+/// cached discovery for a different scope.
+pub(crate) fn invalidate_scope_dir(dir: &Path) {
+    let mut remembered = REMEMBERED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let matches_cached = remembered.as_ref().is_some_and(|entry| {
+        entry.asked_for.user_dir == dir || entry.asked_for.project_dir == dir
+    });
+    if matches_cached {
+        *remembered = None;
+    }
 }
 
 /// `(asked, resolved)` — how many times [`discover`] was called, and how many
@@ -267,6 +286,15 @@ pub fn discover(
         cwd: cwd.to_path_buf(),
         project_trusted,
     };
+    // Held across the stamp check and resolution on purpose: two threads asking
+    // the same question at once read the disk once between them, and a scoped
+    // invalidation cannot slip between reading the stamp and storing the entry.
+    //
+    // A panic mid-resolution leaves no half-written answer — the entry is
+    // replaced whole — so a poisoned lock is taken rather than skipped.
+    let mut remembered = REMEMBERED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let stamp = SourceStamp {
         generation: GENERATION.load(Ordering::Acquire),
         files: std::iter::once(stamp_of(&store.state_path(PluginScope::User)))
@@ -283,16 +311,6 @@ pub fn discover(
             }))
             .collect(),
     };
-
-    // Held across the resolution on purpose: two threads asking the same
-    // question at once should read the disk once between them, and the work
-    // under the lock is the same work one of them would have done alone.
-    //
-    // A panic mid-resolution leaves no half-written answer — the entry is
-    // replaced whole — so a poisoned lock is taken rather than skipped.
-    let mut remembered = REMEMBERED
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(entry) = remembered.as_ref() {
         if entry.asked_for == asked_for && entry.stamp == stamp {
             return Ok(entry.found.clone());
@@ -559,6 +577,26 @@ mod tests {
         let after = discovery_counts();
         assert_eq!(after.0 - before.0, 3, "asked three times");
         assert_eq!(after.1 - before.1, 1, "resolved once");
+
+        // A write to an unrelated store (e.g. a concurrent test's tempdir)
+        // must not evict this store's remembered discovery.
+        let other_dir = tempfile::tempdir().unwrap();
+        let other_store = store_with(other_dir.path(), Vec::new(), Vec::new());
+        other_store
+            .save_state_atomic(
+                PluginScope::User,
+                &PluginInstallState {
+                    plugins: vec![record("other", true, serde_json::json!({}))],
+                },
+            )
+            .unwrap();
+        let still_cached = discover(&store, &[], dir.path(), true).unwrap();
+        assert_eq!(still_cached, first);
+        assert_eq!(
+            discovery_counts().1 - after.1,
+            0,
+            "unrelated store write must not invalidate cache"
+        );
 
         // A write through the store is a change this process made, so the next
         // ask reads again even though no clock has necessarily ticked.
