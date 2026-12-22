@@ -1562,6 +1562,7 @@ pub struct ConfigOptionValue {
 pub const MODEL_PROFILE_GENERAL: &str = "general";
 pub const MODEL_PROFILE_FAST: &str = "fast";
 pub const MODEL_PROFILE_SMALL: &str = "small";
+pub const MODEL_PROFILE_CLASSIFIER: &str = "classifier";
 pub const MODEL_PROFILE_EXPLORE: &str = "explore";
 pub const MODEL_PROFILE_LIBRARIAN: &str = "librarian";
 pub const MODEL_PROFILE_BUILDER: &str = "builder";
@@ -1835,6 +1836,11 @@ impl ModelProfileMap {
             MODEL_PROFILE_GENERAL => vec![MODEL_PROFILE_GENERAL],
             MODEL_PROFILE_FAST => vec![MODEL_PROFILE_FAST, MODEL_PROFILE_SMALL],
             MODEL_PROFILE_SMALL => vec![MODEL_PROFILE_SMALL],
+            MODEL_PROFILE_CLASSIFIER => vec![
+                MODEL_PROFILE_CLASSIFIER,
+                MODEL_PROFILE_FAST,
+                MODEL_PROFILE_SMALL,
+            ],
             MODEL_PROFILE_EXPLORE => vec![MODEL_PROFILE_EXPLORE, MODEL_PROFILE_SMALL],
             MODEL_PROFILE_LIBRARIAN => vec![MODEL_PROFILE_LIBRARIAN, MODEL_PROFILE_SMALL],
             MODEL_PROFILE_BUILDER => vec![MODEL_PROFILE_BUILDER],
@@ -1972,6 +1978,10 @@ mod model_profile_tests {
 
         assert_eq!(
             map.resolve_model("fast", Some("provider-main"), "runtime-main"),
+            "gpt-nano"
+        );
+        assert_eq!(
+            map.resolve_model("classifier", Some("provider-main"), "runtime-main"),
             "gpt-nano"
         );
         assert_eq!(

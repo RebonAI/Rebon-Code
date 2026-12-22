@@ -4932,6 +4932,7 @@ pub const PROVIDER_PROFILE_ROLES: &[&str] = &[
     rebon_types::MODEL_PROFILE_GENERAL,
     rebon_types::MODEL_PROFILE_SMALL,
     rebon_types::MODEL_PROFILE_FAST,
+    rebon_types::MODEL_PROFILE_CLASSIFIER,
     rebon_types::MODEL_PROFILE_EXPLORE,
     rebon_types::MODEL_PROFILE_LIBRARIAN,
     rebon_types::MODEL_PROFILE_BUILDER,

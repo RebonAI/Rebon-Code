@@ -13,9 +13,11 @@
 use async_trait::async_trait;
 
 use super::{
-    classifier_models, send_classifier_request, AutoModeClassifierStage, ReasoningBudgetModels,
+    classifier_models, scoped_prompt_cache_key, send_classifier_request, AutoModeClassifierStage,
+    ReasoningBudgetModels,
 };
 use crate::query::SharedRuntimeModel;
+use rebon_api::Message;
 
 const GRANT_VERIFIER_PROMPT: &str = include_str!("grant_verifier_prompt.md");
 /// A quote shorter than this, with no proposal behind it, names nothing.
@@ -72,12 +74,15 @@ impl GrantVerifier for ModelGrantVerifier {
         }
         let (runtime, session) = self.runtime_model.snapshot();
         let (model, _) = classifier_models(&runtime);
-        let session = session.fork_for_sub_agent(None);
+        let cache_scope = format!("handle:{}", session.id().get());
+        let cache_key = scoped_prompt_cache_key("rebon-grant-verifier", &cache_scope, &model);
+        let session = session.fork_for_sub_agent(Some(cache_key.clone()));
         let response = send_classifier_request(
             session.client().as_ref(),
             &model,
             GRANT_VERIFIER_PROMPT,
-            verifier_user_prompt(request),
+            vec![Message::user_text(verifier_user_prompt(request))],
+            &cache_key,
             AutoModeClassifierStage::Thinking,
             &self.budgets,
         )
@@ -381,5 +386,73 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(json_part).unwrap();
         assert_eq!(value["proposedGrant"]["target"], "branch main");
         assert_eq!(value["userMessages"][0]["replyingTo"], "ok?");
+    }
+
+    #[tokio::test]
+    async fn grant_verifier_uses_its_own_scoped_prompt_cache_key() {
+        use rebon_api::{
+            ContentBlockDelta, ContentBlockStart, MessageDeltaFields, MockModelClient, StopReason,
+            StreamEvent, Usage,
+        };
+        use std::sync::Arc;
+
+        let client = MockModelClient::new();
+        client.push_turn(vec![
+            StreamEvent::MessageStart {
+                message_id: "verifier".into(),
+                model: "mock".into(),
+                usage: Usage::default(),
+            },
+            StreamEvent::ContentBlockStart {
+                index: 0,
+                content_block: ContentBlockStart::Text {
+                    text: String::new(),
+                },
+            },
+            StreamEvent::ContentBlockDelta {
+                index: 0,
+                delta: ContentBlockDelta::TextDelta {
+                    text: answer("granted", "push it to main", ""),
+                },
+            },
+            StreamEvent::ContentBlockStop { index: 0 },
+            StreamEvent::MessageDelta {
+                delta: MessageDeltaFields {
+                    stop_reason: Some(StopReason::EndTurn),
+                    usage: Usage::default(),
+                },
+            },
+            StreamEvent::MessageStop,
+        ]);
+
+        let runtime_model = SharedRuntimeModel::new(crate::query::RuntimeModelConfig {
+            provider_name: "openai-compatible".into(),
+            client: Arc::new(client.clone()),
+            model: "gpt-6.3-astra".into(),
+            model_profiles: rebon_types::ModelProfileMap::default(),
+            title_model: String::new(),
+            model_marketing_name: None,
+            knowledge_cutoff: None,
+            prune_level: None,
+            compact_provider: None,
+            compact_fallback_provider: None,
+            context_management: None,
+            reasoning_mode: None,
+        });
+        let verifier = ModelGrantVerifier::new(runtime_model);
+        let verdict = verifier
+            .verify(&request(&[("fix CI and push it to main", None)]))
+            .await;
+        assert!(matches!(verdict, GrantVerdict::Granted { .. }));
+
+        let captured = client.captured_requests();
+        assert_eq!(captured.len(), 1);
+        let key = captured[0]
+            .cache_trace_context
+            .as_ref()
+            .and_then(|trace| trace.prompt_cache_key.as_deref())
+            .expect("grant verifier sets prompt_cache_key");
+        assert!(key.starts_with("rebon-grant-verifier-"), "{key}");
+        assert_ne!(key, "rebon-auto-mode-classifier-v1");
     }
 }

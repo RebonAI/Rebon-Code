@@ -1190,26 +1190,61 @@ fn provider_requires_assistant_reasoning_roundtrip(provider_name: &str) -> bool 
 /// strategies (thinking-strip, tool-result clearing, dedup,
 /// error-purge) must be short-circuited.
 ///
-/// - **DeepSeek** (relay or direct): server-side context cache.
+/// - **Prefix-cached model families** (direct or via an OpenAI-compatible
+///   relay whose host is `ProviderVendor::Unknown`): OpenAI GPT-4o/4.1/5/6
+///   & o1/o3/o4, Claude, DeepSeek, Gemini 2.5/3, Kimi, Qwen, GLM, MiniMax,
+///   Grok, and Volcengine Seed/Doubao all cache byte-exact prefixes.
 /// - **OpenAI Responses** (`openai-responses`): `prompt_cache_key` +
 ///   `previous_response_id` incremental delta both require the
-///   reconstructed input to stay a stable growing prefix. Stripping an
-///   old reasoning block rewrites the middle of that prefix, which
-///   fails the delta's `starts_with` check and collapses the full
-///   replay's cache to the static header — a few hundred saved bytes
-///   for a tens-of-KB cache miss on every later turn.
+///   reconstructed input to stay a stable growing prefix.
 /// - **Anthropic-format** (`anthropic`, direct or any relay speaking
 ///   the protocol): prompt caching is prefix-based (`cache_control`
-///   breakpoints hash the exact preceding bytes), so a mid-history
-///   sentinel rewrite invalidates every breakpoint after it. Measured
-///   on real transcripts this was the dominant cache-break source:
-///   sessions with sliding clears re-prefilled 40-70k tokens once per
-///   clearing sweep.
+///   breakpoints hash the exact preceding bytes).
 ///
-/// `openai-compatible` (bare chat-completions) stays out: it is the
-/// one format where no byte-exact prefix contract is advertised.
+/// Bare local / undocumented models on `openai-compatible` (e.g. `llama3`,
+/// `mock`) stay out so sliding mid-history prune still works where no
+/// prefix-cache contract exists.
 pub fn should_preserve_prefix_cache(provider_name: &str, model: &str) -> bool {
-    crate::is_deepseek_model(model) || matches!(provider_name, "openai-responses" | "anthropic")
+    model_has_prefix_cache(model) || matches!(provider_name, "openai-responses" | "anthropic")
+}
+
+/// Whether `model` belongs to a model family with documented prefix-based
+/// prompt caching, even when reached through a custom `openai-compatible`
+/// relay whose base URL resolves to [`crate::ProviderVendor::Unknown`].
+fn model_has_prefix_cache(model: &str) -> bool {
+    let normalized = model.trim().to_ascii_lowercase();
+    let slug = normalized
+        .rsplit_once('/')
+        .map(|(_, tail)| tail)
+        .unwrap_or(&normalized);
+    crate::is_deepseek_model(slug)
+        || slug.starts_with("gpt-4o")
+        || slug.starts_with("gpt-4.1")
+        || slug.starts_with("gpt-5")
+        || slug.starts_with("gpt-6")
+        || slug.starts_with("chatgpt-")
+        || matches_reasoning_o_series(slug)
+        || slug.contains("claude")
+        || slug.starts_with("gemini-2.5")
+        || slug.starts_with("gemini-3")
+        || slug.starts_with("kimi")
+        || slug.starts_with("moonshot")
+        || slug.starts_with("qwen")
+        || slug.starts_with("qwq")
+        || slug.starts_with("glm-")
+        || slug.starts_with("minimax")
+        || slug.starts_with("grok-")
+        || slug.starts_with("doubao")
+        || slug.starts_with("seed-")
+}
+
+fn matches_reasoning_o_series(slug: &str) -> bool {
+    ["o1", "o3", "o4"].iter().any(|prefix| {
+        slug == *prefix
+            || slug
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('-'))
+    })
 }
 
 // ── Strategy 0: Strip old thinking blocks ──────────────────────
@@ -3087,8 +3122,32 @@ mod tests {
         // sweep on these sessions.
         assert!(should_preserve_prefix_cache("anthropic", "claude-opus-4-8"));
         assert!(should_preserve_prefix_cache("anthropic", "gpt-5.6-sol"));
-        // Chat-completions relay keeps the sliding mid-history prune.
-        assert!(!should_preserve_prefix_cache("openai-compatible", "gpt-4o"));
+        // Prefix-cached frontier model families reached through a custom
+        // openai-compatible relay must preserve their prefix cache too.
+        for model in [
+            "gpt-6.3-astra",
+            "openai/gpt-6.3-astra",
+            "gpt-5.6-sol",
+            "gpt-4o",
+            "o3-mini",
+            "claude-opus-5",
+            "gemini-2.5-pro",
+            "kimi-k3",
+            "qwen3-coder",
+            "glm-5",
+            "minimax-m2",
+            "grok-4.6",
+            "doubao-seed-2.0",
+        ] {
+            assert!(
+                should_preserve_prefix_cache("openai-compatible", model),
+                "expected prefix cache preservation for {model}"
+            );
+        }
+        // Undocumented local / generic models on bare chat-completions keep
+        // sliding mid-history prune.
+        assert!(!should_preserve_prefix_cache("openai-compatible", "llama3"));
+        assert!(!should_preserve_prefix_cache("openai-compatible", "mock"));
     }
 
     #[test]

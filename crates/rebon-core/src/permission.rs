@@ -652,11 +652,16 @@ impl ChannelPermissionBroker {
                 fresh: true,
             };
         };
+        let session_id = context.session_id().map(|sid| match context.agent_id() {
+            Some(agent_id) if !agent_id.trim().is_empty() => format!("{sid}:agent:{agent_id}"),
+            _ => sid.to_owned(),
+        });
         let request = AutoModeClassifierRequest {
             tool_name: tool_name.to_owned(),
             tool_input: input.clone(),
             tool_use_id: context.tool_use_id().map(str::to_owned),
             transcript: transcript.to_owned(),
+            session_id,
             cwd: context.cwd().map(str::to_owned),
             isolated_worktree: context.is_isolated_worktree(),
             workflow_nesting_depth: context.workflow_nesting_depth(),

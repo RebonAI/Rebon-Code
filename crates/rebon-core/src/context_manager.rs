@@ -18,12 +18,38 @@ use crate::context_accounting::estimate_messages_input_tokens;
 /// name.
 pub const LIVE_CAPTURE_RESULT_TEXT_PREFIX: &str = "ComputerUse ";
 
-/// How many live captures stay in history. One is the surface the model is
-/// looking at now; the second lets it compare against the frame before its last
-/// action.
+/// How many live captures stay in history after a sweep. One is the surface
+/// the model is looking at now; the second lets it compare against the frame
+/// before its last action.
 const LIVE_CAPTURES_KEPT: usize = 2;
 
+/// Wait until this many live captures accumulate before sweeping older ones
+/// down to [`LIVE_CAPTURES_KEPT`]. Dropping an earlier tool result on every
+/// single capture rewrites the prefix every turn and breaks prompt caching on
+/// every click; batching the sweep keeps payloads bounded while preserving
+/// prefix cache hits across consecutive steps.
+const LIVE_CAPTURES_SWEEP_THRESHOLD: usize = 6;
+
 const SUPERSEDED_CAPTURE_SUFFIX: &str = " (image dropped — superseded by a newer capture)";
+
+fn is_live_capture_with_image(block: &ApiContentBlock) -> bool {
+    let ApiContentBlock::ToolResult(result) = block else {
+        return false;
+    };
+    let ToolResultContent::Blocks(blocks) = &result.content else {
+        return false;
+    };
+    let is_live_capture = blocks.iter().any(|block| match block {
+        ToolResultContentBlock::Text(text) => {
+            text.text.starts_with(LIVE_CAPTURE_RESULT_TEXT_PREFIX)
+        }
+        _ => false,
+    });
+    is_live_capture
+        && blocks
+            .iter()
+            .any(|block| matches!(block, ToolResultContentBlock::Image(_)))
+}
 
 /// Anchor for mixing server-reported usage with a local estimate of
 /// items appended after the last API request.
@@ -200,44 +226,44 @@ impl ContextManager {
         self.drop_superseded_captures();
     }
 
-    /// Strip the image from every live-capture tool result but the newest
+    /// Strip the image from older live-capture tool results once at least
+    /// [`LIVE_CAPTURES_SWEEP_THRESHOLD`] accumulate, keeping the newest
     /// [`LIVE_CAPTURES_KEPT`].
     ///
     /// Each action answers with a full capture of the target surface, so a
     /// twenty-step session would otherwise carry twenty full-size images in
     /// every subsequent request — the context and the bill grow with the number
-    /// of clicks. Only the latest frames describe the surface the model is about
-    /// to act on; the older ones are replaced by their own summary line, which
-    /// keeps the turn-by-turn narrative intact.
+    /// of clicks. Sweeping in batches instead of on every single capture keeps
+    /// consecutive steps byte-identical for prompt caching while still capping
+    /// how many full screenshots ride on the wire.
     ///
     /// Idempotent: an already-stripped result has no image left to find.
     fn drop_superseded_captures(&mut self) {
+        let live_captures = self
+            .messages
+            .iter()
+            .flat_map(|message| message.content.iter())
+            .filter(|block| is_live_capture_with_image(block))
+            .count();
+        if live_captures < LIVE_CAPTURES_SWEEP_THRESHOLD {
+            return;
+        }
         let mut kept = 0usize;
         for message in self.messages.iter_mut().rev() {
             for block in message.content.iter_mut().rev() {
-                let ApiContentBlock::ToolResult(result) = block else {
-                    continue;
-                };
-                let ToolResultContent::Blocks(blocks) = &mut result.content else {
-                    continue;
-                };
-                let is_live_capture = blocks.iter().any(|block| match block {
-                    ToolResultContentBlock::Text(text) => {
-                        text.text.starts_with(LIVE_CAPTURE_RESULT_TEXT_PREFIX)
-                    }
-                    _ => false,
-                });
-                if !is_live_capture
-                    || !blocks
-                        .iter()
-                        .any(|block| matches!(block, ToolResultContentBlock::Image(_)))
-                {
+                if !is_live_capture_with_image(block) {
                     continue;
                 }
                 kept += 1;
                 if kept <= LIVE_CAPTURES_KEPT {
                     continue;
                 }
+                let ApiContentBlock::ToolResult(result) = block else {
+                    continue;
+                };
+                let ToolResultContent::Blocks(blocks) = &mut result.content else {
+                    continue;
+                };
                 blocks.retain(|block| !matches!(block, ToolResultContentBlock::Image(_)));
                 if let Some(ToolResultContentBlock::Text(text)) = blocks.first_mut() {
                     text.text.push_str(SUPERSEDED_CAPTURE_SUFFIX);
@@ -490,12 +516,19 @@ mod tests {
     }
 
     #[test]
-    fn only_the_newest_live_captures_stay_in_history() {
+    fn live_captures_wait_for_batch_threshold_then_sweep_to_kept() {
         let mut manager = ContextManager::new(None, Vec::new());
-        for index in 0..5 {
+        for index in 0..(LIVE_CAPTURES_SWEEP_THRESHOLD - 1) {
             manager.push_tool_results(vec![live_capture_result(&format!("call-{index}"), "click")]);
         }
+        // Below the sweep threshold nothing earlier is rewritten, so the
+        // prompt prefix stays byte-stable across consecutive captures.
+        assert_eq!(
+            screenshot_count(&manager),
+            LIVE_CAPTURES_SWEEP_THRESHOLD - 1
+        );
 
+        manager.push_tool_results(vec![live_capture_result("call-sweep", "click")]);
         assert_eq!(screenshot_count(&manager), LIVE_CAPTURES_KEPT);
         // The summary line survives so the model still sees what each earlier
         // action did, and says why the image is gone.
@@ -511,8 +544,13 @@ mod tests {
         };
         assert!(text.text.contains("click completed"));
         assert!(text.text.ends_with(SUPERSEDED_CAPTURE_SUFFIX));
-        // Idempotent: a further round must not append a second marker.
-        manager.push_tool_results(vec![live_capture_result("call-5", "type")]);
+        // Idempotent: a further batch sweep must not append a second marker.
+        for index in 0..LIVE_CAPTURES_SWEEP_THRESHOLD {
+            manager.push_tool_results(vec![live_capture_result(
+                &format!("call-next-{index}"),
+                "type",
+            )]);
+        }
         let ApiContentBlock::ToolResult(first) = &manager.messages[0].content[0] else {
             panic!("expected a tool result");
         };
@@ -539,7 +577,7 @@ mod tests {
             is_error: false,
         });
         manager.push_tool_results(vec![read_image]);
-        for index in 0..4 {
+        for index in 0..LIVE_CAPTURES_SWEEP_THRESHOLD {
             manager.push_tool_results(vec![live_capture_result(&format!("call-{index}"), "click")]);
         }
 

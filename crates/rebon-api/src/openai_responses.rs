@@ -371,9 +371,21 @@ impl ResponsesSessionState {
     }
 }
 
+fn effective_responses_prompt_cache_retention<'a>(
+    request: &'a CreateMessageRequest,
+    config: &'a OpenAiResponsesClientConfig,
+) -> Option<&'a str> {
+    request
+        .cache_trace_context
+        .as_ref()
+        .and_then(|trace| trace.prompt_cache_retention.as_deref())
+        .or(config.prompt_cache_retention.as_deref())
+}
+
 fn emit_openai_request_shape_trace(
     request: &CreateMessageRequest,
     prompt_cache_key: &str,
+    prompt_cache_retention: Option<&str>,
     previous_response_id_present: bool,
     request_fingerprint: Option<&Value>,
     cache_miss_reason: CacheMissReason,
@@ -388,10 +400,7 @@ fn emit_openai_request_shape_trace(
         .get_or_insert_with(Default::default);
     trace_context.prompt_cache_key = Some(prompt_cache_key.to_string());
     if trace_context.prompt_cache_retention.is_none() {
-        trace_context.prompt_cache_retention = request
-            .cache_trace_context
-            .as_ref()
-            .and_then(|trace| trace.prompt_cache_retention.clone());
+        trace_context.prompt_cache_retention = prompt_cache_retention.map(str::to_string);
     }
     trace_context.api_path = Some("openai_responses".to_string());
     trace_context.previous_response_id_present = Some(previous_response_id_present);
@@ -1496,6 +1505,8 @@ impl OpenAiResponsesProvider {
             .as_ref()
             .and_then(|trace| trace.prompt_cache_key.as_deref())
             .unwrap_or(&self.prompt_cache_key);
+        let effective_prompt_cache_retention =
+            effective_responses_prompt_cache_retention(&request, &self.config);
         let deepseek = self.config.is_deepseek();
         let (body, request_fingerprint) = if deepseek {
             let body = deepseek::build_deepseek_request_body(
@@ -1514,17 +1525,21 @@ impl OpenAiResponsesProvider {
             }
             (body, fingerprint)
         } else {
-            let body = build_responses_request_body_with_service_tier(
+            let input = build_responses_input(&request.messages_with_transient_context());
+            let body = build_responses_request_body_with_input_and_options(
                 &request,
+                input,
                 is_codex,
                 effective_prompt_cache_key,
+                effective_prompt_cache_retention,
                 None,
                 self.config.service_tier.as_ref(),
             );
-            let fingerprint = responses_request_fingerprint_with_service_tier(
+            let fingerprint = responses_request_fingerprint_with_options(
                 &request,
                 is_codex,
                 effective_prompt_cache_key,
+                effective_prompt_cache_retention,
                 self.config.service_tier.as_ref(),
             );
             (body, fingerprint)
@@ -1532,6 +1547,7 @@ impl OpenAiResponsesProvider {
         emit_openai_request_shape_trace(
             &request,
             effective_prompt_cache_key,
+            effective_prompt_cache_retention,
             false,
             Some(&request_fingerprint),
             CacheMissReason::PreviousResponseIdMissing,
@@ -1629,6 +1645,8 @@ pub fn openai_responses_client_with_http(
 
 pub mod deepseek;
 mod request_body;
+use request_body::build_responses_request_body_with_input_and_options;
+#[cfg(test)]
 use request_body::build_responses_request_body_with_input_and_service_tier;
 pub use request_body::{
     build_responses_input, build_responses_request_body,
@@ -3166,20 +3184,50 @@ fn responses_request_fingerprint(
     is_codex: bool,
     prompt_cache_key: &str,
 ) -> Value {
-    responses_request_fingerprint_with_service_tier(request, is_codex, prompt_cache_key, None)
+    responses_request_fingerprint_with_options(
+        request,
+        is_codex,
+        prompt_cache_key,
+        request
+            .cache_trace_context
+            .as_ref()
+            .and_then(|trace| trace.prompt_cache_retention.as_deref()),
+        None,
+    )
 }
 
+#[cfg(test)]
 fn responses_request_fingerprint_with_service_tier(
     request: &CreateMessageRequest,
     is_codex: bool,
     prompt_cache_key: &str,
     service_tier: Option<&ServiceTierHandle>,
 ) -> Value {
-    let mut body = build_responses_request_body_with_input_and_service_tier(
+    responses_request_fingerprint_with_options(
+        request,
+        is_codex,
+        prompt_cache_key,
+        request
+            .cache_trace_context
+            .as_ref()
+            .and_then(|trace| trace.prompt_cache_retention.as_deref()),
+        service_tier,
+    )
+}
+
+fn responses_request_fingerprint_with_options(
+    request: &CreateMessageRequest,
+    is_codex: bool,
+    prompt_cache_key: &str,
+    prompt_cache_retention: Option<&str>,
+    service_tier: Option<&ServiceTierHandle>,
+) -> Value {
+    let mut body = build_responses_request_body_with_input_and_options(
         request,
         Vec::new(),
         is_codex,
         prompt_cache_key,
+        prompt_cache_retention,
         None,
         service_tier,
     );
@@ -3534,10 +3582,13 @@ async fn drive_ws_turn_once(
         .as_ref()
         .and_then(|trace| trace.prompt_cache_key.as_deref())
         .unwrap_or(&provider.prompt_cache_key);
-    let request_fingerprint = responses_request_fingerprint_with_service_tier(
+    let effective_prompt_cache_retention =
+        effective_responses_prompt_cache_retention(request, &provider.config);
+    let request_fingerprint = responses_request_fingerprint_with_options(
         request,
         is_codex,
         effective_prompt_cache_key,
+        effective_prompt_cache_retention,
         provider.config.service_tier.as_ref(),
     );
 
@@ -3680,17 +3731,19 @@ async fn drive_ws_turn_once(
     emit_openai_request_shape_trace(
         request,
         effective_prompt_cache_key,
+        effective_prompt_cache_retention,
         previous_response_id.is_some(),
         Some(&request_fingerprint),
         cache_miss_reason,
     );
 
     let sent_input_len = sent_input.len();
-    let mut body = build_responses_request_body_with_input_and_service_tier(
+    let mut body = build_responses_request_body_with_input_and_options(
         request,
         sent_input,
         is_codex,
         effective_prompt_cache_key,
+        effective_prompt_cache_retention,
         previous_response_id,
         provider.config.service_tier.as_ref(),
     );
@@ -4061,6 +4114,38 @@ mod tests {
 
     fn simple_user_request(text: &str) -> CreateMessageRequest {
         CreateMessageRequest::simple("gpt-5.4", text).with_system("You are helpful.")
+    }
+
+    #[test]
+    fn build_responses_body_emits_only_wire_legal_prompt_cache_retention_for_non_codex() {
+        let mut req = simple_user_request("hello");
+        req.cache_trace_context = Some(crate::CacheTraceContext {
+            prompt_cache_retention: Some("24h".into()),
+            ..Default::default()
+        });
+        let non_codex = build_responses_request_body(&req, false, "cache-key-1", None);
+        assert_eq!(non_codex["prompt_cache_retention"], "24h");
+        let codex = build_responses_request_body(&req, true, "cache-key-1", None);
+        assert!(codex.get("prompt_cache_retention").is_none());
+
+        req.cache_trace_context = Some(crate::CacheTraceContext {
+            prompt_cache_retention: Some("in-memory".into()),
+            ..Default::default()
+        });
+        let in_memory = build_responses_request_body(&req, false, "cache-key-1", None);
+        assert_eq!(in_memory["prompt_cache_retention"], "in-memory");
+
+        for internal in ["session", "provider_native", "same_dispatch"] {
+            req.cache_trace_context = Some(crate::CacheTraceContext {
+                prompt_cache_retention: Some(internal.into()),
+                ..Default::default()
+            });
+            let body = build_responses_request_body(&req, false, "cache-key-1", None);
+            assert!(
+                body.get("prompt_cache_retention").is_none(),
+                "internal retention hint {internal:?} must not be sent on the wire"
+            );
+        }
     }
 
     #[test]

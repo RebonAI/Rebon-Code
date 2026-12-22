@@ -397,8 +397,8 @@ async fn compact_after_tool_round(
 
         // Rewriting old tool results is net-negative when it invalidates a
         // provider's long prefix-cache hit.
-        let preserve_prefix_cache =
-            rebon_api::should_preserve_prefix_cache(client.provider_name(), &params.model);
+        let preserve_prefix_cache = client.prefix_cache_is_byte_exact()
+            || rebon_api::should_preserve_prefix_cache(client.provider_name(), &params.model);
 
         if wants_tools
             && !*skip_auto_compact

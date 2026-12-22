@@ -234,7 +234,8 @@ pub(super) async fn compact_with_tail_preservation(
     let aligned_rung = {
         let client = session.client_arc();
         let provider_name = client.provider_name();
-        let cheapest_first = rebon_api::should_preserve_prefix_cache(provider_name, &params.model)
+        let cheapest_first = (client.prefix_cache_is_byte_exact()
+            || rebon_api::should_preserve_prefix_cache(provider_name, &params.model))
             && (provider_name != "openai-responses" || rebon_api::is_deepseek_model(&params.model));
         let provider = Arc::new(
             rebon_api::PrefixAlignedCompactProvider::new(client, params.model.clone())

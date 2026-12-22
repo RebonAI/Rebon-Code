@@ -721,13 +721,16 @@ fn is_claude_model(model: &str) -> bool {
     model.to_ascii_lowercase().contains("claude")
 }
 
-/// Mark the last block of the frozen runtime-context message and the last
-/// block of the history. `transient_last` says the request's last block is
-/// the per-request transient context, which the next request will not
-/// carry: the history's mark goes on the block before it, so the next
-/// request can read what this one wrote.
+/// Mark the last block of a stable leading prefix message (frozen runtime
+/// context or a classifier `<transcript>` prefix) and the last block of the
+/// history. `transient_last` says the request's last block is the per-request
+/// transient context, which the next request will not carry: the history's
+/// mark goes on the block before it, so the next request can read what this
+/// one wrote.
 fn mark_conversation(messages: &mut [Value], transient_last: bool) {
-    let runtime_context = messages.first().is_some_and(is_runtime_context_wire);
+    let stable_prefix = messages.first().is_some_and(|message| {
+        is_runtime_context_wire(message) || is_classifier_transcript_wire(message)
+    });
     let mut skip = usize::from(transient_last);
     let mut tail_marked_at = None;
     for (index, message) in messages.iter_mut().enumerate().rev() {
@@ -738,7 +741,7 @@ fn mark_conversation(messages: &mut [Value], transient_last: bool) {
             }
         }
     }
-    if runtime_context && tail_marked_at != Some(0) {
+    if stable_prefix && tail_marked_at != Some(0) {
         if let Some(blocks) = messages[0].get_mut("content").and_then(Value::as_array_mut) {
             mark_last_cacheable(blocks, &mut 0);
         }
@@ -778,6 +781,16 @@ fn is_runtime_context_wire(message: &Value) -> bool {
         .and_then(|block| block.get("text"))
         .and_then(Value::as_str)
         .is_some_and(|text| text.starts_with("<system-reminder>\n<runtime_context>\n"))
+}
+
+fn is_classifier_transcript_wire(message: &Value) -> bool {
+    message
+        .get("content")
+        .and_then(Value::as_array)
+        .and_then(|blocks| blocks.first())
+        .and_then(|block| block.get("text"))
+        .and_then(Value::as_str)
+        .is_some_and(|text| text.starts_with("<transcript>\n"))
 }
 
 /// What a cached conversation should ask of server-side context editing.
@@ -1395,6 +1408,20 @@ mod tests {
             let mut req = claude_conversation();
             req.system = None;
             assert_eq!(marked(&build_request_body(&req)), ["tool1", "m0b0", "m3b0"]);
+        });
+    }
+
+    #[test]
+    fn classifier_transcript_prefix_gets_its_own_cache_breakpoint_on_claude() {
+        with_prompt_cache_env(None, || {
+            let mut req =
+                CreateMessageRequest::simple("claude-sonnet-5-5", "<transcript>\nUser: hi\n")
+                    .with_system("classifier policy");
+            req.messages.push(Message::user_text(
+                "{\"meta\":{}}\n[Bash] {\"id\":\"1\",\"input\":{}}\n</transcript>\n## Fast screening",
+            ));
+            let body = build_request_body(&req);
+            assert_eq!(marked(&body), ["system", "m0b0", "m1b0"]);
         });
     }
 

@@ -46,21 +46,51 @@ pub fn build_responses_request_body_with_service_tier(
     service_tier: Option<&ServiceTierHandle>,
 ) -> Value {
     let input = build_responses_input(&request.messages_with_transient_context());
-    build_responses_request_body_with_input_and_service_tier(
+    let prompt_cache_retention = request
+        .cache_trace_context
+        .as_ref()
+        .and_then(|trace| trace.prompt_cache_retention.as_deref());
+    build_responses_request_body_with_input_and_options(
         request,
         input,
         is_codex,
         prompt_cache_key,
+        prompt_cache_retention,
         previous_response_id,
         service_tier,
     )
 }
 
+#[cfg(test)]
 pub(super) fn build_responses_request_body_with_input_and_service_tier(
     request: &CreateMessageRequest,
     input: Vec<Value>,
     is_codex: bool,
     prompt_cache_key: &str,
+    previous_response_id: Option<&str>,
+    service_tier: Option<&ServiceTierHandle>,
+) -> Value {
+    let prompt_cache_retention = request
+        .cache_trace_context
+        .as_ref()
+        .and_then(|trace| trace.prompt_cache_retention.as_deref());
+    build_responses_request_body_with_input_and_options(
+        request,
+        input,
+        is_codex,
+        prompt_cache_key,
+        prompt_cache_retention,
+        previous_response_id,
+        service_tier,
+    )
+}
+
+pub(super) fn build_responses_request_body_with_input_and_options(
+    request: &CreateMessageRequest,
+    input: Vec<Value>,
+    is_codex: bool,
+    prompt_cache_key: &str,
+    prompt_cache_retention: Option<&str>,
     previous_response_id: Option<&str>,
     service_tier: Option<&ServiceTierHandle>,
 ) -> Value {
@@ -98,6 +128,16 @@ pub(super) fn build_responses_request_body_with_input_and_service_tier(
     body.insert("instructions".into(), json!(instructions));
     body.insert("store".into(), json!(!is_codex));
     body.insert("prompt_cache_key".into(), json!(prompt_cache_key));
+    // Only emit wire-legal retention values on non-Codex endpoints; Rebon's
+    // internal hints ("session", "provider_native", "same_dispatch") stay
+    // diagnostics-only, and ChatGPT Codex rejects extra top-level params.
+    if !is_codex {
+        if let Some(retention) =
+            prompt_cache_retention.filter(|value| matches!(*value, "in-memory" | "24h"))
+        {
+            body.insert("prompt_cache_retention".into(), json!(retention));
+        }
+    }
 
     // When present the server can skip re-processing prior input
     // items, saving tokens and latency.

@@ -17,7 +17,7 @@ const SYSTEM_PROMPT_TEMPLATE: &str = include_str!("auto_mode_classifier/system_p
 const DEFAULT_POLICY: &str = include_str!("auto_mode_classifier/default_policy.md");
 const FAST_STAGE_PROMPT: &str = include_str!("auto_mode_classifier/fast_stage_prompt.md");
 const THINKING_STAGE_PROMPT: &str = include_str!("auto_mode_classifier/thinking_stage_prompt.md");
-const CLASSIFIER_MODEL_PROFILE: &str = "classifier";
+const CLASSIFIER_MODEL_PROFILE: &str = rebon_types::MODEL_PROFILE_CLASSIFIER;
 const STAGE_ONE_MAX_TOKENS: u32 = 64;
 const STAGE_TWO_MAX_TOKENS: u32 = 8192;
 /// Effort ordinals for [`effort_to_openai_max_tokens`], matching the
@@ -98,6 +98,7 @@ pub struct AutoModeClassifierRequest {
     pub tool_input: Value,
     pub tool_use_id: Option<String>,
     pub transcript: String,
+    pub session_id: Option<String>,
     pub cwd: Option<String>,
     pub isolated_worktree: bool,
     pub workflow_nesting_depth: usize,
@@ -356,11 +357,14 @@ impl AutoModeClassifier for ModelAutoModeClassifier {
     ) -> anyhow::Result<AutoModeClassifierOutcome> {
         let (runtime, session) = self.runtime_model.snapshot();
         let (primary, fallback) = classifier_models(&runtime);
-        let primary_session = session.fork_for_sub_agent(None);
+        let cache_scope = classifier_cache_scope(request.session_id.as_deref(), session.id());
+        let primary_cache_key = classifier_prompt_cache_key(&cache_scope, &primary);
+        let primary_session = session.fork_for_sub_agent(Some(primary_cache_key.clone()));
         match classify_with_client(
             primary_session.client().as_ref(),
             &primary,
             &request,
+            &primary_cache_key,
             &self.budgets,
         )
         .await
@@ -381,11 +385,13 @@ impl AutoModeClassifier for ModelAutoModeClassifier {
                     error = %primary_error,
                     "auto-mode classifier primary model failed; trying fallback"
                 );
-                let fallback_session = session.fork_for_sub_agent(None);
+                let fallback_cache_key = classifier_prompt_cache_key(&cache_scope, &fallback);
+                let fallback_session = session.fork_for_sub_agent(Some(fallback_cache_key.clone()));
                 classify_with_client(
                     fallback_session.client().as_ref(),
                     &fallback,
                     &request,
+                    &fallback_cache_key,
                     &self.budgets,
                 )
                 .await
@@ -405,15 +411,47 @@ impl AutoModeClassifier for ModelAutoModeClassifier {
     }
 }
 
+fn classifier_cache_scope(
+    session_id: Option<&str>,
+    handle_id: rebon_api::SessionHandleId,
+) -> String {
+    session_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("handle:{}", handle_id.get()))
+}
+
+pub(crate) fn scoped_prompt_cache_key(prefix: &str, scope: &str, model: &str) -> String {
+    let scope_hash = rebon_api::stable_hash_str(scope);
+    let model_hash = rebon_api::stable_hash_str(model);
+    format!("{prefix}-{}-{}", &scope_hash[..16], &model_hash[..16])
+}
+
+fn classifier_prompt_cache_key(scope: &str, model: &str) -> String {
+    scoped_prompt_cache_key("rebon-classifier", scope, model)
+}
+
 fn classifier_models(runtime: &RuntimeModelConfig) -> (String, Option<String>) {
+    // Prefer an explicit `classifier` override, then the cheap `fast`/`small`
+    // tier (`resolve_profile` walks `classifier -> fast -> small`), then the
+    // resolved `title_model` (`small`), and only fall back to the expensive
+    // main session model when no cheaper model is configured.
     let primary = runtime
         .model_profiles
-        .get(CLASSIFIER_MODEL_PROFILE)
+        .resolve_profile(CLASSIFIER_MODEL_PROFILE)
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
         .map(str::to_owned)
-        .filter(|model| !model.trim().is_empty())
+        .or_else(|| {
+            let small = runtime.title_model.trim();
+            (!small.is_empty()).then(|| small.to_owned())
+        })
         .unwrap_or_else(|| runtime.model.clone());
-    let fallback = (!runtime.title_model.trim().is_empty() && runtime.title_model != primary)
-        .then(|| runtime.title_model.clone());
+    let fallback = [runtime.title_model.trim(), runtime.model.trim()]
+        .into_iter()
+        .find(|candidate| !candidate.is_empty() && *candidate != primary)
+        .map(str::to_owned);
     (primary, fallback)
 }
 
@@ -421,15 +459,17 @@ async fn classify_with_client(
     client: &dyn ModelClient,
     model: &str,
     classifier_request: &AutoModeClassifierRequest,
+    prompt_cache_key: &str,
     budgets: &ReasoningBudgetModels,
 ) -> Result<AutoModeClassifierOutcome, AutoModeClassifierError> {
     let system = classifier_system_prompt();
-    let stage_one = classifier_user_prompt(classifier_request, stage_one_suffix());
+    let stage_one = classifier_user_messages(classifier_request, stage_one_suffix());
     let stage_one_response = send_classifier_request(
         client,
         model,
         system,
         stage_one,
+        prompt_cache_key,
         AutoModeClassifierStage::Fast,
         budgets,
     )
@@ -449,12 +489,13 @@ async fn classify_with_client(
         });
     }
 
-    let stage_two = classifier_user_prompt(classifier_request, stage_two_suffix());
+    let stage_two = classifier_user_messages(classifier_request, stage_two_suffix());
     let stage_two_response = send_classifier_request(
         client,
         model,
         system,
         stage_two,
+        prompt_cache_key,
         AutoModeClassifierStage::Thinking,
         budgets,
     )
@@ -486,15 +527,17 @@ async fn send_classifier_request(
     client: &dyn ModelClient,
     model: &str,
     system: &str,
-    user_prompt: String,
+    messages: Vec<Message>,
+    prompt_cache_key: &str,
     stage: AutoModeClassifierStage,
     budgets: &ReasoningBudgetModels,
 ) -> Result<String, AutoModeClassifierError> {
     let mut request =
-        CreateMessageRequest::simple(model, user_prompt).with_system(system.to_owned());
+        CreateMessageRequest::simple(model, String::new()).with_system(system.to_owned());
+    request.messages = messages;
     request.stream = false;
     request.cache_trace_context = Some(CacheTraceContext {
-        prompt_cache_key: Some("rebon-auto-mode-classifier-v1".to_owned()),
+        prompt_cache_key: Some(prompt_cache_key.to_owned()),
         prompt_cache_retention: Some("session".to_owned()),
         ..Default::default()
     });
@@ -609,12 +652,13 @@ fn classifier_system_prompt() -> &'static str {
     PROMPT.get_or_init(|| SYSTEM_PROMPT_TEMPLATE.replace("{{default_policy}}", DEFAULT_POLICY))
 }
 
-fn classifier_user_prompt(request: &AutoModeClassifierRequest, suffix: &str) -> String {
-    let mut transcript = user_grants_line(&request.user_grants);
-    transcript.push_str(request.transcript.trim_end());
-    if !transcript.is_empty() {
-        transcript.push('\n');
-    }
+/// Split the stable `<transcript>` prefix from the volatile per-call action
+/// and stage suffix so message-boundary and breakpoint-based prompt caches
+/// reuse the full transcript across tool calls in the same turn and across
+/// stage-1 → stage-2 escalation.
+fn classifier_user_messages(request: &AutoModeClassifierRequest, suffix: &str) -> Vec<Message> {
+    let grants = user_grants_line(&request.user_grants);
+    let history = request.transcript.trim_end();
     let metadata = serde_json::json!({
         "meta": {
             "cwd": request.cwd,
@@ -622,14 +666,37 @@ fn classifier_user_prompt(request: &AutoModeClassifierRequest, suffix: &str) -> 
             "workflowNestingDepth": request.workflow_nesting_depth,
         }
     });
-    transcript.push_str(&metadata.to_string());
-    transcript.push('\n');
-    transcript.push_str(&serialize_tool_call(
+    let mut tail = metadata.to_string();
+    tail.push('\n');
+    tail.push_str(&serialize_tool_call(
         &request.tool_name,
         request.tool_use_id.as_deref(),
         &request.tool_input,
     ));
-    format!("<transcript>\n{transcript}</transcript>{suffix}")
+    tail.push_str("</transcript>");
+    tail.push_str(suffix);
+
+    if grants.is_empty() && history.is_empty() {
+        return vec![Message::user_text(format!("<transcript>\n{tail}"))];
+    }
+
+    let mut prefix = String::from("<transcript>\n");
+    prefix.push_str(&grants);
+    if !history.is_empty() {
+        prefix.push_str(history);
+        prefix.push('\n');
+    }
+    vec![Message::user_text(prefix), Message::user_text(tail)]
+}
+
+#[cfg(test)]
+fn classifier_user_prompt(request: &AutoModeClassifierRequest, suffix: &str) -> String {
+    classifier_user_messages(request, suffix)
+        .into_iter()
+        .filter_map(|message| message.content.into_iter().next())
+        .filter_map(|block| block.as_text().map(str::to_owned))
+        .collect::<Vec<_>>()
+        .join("")
 }
 
 /// The grants covering this session's task as the transcript's first line,
@@ -994,12 +1061,25 @@ mod tests {
             tool_input: serde_json::json!({ "command": "git status" }),
             tool_use_id: Some("toolu-current".to_owned()),
             transcript: "User: inspect the repository\n".to_owned(),
+            session_id: Some("session-classifier-test".to_owned()),
             cwd: Some("/repo".to_owned()),
             isolated_worktree: false,
             workflow_nesting_depth: 0,
             user_grants: Vec::new(),
         }
     }
+
+    fn joined_request_text(request: &CreateMessageRequest) -> String {
+        request
+            .messages
+            .iter()
+            .flat_map(|message| message.content.iter())
+            .filter_map(|block| block.as_text())
+            .collect::<Vec<_>>()
+            .join("")
+    }
+
+    const TEST_CLASSIFIER_CACHE_KEY: &str = "rebon-classifier-test-key";
 
     #[test]
     fn user_grants_open_the_transcript_on_one_line_of_their_own() {
@@ -1512,6 +1592,7 @@ mod tests {
             &client,
             "classifier-model",
             &classifier_request(),
+            TEST_CLASSIFIER_CACHE_KEY,
             &ReasoningBudgetModels::default(),
         )
         .await
@@ -1534,12 +1615,13 @@ mod tests {
             Some(classifier_system_prompt())
         );
         assert!(requests[0].tools.is_empty());
-        let ContentBlock::Text(text) = &requests[0].messages[0].content[0] else {
-            panic!("expected classifier text payload");
-        };
-        assert!(text.text.contains("<transcript>"));
-        assert!(text.text.contains("[Bash]"));
-        assert!(text.text.contains(FAST_STAGE_PROMPT.trim()));
+        assert_eq!(requests[0].messages.len(), 2);
+        let prefix = requests[0].messages[0].content[0].as_text().unwrap();
+        let tail = requests[0].messages[1].content[0].as_text().unwrap();
+        assert!(prefix.starts_with("<transcript>\n"));
+        assert!(!prefix.contains("[Bash]"));
+        assert!(tail.contains("[Bash]"));
+        assert!(tail.contains(FAST_STAGE_PROMPT.trim()));
     }
 
     /// The verdict tokens are pinned in the prompt because the grammar
@@ -1559,6 +1641,7 @@ mod tests {
             &client,
             "classifier-model",
             &classifier_request(),
+            TEST_CLASSIFIER_CACHE_KEY,
             &ReasoningBudgetModels::default(),
         )
         .await
@@ -1566,15 +1649,13 @@ mod tests {
 
         let requests = client.captured_requests();
         assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[0].messages[0], requests[1].messages[0],
+            "stage 1 and stage 2 must share a byte-identical transcript prefix message"
+        );
         for request in &requests {
-            let ContentBlock::Text(text) = &request.messages[0].content[0] else {
-                panic!("expected classifier text payload");
-            };
-            assert!(
-                text.text.contains(LITERAL_VERDICT_INSTRUCTION.trim()),
-                "{}",
-                text.text
-            );
+            let text = joined_request_text(request);
+            assert!(text.contains(LITERAL_VERDICT_INSTRUCTION.trim()), "{text}");
         }
     }
 
@@ -1597,6 +1678,7 @@ mod tests {
             &client,
             "reasoning-model",
             &classifier_request(),
+            TEST_CLASSIFIER_CACHE_KEY,
             &ReasoningBudgetModels::default(),
         )
         .await
@@ -1628,6 +1710,7 @@ mod tests {
             &client,
             "reasoning-model",
             &classifier_request(),
+            TEST_CLASSIFIER_CACHE_KEY,
             &ReasoningBudgetModels::default(),
         )
         .await
@@ -1711,6 +1794,7 @@ mod tests {
                 &client,
                 "deepseek-v4.1-flash",
                 &classifier_request(),
+                TEST_CLASSIFIER_CACHE_KEY,
                 &budgets,
             )
             .await
@@ -1733,9 +1817,15 @@ mod tests {
         // Another model behind the same classifier is not assumed to reason.
         let other = MockModelClient::new();
         other.push_turn(response_turn("<block>no</block>", StopReason::StopSequence));
-        classify_with_client(&other, "chatty-model", &classifier_request(), &budgets)
-            .await
-            .unwrap();
+        classify_with_client(
+            &other,
+            "chatty-model",
+            &classifier_request(),
+            TEST_CLASSIFIER_CACHE_KEY,
+            &budgets,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             other.captured_requests()[0].max_tokens,
             STAGE_ONE_MAX_TOKENS
@@ -1757,6 +1847,7 @@ mod tests {
             &client,
             "chatty-model",
             &classifier_request(),
+            TEST_CLASSIFIER_CACHE_KEY,
             &ReasoningBudgetModels::default(),
         )
         .await
@@ -1784,6 +1875,7 @@ mod tests {
             &client,
             "classifier-model",
             &classifier_request(),
+            TEST_CLASSIFIER_CACHE_KEY,
             &ReasoningBudgetModels::default(),
         )
         .await
@@ -1803,11 +1895,9 @@ mod tests {
             requests[1].stop_sequences,
             vec![STAGE_TWO_END_MARKER, STAGE_TWO_STOP_SEQUENCE]
         );
-        let ContentBlock::Text(text) = &requests[1].messages[0].content[0] else {
-            panic!("expected classifier text payload");
-        };
-        assert!(text.text.contains(THINKING_STAGE_PROMPT.trim()));
-        assert!(text.text.contains(STAGE_TWO_END_MARKER));
+        let text = joined_request_text(&requests[1]);
+        assert!(text.contains(THINKING_STAGE_PROMPT.trim()));
+        assert!(text.contains(STAGE_TWO_END_MARKER));
     }
 
     #[tokio::test]
@@ -1818,6 +1908,7 @@ mod tests {
             &malformed,
             "model",
             &classifier_request(),
+            TEST_CLASSIFIER_CACHE_KEY,
             &ReasoningBudgetModels::default(),
         )
         .await
@@ -1830,6 +1921,7 @@ mod tests {
             &refused,
             "model",
             &classifier_request(),
+            TEST_CLASSIFIER_CACHE_KEY,
             &ReasoningBudgetModels::default(),
         )
         .await
@@ -1854,6 +1946,7 @@ mod tests {
             &client,
             "chatty-model",
             &classifier_request(),
+            TEST_CLASSIFIER_CACHE_KEY,
             &ReasoningBudgetModels::default(),
         )
         .await
@@ -1886,6 +1979,7 @@ mod tests {
             &client,
             "chatty-model",
             &classifier_request(),
+            TEST_CLASSIFIER_CACHE_KEY,
             &ReasoningBudgetModels::default(),
         )
         .await
@@ -1919,6 +2013,7 @@ mod tests {
             &client,
             "chatty-model",
             &classifier_request(),
+            TEST_CLASSIFIER_CACHE_KEY,
             &ReasoningBudgetModels::default(),
         )
         .await
@@ -1949,6 +2044,7 @@ mod tests {
             &client,
             "chatty-model",
             &classifier_request(),
+            TEST_CLASSIFIER_CACHE_KEY,
             &ReasoningBudgetModels::default(),
         )
         .await
@@ -1980,6 +2076,7 @@ mod tests {
             &client,
             "gpt-classifier",
             &classifier_request(),
+            TEST_CLASSIFIER_CACHE_KEY,
             &ReasoningBudgetModels::default(),
         )
         .await
@@ -2099,12 +2196,16 @@ mod tests {
             .downcast_ref::<AutoModeClassifierError>()
             .expect("classifier failures stay typed through the fallback");
         assert_eq!(error.kind(), AutoModeClassifierFailureKind::Parsing);
-        // The surviving error is the fallback's, so it names that model.
+        // Primary tries the cheap small model first, then falls back to the
+        // main model; the surviving error names that fallback.
         assert!(
-            error.detail().is_some_and(|d| d.contains("small-model")),
+            error.detail().is_some_and(|d| d.contains("main-model")),
             "{error}"
         );
-        assert_eq!(client.captured_requests().len(), 2);
+        let requests = client.captured_requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].model, "small-model");
+        assert_eq!(requests[1].model, "main-model");
     }
 
     #[tokio::test]
@@ -2141,5 +2242,193 @@ mod tests {
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[0].model, "safety-model");
         assert_eq!(requests[1].model, "small-model");
+    }
+
+    #[tokio::test]
+    async fn classifier_uses_session_scoped_prompt_cache_key_and_stable_prefix_message() {
+        struct KeyCapturingClient {
+            inner: Arc<MockModelClient>,
+            forked_keys: Arc<Mutex<Vec<Option<String>>>>,
+        }
+
+        #[async_trait]
+        impl ModelClient for KeyCapturingClient {
+            fn provider_name(&self) -> &'static str {
+                "openai-compatible"
+            }
+
+            async fn create_message_stream(
+                &self,
+                request: CreateMessageRequest,
+            ) -> rebon_api::ModelResult<rebon_api::StreamEventStream> {
+                self.inner.create_message_stream(request).await
+            }
+
+            fn fork_for_sub_agent_with_cache_key(
+                &self,
+                prompt_cache_key: Option<String>,
+            ) -> Option<Arc<dyn ModelClient>> {
+                self.forked_keys.lock().unwrap().push(prompt_cache_key);
+                Some(Arc::new(KeyCapturingClient {
+                    inner: Arc::clone(&self.inner),
+                    forked_keys: Arc::clone(&self.forked_keys),
+                }))
+            }
+        }
+
+        let mock = Arc::new(MockModelClient::new());
+        mock.push_turn(response_turn("<block>no", StopReason::StopSequence));
+        mock.push_turn(response_turn("<block>no", StopReason::StopSequence));
+        mock.push_turn(response_turn("<block>no", StopReason::StopSequence));
+        let forked_keys = Arc::new(Mutex::new(Vec::new()));
+        let client: Arc<dyn ModelClient> = Arc::new(KeyCapturingClient {
+            inner: Arc::clone(&mock),
+            forked_keys: Arc::clone(&forked_keys),
+        });
+
+        let runtime_model = SharedRuntimeModel::new(RuntimeModelConfig {
+            provider_name: "openai-compatible".into(),
+            client,
+            model: "gpt-6.3-astra".into(),
+            model_profiles: rebon_types::ModelProfileMap::default(),
+            title_model: String::new(),
+            model_marketing_name: None,
+            knowledge_cutoff: None,
+            prune_level: None,
+            compact_provider: None,
+            compact_fallback_provider: None,
+            context_management: None,
+            reasoning_mode: None,
+        });
+        let classifier = ModelAutoModeClassifier::new(runtime_model);
+
+        let mut req_a1 = classifier_request();
+        req_a1.session_id = Some("sess-alpha".to_owned());
+        req_a1.tool_use_id = Some("call-1".to_owned());
+        req_a1.tool_input = serde_json::json!({ "command": "cargo check" });
+
+        let mut req_a2 = classifier_request();
+        req_a2.session_id = Some("sess-alpha".to_owned());
+        req_a2.tool_use_id = Some("call-2".to_owned());
+        req_a2.tool_input = serde_json::json!({ "command": "cargo test" });
+
+        let mut req_b = classifier_request();
+        req_b.session_id = Some("sess-beta".to_owned());
+
+        classifier.classify(req_a1).await.unwrap();
+        classifier.classify(req_a2).await.unwrap();
+        classifier.classify(req_b).await.unwrap();
+
+        let captured = mock.captured_requests();
+        assert_eq!(captured.len(), 3);
+        let key_a1 = captured[0]
+            .cache_trace_context
+            .as_ref()
+            .and_then(|trace| trace.prompt_cache_key.as_deref())
+            .expect("classifier sets prompt_cache_key");
+        let key_a2 = captured[1]
+            .cache_trace_context
+            .as_ref()
+            .and_then(|trace| trace.prompt_cache_key.as_deref())
+            .expect("classifier sets prompt_cache_key");
+        let key_b = captured[2]
+            .cache_trace_context
+            .as_ref()
+            .and_then(|trace| trace.prompt_cache_key.as_deref())
+            .expect("classifier sets prompt_cache_key");
+
+        assert!(key_a1.starts_with("rebon-classifier-"), "{key_a1}");
+        assert_ne!(key_a1, "rebon-auto-mode-classifier-v1");
+        assert_eq!(
+            key_a1, key_a2,
+            "same session + model reuses the same classifier cache key"
+        );
+        assert_ne!(
+            key_a1, key_b,
+            "different sessions must not share a global classifier cache key"
+        );
+        let keys = forked_keys.lock().unwrap();
+        assert_eq!(
+            keys.as_slice(),
+            &[
+                Some(key_a1.to_owned()),
+                Some(key_a2.to_owned()),
+                Some(key_b.to_owned()),
+            ]
+        );
+        assert_eq!(
+            captured[0].messages[0], captured[1].messages[0],
+            "tool calls in the same turn must share a byte-identical transcript prefix message"
+        );
+        assert_ne!(captured[0].messages[1], captured[1].messages[1]);
+    }
+
+    #[test]
+    fn empty_transcript_collapses_classifier_prompt_to_one_message() {
+        let mut req = classifier_request();
+        req.transcript.clear();
+        let messages = classifier_user_messages(&req, stage_one_suffix());
+        assert_eq!(messages.len(), 1);
+        let text = messages[0].content[0].as_text().unwrap();
+        assert!(text.starts_with("<transcript>\n"));
+        assert!(text.contains("[Bash]"));
+    }
+
+    #[test]
+    fn classifier_models_prefer_classifier_then_fast_then_small_over_main_model() {
+        let make_runtime = |profiles: &[(&str, &str)], title: &str| RuntimeModelConfig {
+            provider_name: "openai-compatible".into(),
+            client: Arc::new(MockModelClient::new()),
+            model: "gpt-6.3-astra".into(),
+            model_profiles: rebon_types::ModelProfileMap::from_entries(profiles.iter().copied()),
+            title_model: title.into(),
+            model_marketing_name: None,
+            knowledge_cutoff: None,
+            prune_level: None,
+            compact_provider: None,
+            compact_fallback_provider: None,
+            context_management: None,
+            reasoning_mode: None,
+        };
+
+        // Explicit `classifier` wins; falls back to `small` (`title_model`).
+        assert_eq!(
+            classifier_models(&make_runtime(
+                &[
+                    ("classifier", "safety-mini"),
+                    ("fast", "gpt-6-fast"),
+                    ("small", "gpt-6-small"),
+                ],
+                "gpt-6-small",
+            )),
+            ("safety-mini".into(), Some("gpt-6-small".into()))
+        );
+
+        // No `classifier` override: `fast` wins over `small` and main model.
+        assert_eq!(
+            classifier_models(&make_runtime(
+                &[("fast", "gpt-6-fast"), ("small", "gpt-6-small")],
+                "gpt-6-small",
+            )),
+            ("gpt-6-fast".into(), Some("gpt-6-small".into()))
+        );
+
+        // Only `small` configured: uses `small` primary, falls back to main.
+        assert_eq!(
+            classifier_models(&make_runtime(&[("small", "gpt-6-small")], "gpt-6-small")),
+            ("gpt-6-small".into(), Some("gpt-6.3-astra".into()))
+        );
+
+        // Only `title_model` provided (no profile map): still prefers cheap model.
+        assert_eq!(
+            classifier_models(&make_runtime(&[], "gpt-6-small")),
+            ("gpt-6-small".into(), Some("gpt-6.3-astra".into()))
+        );
+
+        // No cheap model configured at all: uses main with no duplicate fallback.
+        assert_eq!(
+            classifier_models(&make_runtime(&[], "gpt-6.3-astra")),
+            ("gpt-6.3-astra".into(), None)
+        );
     }
 }
