@@ -355,8 +355,12 @@ pub async fn run_status_line_command_with_timeout(
         .map_err(|_| StatusLineCommandFailure::new(StatusLineCommandErrorKind::Io))?;
     let mut stdin_task = child.stdin.take().map(|mut stdin| {
         tokio::spawn(async move {
-            stdin.write_all(&input).await?;
-            stdin.shutdown().await
+            // Status line commands are not required to read the JSON payload
+            // on stdin (e.g. `git branch --show-current` exits immediately);
+            // the pipe closing before the write finishes is normal, not an I/O
+            // failure.
+            ignore_broken_pipe(stdin.write_all(&input).await)?;
+            ignore_broken_pipe(stdin.shutdown().await)
         })
     });
     let stdout = child
@@ -428,6 +432,13 @@ pub async fn run_status_line_command_with_timeout(
     }
 
     status_line_output_lines(&stdout)
+}
+
+fn ignore_broken_pipe(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        other => other,
+    }
 }
 
 fn status_line_output_lines(stdout: &[u8]) -> Result<Vec<String>, StatusLineCommandFailure> {
@@ -991,6 +1002,36 @@ mod tests {
         assert_eq!(error.kind, StatusLineCommandErrorKind::NonZero);
         assert_eq!(error.exit_code, Some(7));
         assert!(error.stderr.contains("bad"));
+    }
+
+    #[cfg(windows)]
+    fn ignore_stdin_command() -> &'static str {
+        "[Console]::Out.Write('ok')"
+    }
+
+    #[cfg(not(windows))]
+    fn ignore_stdin_command() -> &'static str {
+        "printf ok"
+    }
+
+    #[tokio::test]
+    async fn command_ignoring_stdin_succeeds_with_large_payload() {
+        // Larger than default OS pipe buffers (4 KiB on Windows, 64 KiB on Linux)
+        // so the child reliably exits before stdin finishes draining, exercising
+        // BrokenPipe handling deterministically.
+        let large_payload = json!({ "padding": "x".repeat(128 * 1024) });
+        let lines = run_status_line_command_with_timeout(
+            ignore_stdin_command(),
+            large_payload,
+            &std::env::current_dir().unwrap(),
+            80,
+            1,
+            TEST_COMMAND_BUDGET,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(lines, ["ok"]);
     }
 
     #[tokio::test]
