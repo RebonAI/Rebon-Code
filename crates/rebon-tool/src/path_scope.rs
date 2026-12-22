@@ -269,6 +269,7 @@ fn enforce_path_scope(
         mutation_path_is_within_roots(&path, roots)
     } else {
         path_is_within_roots(&path, roots)
+            || rebon_tools_core::tool_output_spill::is_spilled_tool_output_path(&path)
     };
     if authorized {
         return Ok(());
@@ -765,5 +766,30 @@ mod tests {
             "file_path"
         )
         .is_err());
+    }
+
+    #[test]
+    fn subagent_can_read_spilled_tool_output_but_cannot_mutate_it() {
+        let spilled = rebon_tools_core::tool_output_spill::spill_tool_output(
+            Some("call_scope_test"),
+            "stdout",
+            "spilled content for subagent read check",
+        )
+        .expect("spill output should succeed");
+        let context = ToolContext::new()
+            .with_agent_id("agent-test")
+            .with_cwd("/repo")
+            .with_path_scope_roots([PathBuf::from("/repo")])
+            .with_write_scope_roots([PathBuf::from("/repo")]);
+
+        assert!(
+            enforce_read_path_policy(ToolId::new("Read"), &context, &spilled, "file_path").is_ok()
+        );
+        assert!(
+            enforce_write_path_policy(ToolId::new("Write"), &context, &spilled, "file_path")
+                .is_err()
+        );
+
+        let _ = std::fs::remove_file(&spilled);
     }
 }

@@ -202,12 +202,15 @@ fn context_prune_config_option() -> ConfigOption {
         ),
         category: Some("optimization".to_string()),
         option_type: ConfigOptionType::Select,
-        current_value: "conservative".to_string(),
+        current_value: "off".to_string(),
         options: vec![
             ConfigOptionValue {
                 value: "off".to_string(),
                 name: "Off".to_string(),
-                description: Some("No pruning — send full context every request".to_string()),
+                description: Some(
+                    "Append-only history (recommended for prompt caching; relies on auto-compact)"
+                        .to_string(),
+                ),
             },
             ConfigOptionValue {
                 value: "conservative".to_string(),

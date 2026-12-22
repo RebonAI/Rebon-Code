@@ -73,7 +73,7 @@ impl PruneLevel {
             "off" => Self::Off,
             "conservative" => Self::Conservative,
             "aggressive" => Self::Aggressive,
-            _ => Self::Conservative,
+            _ => Self::Off,
         }
     }
 
@@ -233,6 +233,32 @@ const RESERVED_FOR_SUMMARY: u32 = 20_000;
 /// Auto-compact fires at 95% of the input budget remaining after the
 /// model's maximum output reservation is removed from its total window.
 const AUTOCOMPACT_TRIGGER_PCT: u32 = 95;
+/// When a model has a context-size pricing cliff (e.g. 272k on OpenAI 1M
+/// models), default auto-compaction fires at 90% of that cliff (`244,800`)
+/// so a turn compacts cleanly before repricing doubles the whole request.
+const COST_TIER_AUTOCOMPACT_PCT: u32 = 90;
+/// Hard guard ceiling against a context-size pricing cliff (95% of the cliff,
+/// `258,400` for 272k), leaving headroom for local token-estimation variance
+/// so the main loop never dispatches a request across the 272k tier.
+const COST_TIER_HARD_CAP_PCT: u32 = 95;
+
+/// Policy controlling the absolute auto-compact token cap on [`ContextBudget`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoCompactTokenLimitPolicy {
+    /// Follow the model's context pricing-tier default (`90%` of the cliff,
+    /// e.g. `244,800` for 272k-cliff models) when present; otherwise follow
+    /// the model's full context window.
+    FollowModelDefault,
+    /// Explicitly cap auto-compaction at this token count.
+    Explicit(u32),
+    /// Explicitly disable any absolute cap and follow the model's full window
+    /// even when the model has a context pricing cliff.
+    Disabled,
+}
+
+const AUTO_COMPACT_LIMIT_MODE_DEFAULT: u8 = 0;
+const AUTO_COMPACT_LIMIT_MODE_EXPLICIT: u8 = 1;
+const AUTO_COMPACT_LIMIT_MODE_DISABLED: u8 = 2;
 
 fn auto_compact_threshold_for_window(context_window: u32, output_token_reserve: u32) -> u32 {
     context_window
@@ -280,10 +306,15 @@ pub struct ContextBudget {
     /// Tokens reserved for the model's maximum output.
     output_token_reserve: AtomicU32,
     /// Auto-compact trigger = min((context_window − output reserve) ×
-    /// trigger percentage, `auto_compact_token_limit`).
+    /// trigger percentage, effective auto-compact cap).
     auto_compact_threshold: AtomicU32,
-    /// Absolute cap on the auto-compact trigger. `u32::MAX` means none.
+    /// Explicit absolute cap on the auto-compact trigger when
+    /// `auto_compact_limit_mode == AUTO_COMPACT_LIMIT_MODE_EXPLICIT`.
     auto_compact_token_limit: AtomicU32,
+    /// Mode for the auto-compact cap (0=follow model default, 1=explicit, 2=disabled).
+    auto_compact_limit_mode: AtomicU8,
+    /// Active model's context pricing-tier cliff in input tokens (0 = none).
+    model_cost_tier_tokens: AtomicU32,
     /// Provider-specific cap for the microcompact trigger. `u32::MAX`
     /// means the window-relative threshold is used unchanged.
     microcompact_trigger_max_tokens: AtomicU32,
@@ -322,6 +353,8 @@ impl ContextBudget {
             output_token_reserve: AtomicU32::new(output_token_reserve),
             auto_compact_threshold: AtomicU32::new(threshold),
             auto_compact_token_limit: AtomicU32::new(u32::MAX),
+            auto_compact_limit_mode: AtomicU8::new(AUTO_COMPACT_LIMIT_MODE_DEFAULT),
+            model_cost_tier_tokens: AtomicU32::new(0),
             microcompact_trigger_max_tokens: AtomicU32::new(u32::MAX),
             microcompact_target_max_tokens: AtomicU32::new(u32::MAX),
             last_input_tokens: AtomicU32::new(0),
@@ -379,25 +412,114 @@ impl ContextBudget {
     }
 
     /// Cap the auto-compact trigger at `limit` tokens regardless of how
-    /// large the window is. `None` (or `u32::MAX`) removes the cap.
+    /// large the window is. `None` restores the model default policy.
     pub fn set_auto_compact_token_limit(&self, limit: Option<u32>) {
-        self.auto_compact_token_limit
-            .store(limit.unwrap_or(u32::MAX), Ordering::Relaxed);
+        match limit {
+            Some(limit) if limit != u32::MAX => {
+                self.set_auto_compact_token_limit_policy(AutoCompactTokenLimitPolicy::Explicit(
+                    limit,
+                ));
+            }
+            _ => {
+                self.set_auto_compact_token_limit_policy(
+                    AutoCompactTokenLimitPolicy::FollowModelDefault,
+                );
+            }
+        }
+    }
+
+    /// Set the full auto-compact cap policy (model pricing-tier default,
+    /// explicit cap, or explicitly disabled).
+    pub fn set_auto_compact_token_limit_policy(&self, policy: AutoCompactTokenLimitPolicy) {
+        match policy {
+            AutoCompactTokenLimitPolicy::FollowModelDefault => {
+                self.auto_compact_token_limit
+                    .store(u32::MAX, Ordering::Relaxed);
+                self.auto_compact_limit_mode
+                    .store(AUTO_COMPACT_LIMIT_MODE_DEFAULT, Ordering::Relaxed);
+            }
+            AutoCompactTokenLimitPolicy::Explicit(limit) => {
+                self.auto_compact_token_limit
+                    .store(limit, Ordering::Relaxed);
+                self.auto_compact_limit_mode
+                    .store(AUTO_COMPACT_LIMIT_MODE_EXPLICIT, Ordering::Relaxed);
+            }
+            AutoCompactTokenLimitPolicy::Disabled => {
+                self.auto_compact_token_limit
+                    .store(u32::MAX, Ordering::Relaxed);
+                self.auto_compact_limit_mode
+                    .store(AUTO_COMPACT_LIMIT_MODE_DISABLED, Ordering::Relaxed);
+            }
+        }
         self.recompute_auto_compact_threshold();
     }
 
-    /// The absolute auto-compact cap, if one is set.
+    /// Current auto-compact cap policy.
+    pub fn auto_compact_token_limit_policy(&self) -> AutoCompactTokenLimitPolicy {
+        match self.auto_compact_limit_mode.load(Ordering::Relaxed) {
+            AUTO_COMPACT_LIMIT_MODE_EXPLICIT => AutoCompactTokenLimitPolicy::Explicit(
+                self.auto_compact_token_limit.load(Ordering::Relaxed),
+            ),
+            AUTO_COMPACT_LIMIT_MODE_DISABLED => AutoCompactTokenLimitPolicy::Disabled,
+            _ => AutoCompactTokenLimitPolicy::FollowModelDefault,
+        }
+    }
+
+    /// Update the active model's context pricing-tier cliff (e.g. `Some(272_000)`).
+    pub fn set_model_cost_tier_tokens(&self, tier_tokens: Option<u32>) {
+        self.model_cost_tier_tokens
+            .store(tier_tokens.unwrap_or(0), Ordering::Relaxed);
+        self.recompute_auto_compact_threshold();
+    }
+
+    /// The active model's context pricing-tier cliff, if any.
+    pub fn model_cost_tier_tokens(&self) -> Option<u32> {
+        match self.model_cost_tier_tokens.load(Ordering::Relaxed) {
+            0 => None,
+            tier => Some(tier),
+        }
+    }
+
+    /// The effective absolute auto-compact cap, if one is active (either an
+    /// explicit override or the 90% default derived from the model's context
+    /// pricing cliff).
     pub fn auto_compact_token_limit(&self) -> Option<u32> {
-        match self.auto_compact_token_limit.load(Ordering::Relaxed) {
-            u32::MAX => None,
-            limit => Some(limit),
+        match self.auto_compact_token_limit_policy() {
+            AutoCompactTokenLimitPolicy::Explicit(limit) => Some(limit),
+            AutoCompactTokenLimitPolicy::Disabled => None,
+            AutoCompactTokenLimitPolicy::FollowModelDefault => self
+                .model_cost_tier_tokens()
+                .map(|tier| tier.saturating_mul(COST_TIER_AUTOCOMPACT_PCT) / 100),
+        }
+    }
+
+    /// Hard guard ceiling derived from the active auto-compact cap so that even
+    /// if model-based compaction fails or a single step spikes context size,
+    /// the request is bounded before crossing a pricing cliff (e.g. 258.4k
+    /// against a 272k cliff).
+    pub fn auto_compact_hard_cap(&self) -> Option<u32> {
+        match self.auto_compact_token_limit_policy() {
+            AutoCompactTokenLimitPolicy::Disabled => None,
+            AutoCompactTokenLimitPolicy::FollowModelDefault => self
+                .model_cost_tier_tokens()
+                .map(|tier| tier.saturating_mul(COST_TIER_HARD_CAP_PCT) / 100),
+            AutoCompactTokenLimitPolicy::Explicit(limit) => {
+                let slack_cap =
+                    limit.saturating_mul(COST_TIER_HARD_CAP_PCT) / COST_TIER_AUTOCOMPACT_PCT;
+                let cap = match self.model_cost_tier_tokens() {
+                    Some(tier) if limit <= tier => slack_cap.min(tier),
+                    _ => slack_cap,
+                };
+                Some(cap.max(limit))
+            }
         }
     }
 
     fn recompute_auto_compact_threshold(&self) {
+        let cap = self.auto_compact_token_limit().unwrap_or(u32::MAX);
         let threshold =
             auto_compact_threshold_for_window(self.context_window(), self.output_token_reserve())
-                .min(self.auto_compact_token_limit.load(Ordering::Relaxed));
+                .min(cap);
         self.auto_compact_threshold
             .store(threshold, Ordering::Relaxed);
     }
@@ -814,10 +936,14 @@ impl PruneLevelHandle {
                     self.default_output_token_reserve
                 }
             });
+        let cost_tier = crate::model_table::context_cost_tier_threshold(None, model);
         if self.budget.context_window() != window
             || self.budget.output_token_reserve() != output_token_reserve
         {
             self.budget.set_context_limits(window, output_token_reserve);
+        }
+        if self.budget.model_cost_tier_tokens() != cost_tier {
+            self.budget.set_model_cost_tier_tokens(cost_tier);
         }
     }
 
@@ -828,7 +954,8 @@ impl PruneLevelHandle {
         ));
         let (microcompact_trigger_max, microcompact_target_max) = self.budget.microcompact_caps();
         budget.set_microcompact_caps(microcompact_trigger_max, microcompact_target_max);
-        budget.set_auto_compact_token_limit(self.budget.auto_compact_token_limit());
+        budget.set_model_cost_tier_tokens(self.budget.model_cost_tier_tokens());
+        budget.set_auto_compact_token_limit_policy(self.budget.auto_compact_token_limit_policy());
         Self {
             inner: self.inner.clone(),
             stats: Arc::new(PruneStats::default()),
@@ -864,7 +991,7 @@ impl PruneLevelHandle {
 
 impl Default for PruneLevelHandle {
     fn default() -> Self {
-        Self::new(PruneLevel::Conservative)
+        Self::new(PruneLevel::Off)
     }
 }
 
@@ -2483,10 +2610,7 @@ mod tests {
             PruneLevel::from_config_value("aggressive"),
             PruneLevel::Aggressive
         );
-        assert_eq!(
-            PruneLevel::from_config_value("unknown"),
-            PruneLevel::Conservative
-        );
+        assert_eq!(PruneLevel::from_config_value("unknown"), PruneLevel::Off);
     }
 
     #[test]
@@ -2507,9 +2631,9 @@ mod tests {
     }
 
     #[test]
-    fn prune_level_handle_default_is_conservative() {
+    fn prune_level_handle_default_is_off() {
         let handle = PruneLevelHandle::default();
-        assert_eq!(handle.get(), PruneLevel::Conservative);
+        assert_eq!(handle.get(), PruneLevel::Off);
     }
 
     // ── Strategy 1: clear_old_tool_results ──────────────────────
@@ -4618,11 +4742,22 @@ mod tests {
         handle.set_context_window_for_model("gpt-5.6-sol");
         assert_eq!(handle.budget.context_window(), 500_000);
         assert_eq!(handle.budget.output_token_reserve(), 128_000);
+        assert_eq!(handle.budget.window_auto_compact_threshold(), 353_400);
+        assert_eq!(handle.budget.auto_compact_threshold(), 244_800);
+        assert_eq!(handle.budget.auto_compact_hard_cap(), Some(258_400));
+
+        handle
+            .budget
+            .set_auto_compact_token_limit_policy(AutoCompactTokenLimitPolicy::Disabled);
         assert_eq!(handle.budget.auto_compact_threshold(), 353_400);
+        handle
+            .budget
+            .set_auto_compact_token_limit_policy(AutoCompactTokenLimitPolicy::FollowModelDefault);
 
         handle.set_context_window_for_model("deepseek-v4-pro[1m]");
         assert_eq!(handle.budget.context_window(), 1_000_000);
         assert_eq!(handle.budget.output_token_reserve(), 0);
+        assert_eq!(handle.budget.model_cost_tier_tokens(), None);
 
         handle.set_context_window_for_model("deepseek-v4-flash");
         assert_eq!(handle.budget.context_window(), 128_000);

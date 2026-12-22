@@ -209,10 +209,11 @@ pub use compact::{
 pub use context_prune::{
     auto_compact_truncate, auto_compact_truncate_cache_stable, auto_compact_truncate_from,
     ensure_tool_result_pairing, ensure_tool_result_pairing_with_report, microcompact_tool_results,
-    should_preserve_prefix_cache, sweep_recent_tool_results, ContextBudget, ContextPruneConfig,
-    ContextPruneMiddleware, ContextUsageSnapshot, ContextUsageSource, PairingRepairReport,
-    PruneLevel, PruneLevelHandle, PruneStats, PruneStatsSnapshot,
-    SYNTHETIC_TOOL_RESULT_PLACEHOLDER, SYNTHETIC_TOOL_RESULT_PREFIX, TOOL_RESULT_CLEARED,
+    should_preserve_prefix_cache, sweep_recent_tool_results, AutoCompactTokenLimitPolicy,
+    ContextBudget, ContextPruneConfig, ContextPruneMiddleware, ContextUsageSnapshot,
+    ContextUsageSource, PairingRepairReport, PruneLevel, PruneLevelHandle, PruneStats,
+    PruneStatsSnapshot, SYNTHETIC_TOOL_RESULT_PLACEHOLDER, SYNTHETIC_TOOL_RESULT_PREFIX,
+    TOOL_RESULT_CLEARED,
 };
 pub use error::{
     parse_context_overflow, parse_retry_after, redact_secrets, ContextOverflow, ModelError,

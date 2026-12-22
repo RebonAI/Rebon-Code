@@ -14,6 +14,7 @@ pub mod file_state;
 pub mod process_tree;
 pub mod shell_stream_order;
 pub mod terminal_utf8;
+pub mod tool_output_spill;
 pub mod workflow_graph;
 
 pub use file_state::{normalize_path_key, FileState, FileStateCache};

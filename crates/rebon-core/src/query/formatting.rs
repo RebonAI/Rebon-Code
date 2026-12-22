@@ -77,12 +77,29 @@ pub(super) fn compact_tool_result_for_model(
     value: &Value,
     tools: Option<&dyn rebon_tool::ToolResolver>,
 ) -> ToolResultContent {
+    compact_tool_result_for_model_with_call_id(tool_name, None, input, value, tools)
+}
+
+/// Same as [`compact_tool_result_for_model`], and when `tool_use_id` is
+/// provided (live tool execution rather than transcript replay), spills
+/// truncated results to a temporary file so the model can inspect full content
+/// on demand via `Read(offset, limit)` or `Grep`.
+pub(super) fn compact_tool_result_for_model_with_call_id(
+    tool_name: &str,
+    tool_use_id: Option<&str>,
+    input: Option<&Value>,
+    value: &Value,
+    tools: Option<&dyn rebon_tool::ToolResolver>,
+) -> ToolResultContent {
+    let effective = effective_tool_name(tool_name, input);
+    let spill = tool_use_id.map(|id| (Some(id), effective));
+
     // Resolved under the *effective* name so a tool projects its own result
     // the same way whether the model called it directly or through the
     // `InvokeDeferredTool` gateway. No filter: the tool already ran, so the
     // question here is only which crate knows the shape of what came back.
     if let Some(resolver) = tools {
-        let owner = match resolver.resolve(effective_tool_name(tool_name, input), None) {
+        let owner = match resolver.resolve(effective, None) {
             Ok(owner) => owner,
             Err(error) => {
                 // Falling through to the generic projection is the safe answer
@@ -101,16 +118,19 @@ pub(super) fn compact_tool_result_for_model(
             return content;
         }
     }
-    match effective_tool_name(tool_name, input) {
+    match effective {
         "AskUserQuestion" => {
             ToolResultContent::text(format_ask_user_question_result_for_model(value))
         }
         "Skill" => {
             if let Some(prompt) = value.get("prompt").and_then(Value::as_str) {
-                ToolResultContent::text(truncate_tool_result_content(prompt.to_string()))
+                ToolResultContent::text(truncate_tool_result_content_with_spill(
+                    prompt.to_string(),
+                    spill,
+                ))
             } else {
                 let raw = serde_json::to_string(value).unwrap_or_default();
-                ToolResultContent::text(truncate_tool_result_content(raw))
+                ToolResultContent::text(truncate_tool_result_content_with_spill(raw, spill))
             }
         }
         "Workflow" | "RunWorkflow" => {
@@ -127,11 +147,12 @@ pub(super) fn compact_tool_result_for_model(
                 _ => value.clone(),
             };
             let raw = serde_json::to_string(&value).unwrap_or_default();
-            ToolResultContent::text(truncate_tool_result_content(raw))
+            ToolResultContent::text(truncate_tool_result_content_with_spill(raw, spill))
         }
         "Read" => read_tool_result_for_model(value, true),
-        "WebFetch" => ToolResultContent::text(truncate_tool_result_content(
+        "WebFetch" => ToolResultContent::text(truncate_tool_result_content_with_spill(
             format_web_fetch_result_for_model(value),
+            spill,
         )),
         "Edit" | "FileEditTool" => {
             let path = value
@@ -194,7 +215,7 @@ pub(super) fn compact_tool_result_for_model(
         }
         _ => {
             let raw = serde_json::to_string(value).unwrap_or_default();
-            ToolResultContent::text(truncate_tool_result_content(raw))
+            ToolResultContent::text(truncate_tool_result_content_with_spill(raw, spill))
         }
     }
 }
@@ -328,9 +349,25 @@ pub(super) fn read_tool_result_for_model(value: &Value, include_binary: bool) ->
         Some("parts") => read_pdf_parts_tool_result_for_model(value, include_binary),
         _ => {
             let raw = serde_json::to_string(value).unwrap_or_default();
-            ToolResultContent::text(truncate_tool_result_content(raw))
+            ToolResultContent::text(truncate_read_prefix(raw))
         }
     }
+}
+
+/// Keep sequential `Read` text outputs prefix-oriented up to Read's own 32 KB
+/// budget instead of middle-truncating them at [`MAX_TOOL_RESULT_CHARS`].
+fn truncate_read_prefix(s: String) -> String {
+    let cap = rebon_tool::read::READ_BATCH_TEXT_BUDGET;
+    if s.len() <= cap {
+        return s;
+    }
+    let boundary = floor_char_boundary(&s, cap);
+    let truncated = &s[..boundary];
+    format!(
+        "{truncated}\n\n[... truncated — read result was {} bytes, \
+         capped at {cap}; use Read(offset, limit) for remaining sections]",
+        s.len()
+    )
 }
 
 pub(super) fn read_image_tool_result_for_model(value: &Value) -> ToolResultContent {
@@ -584,27 +621,61 @@ pub(super) fn append_permission_extra_text_to_tool_result(
     }
 }
 
-/// Hard cap on tool-result content sent to the model. A single Read
-/// of a 10 K-line file or a Bash with verbose output can easily
-/// produce 200 K+ chars (~50 K tokens). Capping at 100 K chars
-/// (~25 K tokens) keeps any single tool result from dominating the
-/// context window while still providing enough detail for the model.
-pub(super) const MAX_TOOL_RESULT_CHARS: usize = 100_000;
+/// Hard cap on generic tool-result content written into conversation history.
+/// Keeping each entry bounded at write time (24 KB ≈ 6 K tokens) prevents
+/// oversized tool dumps from bloating an append-only prompt cache, while
+/// live executions spill the full output to disk so the model can pull
+/// specific sections on demand with `Read(offset, limit)` or `Grep`.
+pub(super) const MAX_TOOL_RESULT_CHARS: usize = 24_000;
 
-/// Truncate a tool-result string to [`MAX_TOOL_RESULT_CHARS`],
-/// appending a note about the truncation so the model knows data
-/// was lost.
+/// Truncate a tool-result string to [`MAX_TOOL_RESULT_CHARS`] with
+/// deterministic head+tail preservation and an inline truncation note
+/// (without writing to disk, e.g. during transcript replay).
 pub(super) fn truncate_tool_result_content(s: String) -> String {
+    truncate_tool_result_content_with_spill(s, None)
+}
+
+/// Truncate a tool-result string to [`MAX_TOOL_RESULT_CHARS`] keeping head and
+/// tail slices on UTF-8 boundaries. When `spill` is `Some((call_id, label))`
+/// and truncation occurs, writes the full untruncated content to a temporary
+/// file and points the model to it so omitted lines stay readable on demand.
+pub(super) fn truncate_tool_result_content_with_spill(
+    s: String,
+    spill: Option<(Option<&str>, &str)>,
+) -> String {
     if s.len() <= MAX_TOOL_RESULT_CHARS {
         return s;
     }
-    let boundary = floor_char_boundary(&s, MAX_TOOL_RESULT_CHARS);
-    let truncated = &s[..boundary];
-    format!(
-        "{truncated}\n\n[... truncated — tool result was {} chars, \
-         capped at {MAX_TOOL_RESULT_CHARS} to fit context window]",
-        s.len()
-    )
+    let head_budget = MAX_TOOL_RESULT_CHARS / 2;
+    let tail_budget = MAX_TOOL_RESULT_CHARS - head_budget;
+    let head_end = floor_char_boundary(&s, head_budget);
+    let mut tail_start = s.len().saturating_sub(tail_budget);
+    while tail_start < s.len() && !s.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    if tail_start < head_end {
+        tail_start = head_end;
+    }
+
+    let head = &s[..head_end];
+    let tail = &s[tail_start..];
+    let omitted_chars = s[head_end..tail_start].chars().count();
+    let total_lines = s.lines().count();
+    let spilled_path = spill.and_then(|(call_id, label)| {
+        rebon_tools_core::tool_output_spill::spill_tool_output(call_id, label, &s)
+    });
+
+    match spilled_path {
+        Some(path) => format!(
+            "{head}\n\n[Output truncated: {omitted_chars} chars omitted ({total_lines} lines, {} bytes total). Full output saved to {}. Use Read(offset, limit) or Grep to inspect specific sections.]\n\n{tail}",
+            s.len(),
+            path.display(),
+        ),
+        None => format!(
+            "{head}\n\n[... truncated {omitted_chars} chars — tool result was {} bytes ({total_lines} lines), capped at {MAX_TOOL_RESULT_CHARS} to fit context window ...]\n\n{tail}",
+            s.len(),
+        ),
+    }
 }
 
 /// Find the largest byte index <= `max` that is a valid char boundary.
@@ -752,7 +823,11 @@ mod tests {
             .collect();
         let text = read_tool_result_for_model(&json!({"type":"batch", "results":results}), true)
             .to_plain_text();
-        assert!(text.len() <= MAX_TOOL_RESULT_CHARS);
+        assert!(
+            text.len() <= rebon_tool::read::READ_BATCH_TEXT_BUDGET,
+            "{}",
+            text.len()
+        );
         for i in 1..=32 {
             assert!(
                 text.contains(&format!("result {i}: /file-{}", i - 1)),
@@ -977,5 +1052,63 @@ mod tests {
         let text = content.as_text().expect("workflow result is text");
         assert!(text.contains("\"status\":\"completed\""), "{text}");
         assert!(text.contains("done"), "{text}");
+    }
+
+    #[test]
+    fn oversized_generic_tool_result_keeps_head_tail_and_spills_full_output() {
+        let body = format!(
+            "HEAD_SENTINEL\n{}\nTAIL_SENTINEL",
+            (0..1500)
+                .map(|i| format!("middle line {i:04} payload"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let value = json!({ "output": body });
+        let expected_raw = serde_json::to_string(&value).unwrap();
+        assert!(expected_raw.len() > MAX_TOOL_RESULT_CHARS);
+
+        let content = compact_tool_result_for_model_with_call_id(
+            "CustomTool",
+            Some("call_generic_spill"),
+            None,
+            &value,
+            None,
+        );
+        let text = content.as_text().expect("generic result is text");
+        assert!(text.contains("HEAD_SENTINEL"), "head lost");
+        assert!(text.contains("TAIL_SENTINEL"), "tail lost");
+        assert!(
+            text.contains("Use Read(offset, limit) or Grep to inspect specific sections."),
+            "{text}"
+        );
+        assert!(text.len() < MAX_TOOL_RESULT_CHARS + 512, "{}", text.len());
+
+        let marker = "Full output saved to ";
+        let start = text.find(marker).expect("spilled path marker missing") + marker.len();
+        let rest = &text[start..];
+        let end = rest
+            .find(". Use Read(offset, limit)")
+            .expect("path terminator missing");
+        let spilled_path = std::path::PathBuf::from(&rest[..end]);
+        assert!(
+            rebon_tools_core::tool_output_spill::is_spilled_tool_output_path(&spilled_path),
+            "spilled path outside tool-outputs dir: {}",
+            spilled_path.display()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&spilled_path).unwrap(),
+            expected_raw
+        );
+        let _ = std::fs::remove_file(&spilled_path);
+    }
+
+    #[test]
+    fn replay_truncation_preserves_head_tail_without_spilling_to_disk() {
+        let content = format!("START-{}-END", "中".repeat(15_000));
+        let truncated = truncate_tool_result_content(content);
+        assert!(truncated.starts_with("START-"));
+        assert!(truncated.ends_with("-END"));
+        assert!(!truncated.contains("Full output saved to"));
+        assert!(truncated.contains("truncated"));
     }
 }

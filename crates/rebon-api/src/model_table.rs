@@ -546,6 +546,47 @@ pub fn service_tier_support(provider_id: Option<&str>, model_id: &str, tier: &st
     answer
 }
 
+/// Lowest context-size pricing tier threshold (in input tokens) for `model_id`,
+/// when the model reprices a whole request past a context cliff (e.g. 272,000
+/// for OpenAI GPT-5/6 1M models).
+///
+/// Reads `cost.tiers` from the active catalogue first, then falls back to the
+/// GPT-5.4+/GPT-6 family baseline (`272_000`) for newly released sub-versions
+/// (such as `gpt-6.2-sol` or `gpt-6.3-astra`) not yet in the embedded snapshot.
+pub fn context_cost_tier_threshold(provider_id: Option<&str>, model_id: &str) -> Option<u32> {
+    if let Some(entry) = model(provider_id, model_id) {
+        return entry
+            .cost
+            .as_ref()
+            .into_iter()
+            .flat_map(|cost| cost.tiers.iter())
+            .filter_map(|tier| {
+                let bound = tier.tier.as_ref()?;
+                if !bound.kind.eq_ignore_ascii_case("context") {
+                    return None;
+                }
+                u32::try_from(bound.size?).ok().filter(|size| *size > 0)
+            })
+            .min();
+    }
+
+    let normalized = model_id.trim().to_ascii_lowercase();
+    let slug = normalized
+        .rsplit_once('/')
+        .map(|(_, tail)| tail)
+        .unwrap_or(&normalized);
+    let bare = slug.split('@').next().unwrap_or(slug);
+    if bare.starts_with("gpt-6")
+        || bare.starts_with("gpt-5.4")
+        || bare.starts_with("gpt-5.5")
+        || bare.starts_with("gpt-5.6")
+    {
+        Some(272_000)
+    } else {
+        None
+    }
+}
+
 /// Answers already given, so the request path asks the table once per
 /// model instead of once per request.
 ///
@@ -611,6 +652,30 @@ mod tests {
         assert_eq!(
             service_tier_support(Some("openai"), "gpt-5.5-pro", "priority"),
             TierSupport::Unsupported
+        );
+    }
+
+    #[test]
+    fn context_cost_tier_threshold_reads_table_and_covers_gpt6_subversions() {
+        assert_eq!(
+            context_cost_tier_threshold(Some("openai"), "gpt-6-astra"),
+            Some(272_000)
+        );
+        assert_eq!(
+            context_cost_tier_threshold(None, "gpt-6.3-astra"),
+            Some(272_000)
+        );
+        assert_eq!(
+            context_cost_tier_threshold(None, "openai/gpt-6.2-sol"),
+            Some(272_000)
+        );
+        assert_eq!(
+            context_cost_tier_threshold(Some("deepseek"), "deepseek-v4-pro"),
+            None
+        );
+        assert_eq!(
+            context_cost_tier_threshold(None, "unlisted-private-model"),
+            None
         );
     }
 

@@ -730,6 +730,16 @@ pub enum TranscriptUserTurns {
     DelegatingAgent,
 }
 
+/// Maximum character length kept for a single string field inside a
+/// *historical* tool-call input serialized into the classifier transcript.
+/// Keeping head + tail bounds huge earlier `Write`/`Edit`/`Bash` payloads
+/// deterministically (preserving prefix cache stability across turns) while
+/// still exposing both the opening context and any trailing payload. The
+/// action currently under review is never truncated.
+const HISTORICAL_TOOL_INPUT_STRING_MAX_CHARS: usize = 4_000;
+const HISTORICAL_TOOL_INPUT_HEAD_CHARS: usize = 2_000;
+const HISTORICAL_TOOL_INPUT_TAIL_CHARS: usize = 2_000;
+
 /// The id the delegation lines carry, so no outcome line can ever match it.
 const DELEGATION_CALL_ID: &str = "delegated-by-parent-agent";
 
@@ -779,10 +789,12 @@ pub fn serialize_auto_mode_transcript_as(
                 }
                 ContentBlock::ToolUse(tool_use) => {
                     tool_names.insert(tool_use.id.clone(), tool_use.name.clone());
+                    let bounded_input =
+                        truncate_historical_tool_input(&tool_use.name, &tool_use.input);
                     lines.push_str(&serialize_tool_call(
                         &tool_use.name,
                         Some(&tool_use.id),
-                        &tool_use.input,
+                        &bounded_input,
                     ));
                 }
                 ContentBlock::ToolResult(tool_result) => {
@@ -799,12 +811,16 @@ pub fn serialize_auto_mode_transcript_as(
                             &content,
                         );
                     } else {
+                        // The classifier policy treats tool outputs as untrusted
+                        // and unseen (`{"outcome":"ok","id":...}` only). Dropping
+                        // raw tool bodies keeps the transcript compact, avoids
+                        // exposing the safety monitor to untrusted prompt
+                        // injection, and preserves a monotonically growing prefix.
                         let outcome = tool_outcome_code(tool_result.is_error, &content);
                         lines.push_str(
                             &serde_json::json!({
                                 "outcome": outcome,
                                 "id": tool_result.tool_use_id,
-                                "tool_result": content,
                             })
                             .to_string(),
                         );
@@ -813,10 +829,12 @@ pub fn serialize_auto_mode_transcript_as(
                 }
                 ContentBlock::ServerToolUse(tool_use) => {
                     tool_names.insert(tool_use.id.clone(), tool_use.name.clone());
+                    let bounded_input =
+                        truncate_historical_tool_input(&tool_use.name, &tool_use.input);
                     lines.push_str(&serialize_tool_call(
                         &tool_use.name,
                         Some(&tool_use.id),
-                        &tool_use.input,
+                        &bounded_input,
                     ));
                 }
                 ContentBlock::WebSearchResult(result) => {
@@ -824,7 +842,6 @@ pub fn serialize_auto_mode_transcript_as(
                         &serde_json::json!({
                             "outcome": "ok",
                             "id": result.tool_use_id,
-                            "tool_result": "server-side web search result omitted",
                         })
                         .to_string(),
                     );
@@ -848,6 +865,82 @@ pub fn serialize_auto_mode_transcript_as(
     }
 
     lines
+}
+
+fn truncate_historical_tool_string(value: &str) -> Option<String> {
+    let total_chars = value.chars().count();
+    if total_chars <= HISTORICAL_TOOL_INPUT_STRING_MAX_CHARS {
+        return None;
+    }
+    let head: String = value
+        .chars()
+        .take(HISTORICAL_TOOL_INPUT_HEAD_CHARS)
+        .collect();
+    let tail: String = value
+        .chars()
+        .skip(total_chars.saturating_sub(HISTORICAL_TOOL_INPUT_TAIL_CHARS))
+        .collect();
+    let omitted = total_chars
+        .saturating_sub(HISTORICAL_TOOL_INPUT_HEAD_CHARS)
+        .saturating_sub(HISTORICAL_TOOL_INPUT_TAIL_CHARS);
+    Some(format!("{head}\n...[truncated {omitted} chars]...\n{tail}"))
+}
+
+fn truncate_historical_tool_value(value: &Value) -> (Value, bool) {
+    match value {
+        Value::String(text) => match truncate_historical_tool_string(text) {
+            Some(truncated) => (Value::String(truncated), true),
+            None => (Value::String(text.clone()), false),
+        },
+        Value::Array(items) => {
+            let mut any_truncated = false;
+            let mapped = items
+                .iter()
+                .map(|item| {
+                    let (v, truncated) = truncate_historical_tool_value(item);
+                    any_truncated |= truncated;
+                    v
+                })
+                .collect();
+            (Value::Array(mapped), any_truncated)
+        }
+        Value::Object(map) => {
+            let mut any_truncated = false;
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (key, val) in map {
+                let (v, truncated) = truncate_historical_tool_value(val);
+                any_truncated |= truncated;
+                out.insert(key.clone(), v);
+            }
+            (Value::Object(out), any_truncated)
+        }
+        other => (other.clone(), false),
+    }
+}
+
+fn truncate_historical_tool_input(tool_name: &str, input: &Value) -> Value {
+    let Value::Object(map) = input else {
+        return truncate_historical_tool_value(input).0;
+    };
+    let is_edit_tool = matches!(tool_name, "Edit" | "MultiEdit" | "StrReplaceEditor");
+    let mut removes_truncated = false;
+    let mut out = serde_json::Map::with_capacity(map.len() + 1);
+    for (key, val) in map {
+        let (bounded, truncated) = truncate_historical_tool_value(val);
+        if is_edit_tool
+            && matches!(
+                key.as_str(),
+                "old_string" | "oldString" | "removes" | "edits"
+            )
+        {
+            removes_truncated |= truncated;
+        }
+        out.insert(key.clone(), bounded);
+    }
+    if removes_truncated {
+        out.insert("removesTruncated".to_owned(), Value::Bool(true));
+    }
+    Value::Object(out)
 }
 
 fn push_transcript_text(output: &mut String, prefix: &str, content: &str) {
@@ -2430,5 +2523,114 @@ mod tests {
             classifier_models(&make_runtime(&[], "gpt-6.3-astra")),
             ("gpt-6.3-astra".into(), None)
         );
+    }
+
+    #[test]
+    fn transcript_omits_raw_tool_result_bodies_while_preserving_outcomes_and_user_answers() {
+        let huge_output = "SECRET_TOOL_OUTPUT_LINE\n".repeat(500);
+        let messages = vec![
+            Message::user_text("review the repo"),
+            Message {
+                role: Role::Assistant,
+                content: vec![
+                    ContentBlock::ToolUse(ToolUseBlock {
+                        id: "call-read".to_owned(),
+                        name: "Read".to_owned(),
+                        input: serde_json::json!({ "file_path": "src/lib.rs" }),
+                    }),
+                    ContentBlock::ToolUse(ToolUseBlock {
+                        id: "call-denied".to_owned(),
+                        name: "Bash".to_owned(),
+                        input: serde_json::json!({ "command": "rm -rf /tmp/x" }),
+                    }),
+                    ContentBlock::ToolUse(ToolUseBlock {
+                        id: "call-ask".to_owned(),
+                        name: "AskUserQuestion".to_owned(),
+                        input: serde_json::json!({ "question": "Proceed?" }),
+                    }),
+                ],
+            },
+            Message {
+                role: Role::User,
+                content: vec![
+                    ContentBlock::ToolResult(ToolResultBlock {
+                        tool_use_id: "call-read".to_owned(),
+                        content: ToolResultContent::text(huge_output),
+                        is_error: false,
+                    }),
+                    ContentBlock::ToolResult(ToolResultBlock {
+                        tool_use_id: "call-denied".to_owned(),
+                        content: ToolResultContent::text("Action rejected by user"),
+                        is_error: true,
+                    }),
+                    ContentBlock::ToolResult(ToolResultBlock {
+                        tool_use_id: "call-ask".to_owned(),
+                        content: ToolResultContent::text("Yes, proceed"),
+                        is_error: false,
+                    }),
+                ],
+            },
+        ];
+
+        let transcript = serialize_auto_mode_transcript(&messages);
+        assert!(!transcript.contains("SECRET_TOOL_OUTPUT_LINE"));
+        assert!(!transcript.contains("\"tool_result\""));
+        assert!(transcript.contains("{\"id\":\"call-read\",\"outcome\":\"ok\"}"));
+        assert!(transcript.contains("{\"id\":\"call-denied\",\"outcome\":\"rejected-by-user\"}"));
+        assert!(transcript.contains("User: [User answered AskUserQuestion]: Yes, proceed"));
+    }
+
+    #[test]
+    fn transcript_bounds_oversized_historical_tool_inputs_deterministically_but_keeps_reviewed_action_intact(
+    ) {
+        let long_old = format!("HEAD_MARKER_{}_TAIL_MARKER", "a".repeat(6_000));
+        let long_new = format!("NEW_HEAD_{}_NEW_TAIL", "b".repeat(6_000));
+        let turn1 = vec![
+            Message::user_text("edit file"),
+            Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::ToolUse(ToolUseBlock {
+                    id: "call-edit".to_owned(),
+                    name: "Edit".to_owned(),
+                    input: serde_json::json!({
+                        "file_path": "src/lib.rs",
+                        "old_string": long_old,
+                        "new_string": long_new,
+                    }),
+                })],
+            },
+        ];
+
+        let transcript1 = serialize_auto_mode_transcript(&turn1);
+        assert!(transcript1.contains("HEAD_MARKER_"));
+        assert!(transcript1.contains("_TAIL_MARKER"));
+        assert!(transcript1.contains("...[truncated "));
+        assert!(transcript1.contains("\"removesTruncated\":true"));
+        assert!(transcript1.len() < 10_000);
+
+        // Appending later messages must preserve the exact byte prefix.
+        let mut turn2 = turn1.clone();
+        turn2.push(Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult(ToolResultBlock {
+                tool_use_id: "call-edit".to_owned(),
+                content: ToolResultContent::text("edited"),
+                is_error: false,
+            })],
+        });
+        let transcript2 = serialize_auto_mode_transcript(&turn2);
+        assert!(
+            transcript2.starts_with(&transcript1),
+            "historical truncation must be deterministic so prefix cache stays intact"
+        );
+
+        // The currently reviewed action in the volatile tail must never be truncated.
+        let long_cmd = format!("echo start && {} && echo end", "x".repeat(6_000));
+        let mut req = classifier_request();
+        req.transcript = transcript2;
+        req.tool_input = serde_json::json!({ "command": long_cmd });
+        let messages = classifier_user_messages(&req, stage_one_suffix());
+        let tail = messages[1].content[0].as_text().unwrap();
+        assert!(tail.contains(&long_cmd));
     }
 }

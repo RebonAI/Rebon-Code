@@ -87,6 +87,19 @@ fn env_max_bytes() -> Option<usize> {
 /// when it falls in the dropped middle; those windows come out of the same
 /// budget.
 pub fn truncate_stream_output(content: &str, max_bytes: usize) -> String {
+    truncate_stream_output_with_spill(content, max_bytes, None, None)
+}
+
+/// Same as [`truncate_stream_output`], and when `stream_label` is provided and
+/// truncation occurs, spills the full untruncated stream to a temporary file
+/// and includes its path in the truncation header so the model can inspect
+/// omitted sections on demand with `Read(offset, limit)` or `Grep`.
+pub fn truncate_stream_output_with_spill(
+    content: &str,
+    max_bytes: usize,
+    call_id: Option<&str>,
+    stream_label: Option<&str>,
+) -> String {
     if max_bytes == 0 || content.len() <= max_bytes {
         return content.to_string();
     }
@@ -99,9 +112,18 @@ pub fn truncate_stream_output(content: &str, max_bytes: usize) -> String {
     } else {
         truncate_keeping_windows(content, max_bytes, &windows)
     };
-    format!(
-        "Warning: truncated output (original token count: {original_tokens}, {total_lines} lines)\n\n{body}"
-    )
+    let spilled_path = stream_label.and_then(|label| {
+        rebon_tools_core::tool_output_spill::spill_tool_output(call_id, label, content)
+    });
+    match spilled_path {
+        Some(path) => format!(
+            "Warning: truncated output (original token count: {original_tokens}, {total_lines} lines). Full output saved to {}. Use Read(offset, limit) or Grep to inspect specific sections.\n\n{body}",
+            path.display()
+        ),
+        None => format!(
+            "Warning: truncated output (original token count: {original_tokens}, {total_lines} lines)\n\n{body}"
+        ),
+    }
 }
 
 /// Lines kept before each marker line.
@@ -227,10 +249,40 @@ pub fn finish_shell_streams(
     lines: &[(bool, String)],
     max_bytes: usize,
 ) -> (String, String, Option<String>) {
+    finish_shell_streams_inner(lines, max_bytes, None, false)
+}
+
+/// Same as [`finish_shell_streams`], additionally spilling any truncated
+/// `stdout` / `stderr` stream to disk and referencing its path in the warning
+/// header so full output remains readable on demand.
+pub fn finish_shell_streams_with_spill(
+    lines: &[(bool, String)],
+    max_bytes: usize,
+    call_id: Option<&str>,
+) -> (String, String, Option<String>) {
+    finish_shell_streams_inner(lines, max_bytes, call_id, true)
+}
+
+fn finish_shell_streams_inner(
+    lines: &[(bool, String)],
+    max_bytes: usize,
+    call_id: Option<&str>,
+    spill: bool,
+) -> (String, String, Option<String>) {
     let stdout_joined = join_stream(lines, false);
     let stderr_joined = join_stream(lines, true);
-    let stdout = truncate_stream_output(&stdout_joined, max_bytes);
-    let stderr = truncate_stream_output(&stderr_joined, max_bytes);
+    let stdout = truncate_stream_output_with_spill(
+        &stdout_joined,
+        max_bytes,
+        call_id,
+        spill.then_some("stdout"),
+    );
+    let stderr = truncate_stream_output_with_spill(
+        &stderr_joined,
+        max_bytes,
+        call_id,
+        spill.then_some("stderr"),
+    );
     let truncated = stdout != stdout_joined || stderr != stderr_joined;
     let stream_order = (!truncated)
         .then(|| shell_stream_order::encode(lines.iter().map(|(is_stderr, _)| *is_stderr)))
@@ -522,5 +574,44 @@ mod tests {
 
         // Same lines, no budget: the sketch survives.
         assert!(finish_shell_streams(&lines, 0).2.is_some());
+    }
+
+    #[test]
+    fn finish_shell_streams_with_spill_persists_full_output_and_returns_pointer() {
+        let content = (0..300)
+            .map(|i| format!("shell output line {i:04}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let lines = vec![line(false, &content)];
+        let (stdout, stderr, order) =
+            finish_shell_streams_with_spill(&lines, 512, Some("call_spill_test"));
+        assert!(stderr.is_empty());
+        assert_eq!(order, None);
+        assert!(stdout.starts_with("Warning: truncated output"));
+        assert!(stdout.contains("shell output line 0000"), "{stdout}");
+        assert!(stdout.contains("shell output line 0299"), "{stdout}");
+        assert!(
+            stdout.contains("Use Read(offset, limit) or Grep to inspect specific sections."),
+            "{stdout}"
+        );
+
+        let marker = "Full output saved to ";
+        let start = stdout
+            .find(marker)
+            .expect("header should include spilled output path")
+            + marker.len();
+        let rest = &stdout[start..];
+        let end = rest
+            .find(". Use Read(offset, limit)")
+            .expect("header should end path before Read guidance");
+        let spilled_path = std::path::PathBuf::from(&rest[..end]);
+        assert!(
+            rebon_tools_core::tool_output_spill::is_spilled_tool_output_path(&spilled_path),
+            "spilled path should be inside tool-outputs dir: {}",
+            spilled_path.display()
+        );
+        let full = std::fs::read_to_string(&spilled_path).expect("spilled file must exist");
+        assert_eq!(full, content);
+        let _ = std::fs::remove_file(&spilled_path);
     }
 }

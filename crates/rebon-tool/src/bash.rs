@@ -1,6 +1,6 @@
 use crate::command_sandbox::{self, BinShell, PreparedCommand};
 use crate::edit::optional_bool;
-use crate::output_truncation::{finish_shell_streams, shell_output_max_bytes};
+use crate::output_truncation::{finish_shell_streams_with_spill, shell_output_max_bytes};
 use crate::shell_process::{ShellOutputEncoding, ShellProcessError};
 use crate::{Tool, ToolContext};
 use async_trait::async_trait;
@@ -481,7 +481,8 @@ impl Tool for BashTool {
         let max_bytes = shell_output_max_bytes(
             rebon_shell_policy::read_only::is_read_only_shell_command(BASH_TOOL_NAME, &input),
         );
-        let (stdout, stderr, stream_order) = finish_shell_streams(&run.lines, max_bytes);
+        let (stdout, stderr, stream_order) =
+            finish_shell_streams_with_spill(&run.lines, max_bytes, context.tool_use_id());
         let mut result = json!({
             "stdout": stdout,
             "stderr": stderr,

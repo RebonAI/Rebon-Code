@@ -1186,7 +1186,7 @@ pub fn prune_handle_from_env(
     let handle = if let Ok(v) = std::env::var("REBON_CONTEXT_WINDOW") {
         if let Ok(n) = v.parse::<u32>() {
             tracing::info!(context_window = n, "context window override from env");
-            PruneLevelHandle::with_context_window(PruneLevel::Conservative, n)
+            PruneLevelHandle::with_context_window(PruneLevel::Off, n)
         } else {
             prune_handle_from_model_config(
                 format,
@@ -1213,6 +1213,12 @@ pub fn prune_handle_from_env(
     if matches!(format, ProviderFormat::Anthropic) {
         handle.use_full_history_replay_microcompact_profile();
     }
+    handle
+        .budget
+        .set_model_cost_tier_tokens(rebon_api::model_table::context_cost_tier_threshold(
+            rebon_api::model_table::provider_id(vendor),
+            model,
+        ));
     refresh_auto_compact_token_limit(&handle);
 
     handle
@@ -1224,7 +1230,7 @@ pub fn prune_handle_from_env(
 pub fn refresh_auto_compact_token_limit(handle: &PruneLevelHandle) {
     handle
         .budget
-        .set_auto_compact_token_limit(configured_auto_compact_token_limit());
+        .set_auto_compact_token_limit_policy(configured_auto_compact_token_limit_policy());
 }
 
 /// Configured context windows as the totals the context budget expects.
@@ -1261,7 +1267,7 @@ fn total_context_windows(
 pub const AUTO_COMPACT_TOKEN_LIMIT_ENV: &str = "REBON_AUTO_COMPACT_TOKEN_LIMIT";
 
 /// The auto-compact cap a session runs with: the env var, then the saved
-/// `autoCompactTokenLimit`. `None` means no cap.
+/// `autoCompactTokenLimit`. `None` means no explicit override (`0` or unset).
 pub fn configured_auto_compact_token_limit() -> Option<u32> {
     configured_auto_compact_token_limit_in_dir(&rebon_config::config_home_dir())
 }
@@ -1269,31 +1275,67 @@ pub fn configured_auto_compact_token_limit() -> Option<u32> {
 /// [`configured_auto_compact_token_limit`] against the `config.json` in
 /// `config_dir`.
 pub fn configured_auto_compact_token_limit_in_dir(config_dir: &std::path::Path) -> Option<u32> {
+    match configured_auto_compact_token_limit_policy_in_dir(config_dir) {
+        rebon_api::AutoCompactTokenLimitPolicy::Explicit(limit) => Some(limit),
+        rebon_api::AutoCompactTokenLimitPolicy::FollowModelDefault
+        | rebon_api::AutoCompactTokenLimitPolicy::Disabled => None,
+    }
+}
+
+/// The auto-compact cap policy resolved from `REBON_AUTO_COMPACT_TOKEN_LIMIT`
+/// and `autoCompactTokenLimit` in `config.json`.
+///
+/// - Positive integer → `Explicit(limit)`
+/// - `0` → `Disabled` (explicitly opt out of any cap, including model pricing tiers)
+/// - Missing or invalid → `FollowModelDefault` (90% of any model context pricing cliff)
+pub fn configured_auto_compact_token_limit_policy() -> rebon_api::AutoCompactTokenLimitPolicy {
+    configured_auto_compact_token_limit_policy_in_dir(&rebon_config::config_home_dir())
+}
+
+pub fn configured_auto_compact_token_limit_policy_in_dir(
+    config_dir: &std::path::Path,
+) -> rebon_api::AutoCompactTokenLimitPolicy {
     let env = std::env::var(AUTO_COMPACT_TOKEN_LIMIT_ENV).ok();
     // The env var wins outright, so config.json is not read under it.
     let saved = match env {
         Some(_) => None,
         None => rebon_config::saved_auto_compact_token_limit_in_dir(config_dir),
     };
-    resolve_auto_compact_token_limit(env.as_deref(), saved)
+    resolve_auto_compact_token_limit_policy(env.as_deref(), saved)
 }
 
-fn resolve_auto_compact_token_limit(env: Option<&str>, saved: Option<u32>) -> Option<u32> {
+fn resolve_auto_compact_token_limit_policy(
+    env: Option<&str>,
+    saved: Option<u32>,
+) -> rebon_api::AutoCompactTokenLimitPolicy {
     let limit = match (env, saved) {
         (Some(value), _) => match value.trim().parse::<u32>() {
             Ok(limit) => limit,
             Err(_) => {
                 tracing::warn!(
                     value = %value,
-                    "{AUTO_COMPACT_TOKEN_LIMIT_ENV} is not a token count; following the model window"
+                    "{AUTO_COMPACT_TOKEN_LIMIT_ENV} is not a token count; following the model default"
                 );
-                return None;
+                return rebon_api::AutoCompactTokenLimitPolicy::FollowModelDefault;
             }
         },
         (None, Some(limit)) => limit,
-        (None, None) => return None,
+        (None, None) => return rebon_api::AutoCompactTokenLimitPolicy::FollowModelDefault,
     };
-    (limit != 0).then_some(limit)
+    if limit == 0 {
+        rebon_api::AutoCompactTokenLimitPolicy::Disabled
+    } else {
+        rebon_api::AutoCompactTokenLimitPolicy::Explicit(limit)
+    }
+}
+
+#[cfg(test)]
+fn resolve_auto_compact_token_limit(env: Option<&str>, saved: Option<u32>) -> Option<u32> {
+    match resolve_auto_compact_token_limit_policy(env, saved) {
+        rebon_api::AutoCompactTokenLimitPolicy::Explicit(limit) => Some(limit),
+        rebon_api::AutoCompactTokenLimitPolicy::FollowModelDefault
+        | rebon_api::AutoCompactTokenLimitPolicy::Disabled => None,
+    }
 }
 
 fn prune_handle_from_model_config(
@@ -1318,7 +1360,7 @@ fn prune_handle_from_model_config(
             "context limits resolved from provider model config"
         );
         return PruneLevelHandle::with_model_context_limits(
-            PruneLevel::Conservative,
+            PruneLevel::Off,
             window,
             output_token_reserve,
             model_context_windows,
@@ -1343,7 +1385,7 @@ fn prune_handle_from_model_config(
             "context limits taken from the vendor's documented catalogue"
         );
         return PruneLevelHandle::with_model_context_limits(
-            PruneLevel::Conservative,
+            PruneLevel::Off,
             known.context_window,
             output_token_reserve,
             model_context_windows,
@@ -1363,7 +1405,7 @@ fn prune_handle_from_model_config(
         "context window inferred from model"
     );
     PruneLevelHandle::with_model_context_limits(
-        PruneLevel::Conservative,
+        PruneLevel::Off,
         window,
         output_token_reserve,
         model_context_windows,
@@ -1384,8 +1426,8 @@ fn infer_openai_context_window(model: &str) -> u32 {
         200_000
     } else if m.starts_with("gpt-4o") {
         128_000
-    } else if m.starts_with("gpt-4.1") || m.starts_with("gpt-5") {
-        // GPT-4.1 and GPT-5.x (5.3, 5.3-codex, 5.4, …) all support 1M context.
+    } else if m.starts_with("gpt-4.1") || m.starts_with("gpt-5") || m.starts_with("gpt-6") {
+        // GPT-4.1, GPT-5.x and GPT-6.x (5.3, 5.4, 6.2-sol, 6.3-astra, …) all support 1M context.
         1_000_000
     } else if m.starts_with("gpt-4") {
         128_000
@@ -3891,6 +3933,8 @@ mod tests {
         assert_eq!(infer_openai_context_window("gpt-4o"), 128_000);
         assert_eq!(infer_openai_context_window("o4-mini"), 200_000);
         assert_eq!(infer_openai_context_window("gpt-5.3-codex"), 1_000_000);
+        assert_eq!(infer_openai_context_window("gpt-6.3-astra"), 1_000_000);
+        assert_eq!(infer_openai_context_window("gpt-6.2-sol"), 1_000_000);
         assert_eq!(infer_openai_context_window("deepseek-flash"), 200_000);
         assert_eq!(infer_openai_context_window("deepseek-v4-pro"), 1_000_000);
         assert_eq!(infer_openai_context_window("unknown-model"), 128_000);
@@ -3959,14 +4003,17 @@ mod tests {
 
         // The subscription backend's 272k is input: the output rides on
         // top, before and after a model switch re-reads the per-model limits.
+        // The model's 272k pricing tier sets the default auto-compact cap to
+        // 244,800 (90% of 272k), while the window trigger stays 258,400.
         let codex = build("https://chatgpt.com/backend-api/codex/responses");
         assert_eq!(codex.budget.context_window(), 400_000);
         assert_eq!(codex.budget.output_token_reserve(), 128_000);
         assert_eq!(codex.budget.input_token_budget(), 272_000);
-        assert_eq!(codex.budget.auto_compact_threshold(), 258_400);
+        assert_eq!(codex.budget.window_auto_compact_threshold(), 258_400);
+        assert_eq!(codex.budget.auto_compact_threshold(), 244_800);
         codex.set_context_window_for_model("gpt-6-astra");
         assert_eq!(codex.budget.context_window(), 400_000);
-        assert_eq!(codex.budget.auto_compact_threshold(), 258_400);
+        assert_eq!(codex.budget.auto_compact_threshold(), 244_800);
 
         // Everywhere else a window is the total, as configured.
         let api = build("https://api.openai.com/v1");
@@ -4027,12 +4074,14 @@ mod tests {
 
         let handle = build();
         assert_eq!(handle.budget.context_window(), 1_050_000);
-        assert_eq!(handle.budget.auto_compact_threshold(), 875_900);
+        assert_eq!(handle.budget.window_auto_compact_threshold(), 875_900);
+        assert_eq!(handle.budget.auto_compact_threshold(), 244_800);
+        assert_eq!(handle.budget.auto_compact_hard_cap(), Some(258_400));
         handle.set_context_window_for_model("gpt-6-sol");
-        assert_eq!(handle.budget.auto_compact_threshold(), 875_900);
+        assert_eq!(handle.budget.auto_compact_threshold(), 244_800);
         assert_eq!(
             handle.fork_for_sub_agent().budget.auto_compact_threshold(),
-            875_900
+            244_800
         );
 
         std::env::set_var("REBON_AUTO_COMPACT_TOKEN_LIMIT", "400000");
@@ -4070,12 +4119,13 @@ mod tests {
         assert!(handle.budget.should_auto_compact_for_tokens(150_000));
 
         // A live session picks up a change on its next refresh.
+        // `0` explicitly disables the cap; `None` restores the model's 272k tier default.
         rebon_config::save_auto_compact_token_limit_in_dir(config_home.path(), Some(0)).unwrap();
         refresh_auto_compact_token_limit(&handle);
         assert_eq!(handle.budget.auto_compact_threshold(), 875_900);
         rebon_config::save_auto_compact_token_limit_in_dir(config_home.path(), None).unwrap();
         refresh_auto_compact_token_limit(&handle);
-        assert_eq!(handle.budget.auto_compact_threshold(), 875_900);
+        assert_eq!(handle.budget.auto_compact_threshold(), 244_800);
 
         rebon_config::save_auto_compact_token_limit_in_dir(config_home.path(), Some(150_000))
             .unwrap();
@@ -4087,7 +4137,7 @@ mod tests {
         assert_eq!(handle.budget.auto_compact_threshold(), 875_900);
         std::env::set_var("REBON_AUTO_COMPACT_TOKEN_LIMIT", "invalid");
         refresh_auto_compact_token_limit(&handle);
-        assert_eq!(handle.budget.auto_compact_threshold(), 875_900);
+        assert_eq!(handle.budget.auto_compact_threshold(), 244_800);
     }
 
     #[test]

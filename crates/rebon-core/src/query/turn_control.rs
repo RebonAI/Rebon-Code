@@ -402,6 +402,7 @@ async fn compact_after_tool_round(
 
         if wants_tools
             && !*skip_auto_compact
+            && handle.get() != rebon_api::PruneLevel::Off
             && !preserve_prefix_cache
             && handle.budget.should_microcompact()
             && !handle.budget.should_auto_compact_for_tokens(budget_tokens)
@@ -597,10 +598,22 @@ async fn run_tool_round(
             .and_then(Value::as_str);
         let (mut content, is_error) = match outcome {
             Ok(value) => (
-                compact_tool_result_for_model(tool_name, tool_input, value, Some(tools.as_ref())),
+                compact_tool_result_for_model_with_call_id(
+                    tool_name,
+                    Some(tool_use_id.as_str()),
+                    tool_input,
+                    value,
+                    Some(tools.as_ref()),
+                ),
                 false,
             ),
-            Err(err) => (ToolResultContent::text(err.model_message.clone()), true),
+            Err(err) => (
+                ToolResultContent::text(truncate_tool_result_content_with_spill(
+                    err.model_message.clone(),
+                    Some((Some(tool_use_id.as_str()), tool_name)),
+                )),
+                true,
+            ),
         };
         append_permission_extra_text_to_tool_result(&mut content, permission_extra_text);
         tool_results.push(ApiContentBlock::ToolResult(ToolResultBlock {
@@ -1133,10 +1146,19 @@ async fn compact_before_request(
         hard_context_guard_target(params.prune_level.as_ref(), params.max_tokens);
     let exceeds_hard_guard =
         hard_guard_target.is_some_and(|target| estimated_input_tokens > target);
-    let pre_turn_budget_tokens = params
+    let pre_turn_budget_tokens = if iteration == 0 {
+        params
+            .prune_level
+            .as_ref()
+            .map(|handle| std::cmp::max(estimated_input_tokens, handle.budget.last_input_tokens()))
+    } else {
+        Some(estimated_input_tokens)
+    };
+    let has_auto_compact_cap = params
         .prune_level
         .as_ref()
-        .map(|handle| std::cmp::max(estimated_input_tokens, handle.budget.last_input_tokens()));
+        .and_then(|handle| handle.budget.auto_compact_token_limit())
+        .is_some();
     // The prompt cache is gone after a long idle, so the first request pays
     // full price for the history anyway; summarise it instead once it is
     // large enough to be worth it. Same gates as auto-compact, lower bar.
@@ -1148,7 +1170,9 @@ async fn compact_before_request(
                 .is_some_and(|handle| handle.budget.auto_compact_allowed())
     });
     // 硬裁剪会丢失摘要需要的原文；即使自动阈值较高，也先在同一次请求前尝试摘要。
-    let pre_turn_auto_compact = (iteration == 0 || exceeds_hard_guard)
+    // 当存在绝对压缩上限（例如 272k 阶梯价 244.8k 默认上限或显式 autoCompactTokenLimit）时，
+    // 主循环任意 iteration 发请求前都必须校验，防止挂钩注入、续写或大工具返回把单次请求推过红线。
+    let pre_turn_auto_compact = (iteration == 0 || exceeds_hard_guard || has_auto_compact_cap)
         && !*skip_auto_compact
         && (cold_resume_compact
             || params.prune_level.as_ref().is_some_and(|handle| {
@@ -1175,6 +1199,7 @@ async fn compact_before_request(
             } else {
                 tracing::info!(
                     messages = msg_count,
+                    iteration,
                     threshold = params
                         .prune_level
                         .as_ref()
@@ -1182,19 +1207,17 @@ async fn compact_before_request(
                         .unwrap_or_default(),
                     estimated_input_tokens,
                     budget_tokens = pre_turn_budget_tokens.unwrap_or_default(),
-                    "turn_control: pre-turn context budget exceeded, compacting prior history"
+                    "turn_control: pre-request context budget exceeded, compacting prior history"
                 );
             }
 
-            let (before_tokens, after_tokens, new_baseline_required) = compact_history(
-                manager,
-                params,
-                session,
-                tx,
-                CompactTrigger::AutoPreTurn,
-                None,
-            )
-            .await;
+            let trigger = if iteration == 0 {
+                CompactTrigger::AutoPreTurn
+            } else {
+                CompactTrigger::MidTurn
+            };
+            let (before_tokens, after_tokens, new_baseline_required) =
+                compact_history(manager, params, session, tx, trigger, None).await;
             if new_baseline_required {
                 cache_miss_reason = CacheMissReason::CompactReplacedMessages;
             }
@@ -2363,6 +2386,80 @@ mod pre_turn_compact_tests {
             );
             assert!(!skip);
         }
+    }
+
+    #[tokio::test]
+    async fn mid_turn_iteration_enforces_272k_cost_tier_cap_before_request() {
+        let handle = PruneLevelHandle::with_model_context_limits(
+            PruneLevel::Conservative,
+            1_050_000,
+            128_000,
+            std::iter::empty::<(String, u32)>(),
+            std::iter::empty::<(String, u32)>(),
+        );
+        handle.budget.set_model_cost_tier_tokens(Some(272_000));
+        assert_eq!(handle.budget.auto_compact_threshold(), 244_800);
+        assert_eq!(
+            hard_context_guard_target(Some(&handle), 32_000),
+            Some(258_400)
+        );
+
+        let mut params = QueryParams {
+            max_tokens: 32_000,
+            prune_level: Some(handle),
+            ..QueryParams::new("gpt-6.3-astra", Vec::new())
+        };
+        // ~250k estimated tokens: above the 244.8k tier compact threshold,
+        // below the 258.4k hard guard and well below the 1M window.
+        let mut messages = vec![ApiMessage::user_text("x".repeat(1_000_000))];
+        for _ in 0..5 {
+            messages.push(ApiMessage::assistant_text("answer"));
+            messages.push(ApiMessage::user_text("follow-up"));
+        }
+        let mut manager = ContextManager::new(None, messages);
+        let before = next_request_input_estimate(&manager, &params);
+        assert!(before >= 244_800 && before < 258_400, "before={before}");
+
+        let mock = MockModelClient::new();
+        mock.push_turn(vec![
+            StreamEvent::ContentBlockStart {
+                index: 0,
+                content_block: ContentBlockStart::Text {
+                    text: "compact summary under 272k".into(),
+                },
+            },
+            StreamEvent::ContentBlockStop { index: 0 },
+            StreamEvent::MessageStop,
+        ]);
+        let session = SessionHandle::new(Arc::new(mock.clone()));
+        let (raw_tx, _rx) = mpsc::unbounded_channel();
+        let tx = QueryEventSender::new(raw_tx, &params.turn_hooks);
+        let mut skip = false;
+        let mut pending = CacheMissReason::None;
+
+        let result = compact_before_request(
+            &mut manager,
+            &mut params,
+            &session,
+            &tx,
+            /* iteration */ 3,
+            &mut skip,
+            &mut pending,
+        )
+        .await;
+        let PreTurnCompactFlow::Ran {
+            estimated_input_tokens,
+            cache_miss_reason,
+        } = result
+        else {
+            panic!("mid-turn pre-request compact should continue current iteration");
+        };
+        assert_eq!(mock.captured_requests().len(), 1);
+        assert_eq!(cache_miss_reason, CacheMissReason::CompactReplacedMessages);
+        assert!(
+            estimated_input_tokens < 244_800,
+            "after compact={estimated_input_tokens}"
+        );
     }
 }
 

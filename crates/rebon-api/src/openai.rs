@@ -548,14 +548,73 @@ fn effective_prompt_cache_key(
         .or_else(|| config.prompt_cache_key.clone())
 }
 
-fn effective_prompt_cache_retention(
+fn is_wire_legal_prompt_cache_retention(value: &str) -> bool {
+    matches!(value, "in-memory" | "24h")
+}
+
+/// Whether `model` on an OpenAI / OpenAI-compatible relay supports the
+/// `"24h"` extended prompt-cache retention parameter by default.
+fn supports_default_24h_prompt_cache_retention(
+    config: &OpenAiCompatibleClientConfig,
+    model: &str,
+) -> bool {
+    if !matches!(
+        effective_vendor_for_model(config, model),
+        ProviderVendor::OpenAi | ProviderVendor::Unknown
+    ) {
+        return false;
+    }
+    let normalized = model.trim().to_ascii_lowercase();
+    let slug = normalized
+        .rsplit_once('/')
+        .map(|(_, tail)| tail)
+        .unwrap_or(&normalized);
+    let bare = slug.split('@').next().unwrap_or(slug);
+    bare.starts_with("gpt-4.1")
+        || bare.starts_with("gpt-5")
+        || bare.starts_with("gpt-6")
+        || bare == "o3"
+        || bare.starts_with("o3-")
+        || bare == "o4"
+        || bare.starts_with("o4-")
+}
+
+/// Resolve the wire-legal `prompt_cache_retention` value to emit on the
+/// request body, ignoring Rebon-internal trace labels (`"session"`, etc.).
+fn wire_prompt_cache_retention(
     request: &CreateMessageRequest,
     config: &OpenAiCompatibleClientConfig,
 ) -> Option<String> {
     request
         .cache_trace_context
         .as_ref()
-        .and_then(|trace| trace.prompt_cache_retention.clone())
+        .and_then(|trace| trace.prompt_cache_retention.as_deref())
+        .filter(|value| is_wire_legal_prompt_cache_retention(value))
+        .map(str::to_owned)
+        .or_else(|| {
+            config
+                .prompt_cache_retention
+                .as_deref()
+                .filter(|value| is_wire_legal_prompt_cache_retention(value))
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            supports_default_24h_prompt_cache_retention(config, &request.model)
+                .then(|| "24h".to_string())
+        })
+}
+
+fn effective_prompt_cache_retention(
+    request: &CreateMessageRequest,
+    config: &OpenAiCompatibleClientConfig,
+) -> Option<String> {
+    wire_prompt_cache_retention(request, config)
+        .or_else(|| {
+            request
+                .cache_trace_context
+                .as_ref()
+                .and_then(|trace| trace.prompt_cache_retention.clone())
+        })
         .or_else(|| config.prompt_cache_retention.clone())
 }
 
@@ -1130,18 +1189,13 @@ pub fn build_openai_request_body(
     // Only the wire-legal retention values are emitted; Rebon-internal hints
     // ("session", "provider_native", "same_dispatch") stay diagnostics-only so
     // endpoints that validate unknown values never see them. Gateways with a
-    // short default TTL (e.g. opencode Go's ~5 minutes) honour "24h" and keep
-    // the session prefix cached across idle gaps.
-    if let Some(retention) = config
-        .prompt_cache_retention
-        .as_deref()
-        .filter(|value| matches!(*value, "in-memory" | "24h"))
-    {
+    // short default TTL (e.g. ~5 minutes) honour "24h" and keep the session
+    // prefix cached across idle gaps. Respect any explicit value already set
+    // via `options.extraBody`.
+    if let Some(retention) = wire_prompt_cache_retention(request, config) {
         if let Some(obj) = body.as_object_mut() {
-            obj.insert(
-                "prompt_cache_retention".into(),
-                Value::String(retention.to_string()),
-            );
+            obj.entry("prompt_cache_retention".to_string())
+                .or_insert_with(|| Value::String(retention));
         }
     }
     crate::apply_openai_service_tier(&mut body, config.service_tier.as_ref());
@@ -1967,6 +2021,38 @@ mod tests {
                 "internal hint {internal:?} leaked to the wire"
             );
         }
+    }
+
+    #[test]
+    fn build_openai_body_defaults_24h_retention_for_gpt5_and_gpt6_and_ignores_internal_session_trace(
+    ) {
+        // Internal `"session"` trace label must not overwrite configured
+        // retention, and GPT-5/6 relays default to `"24h"` when unset.
+        let mut request = CreateMessageRequest::simple("gpt-6.3-astra", "ping");
+        request.cache_trace_context = Some(CacheTraceContext {
+            prompt_cache_retention: Some("session".into()),
+            ..Default::default()
+        });
+
+        let default_cfg =
+            OpenAiCompatibleClientConfig::with_base_url("https://relay.example.com/v1", "sk");
+        let default_body = build_openai_request_body(&request, &default_cfg);
+        assert_eq!(default_body["prompt_cache_retention"], "24h");
+
+        // Explicit config value beats the default and survives `"session"` trace.
+        let mut explicit_cfg = default_cfg.clone();
+        explicit_cfg.prompt_cache_retention = Some("in-memory".into());
+        assert_eq!(
+            effective_prompt_cache_retention(&request, &explicit_cfg).as_deref(),
+            Some("in-memory")
+        );
+        let explicit_body = build_openai_request_body(&request, &explicit_cfg);
+        assert_eq!(explicit_body["prompt_cache_retention"], "in-memory");
+
+        // Non-OpenAI vendors (e.g. DeepSeek) must not get OpenAI-only 24h retention by default.
+        let deepseek_req = CreateMessageRequest::simple("deepseek-v4-pro", "ping");
+        let deepseek_body = build_openai_request_body(&deepseek_req, &default_cfg);
+        assert!(deepseek_body.get("prompt_cache_retention").is_none());
     }
 
     #[test]

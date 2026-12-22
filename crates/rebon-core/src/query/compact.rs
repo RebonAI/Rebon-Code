@@ -56,7 +56,10 @@ pub(super) fn hard_context_guard_target(
         .max(handle.budget.output_token_reserve())
         .max(rebon_api::FLOOR_OUTPUT_TOKENS);
     let input_budget = handle.budget.context_window().saturating_sub(reserve);
-    let target = input_budget.saturating_mul(HARD_CONTEXT_GUARD_PCT) / 100;
+    let mut target = input_budget.saturating_mul(HARD_CONTEXT_GUARD_PCT) / 100;
+    if let Some(cap) = handle.budget.auto_compact_hard_cap() {
+        target = target.min(cap);
+    }
     Some(target.max(MIN_CONTEXT_BUDGET_TOKENS))
 }
 

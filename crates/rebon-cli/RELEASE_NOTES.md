@@ -8,6 +8,13 @@ Each section is a `## <version>` heading followed by one to four `- ` items.
 Keep every item within 36 columns: that is the narrowest the banner's notes
 column gets, and a longer line is cut off.
 
+## 1.37.0
+
+- Append-only history for cache hits
+- Auto-compact below 272k cost tier
+- Truncate big outputs to temp logs
+- Lean classifier & folded tool UI
+
 ## 1.36.1
 
 - Minimal reuses tools across turns

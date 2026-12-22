@@ -18,7 +18,7 @@ pub mod prompt;
 
 use crate::command_sandbox::{self, BinShell, CommandSandbox, PreparedCommand};
 use crate::edit::optional_bool;
-use crate::output_truncation::{finish_shell_streams, tool_output_max_bytes};
+use crate::output_truncation::{finish_shell_streams_with_spill, tool_output_max_bytes};
 use crate::shell_process::ShellOutputEncoding;
 use crate::{Tool, ToolContext};
 use async_trait::async_trait;
@@ -261,7 +261,8 @@ impl Tool for PowerShellTool {
         // doesn't flood the transcript. Live progress already streamed
         // the untruncated output to the user.
         let max_bytes = tool_output_max_bytes();
-        let (stdout, stderr, stream_order) = finish_shell_streams(&run.lines, max_bytes);
+        let (stdout, stderr, stream_order) =
+            finish_shell_streams_with_spill(&run.lines, max_bytes, context.tool_use_id());
         let mut result = json!({
             "stdout": stdout,
             "stderr": stderr,
