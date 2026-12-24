@@ -31,7 +31,10 @@ impl Tool for SaveMemoryTool {
          Use this for explicit durable preferences, feedback, project context, or references that should survive future sessions. \
          Do not use it for transient task state, scratchpad notes, worker progress, session state, or coordinator bookkeeping, \
          nor for what the repository already records (code patterns, git history and recent fixes, repair recipes, REBON.md content), even when asked. \
-         Storage `scope` is only `user` or `repo`; content `type` is taxonomy (`user`, `feedback`, `project`, `reference`)."
+         Storage `scope` is only `user` or `repo`; content `type` is taxonomy (`user`, `feedback`, `project`, `reference`). \
+         For a new memory (`action: \"upsert\"`), omit `target_file` (or pass null) — the filename is generated from `type` and `title`, \
+         and an existing memory with the same `title` or `dedupe_key` is updated automatically. \
+         Only pass `target_file` (a bare `.md` filename from MEMORY.md, never a path or `MEMORY.md`) when updating or deleting a specific existing memory file."
     }
 
     fn model_description(&self) -> &str {
@@ -65,38 +68,38 @@ impl Tool for SaveMemoryTool {
                     "description": "Durable storage scope. Only `user` and `repo` are valid. Do not use task/session/coordinator/project as storage scopes; use scope `repo` with type `project` for project memories."
                 },
                 "type": {
-                    "type": "string",
+                    "type": ["string", "null"],
                     "enum": ["user", "feedback", "project", "reference"],
-                    "description": "Required for upsert. Content taxonomy, separate from storage scope."
+                    "description": "Required for upsert; omit or pass null for delete. Content taxonomy, separate from storage scope."
                 },
                 "title": {
-                    "type": "string",
+                    "type": ["string", "null"],
                     "description": "Required for upsert; optional for delete. Human-readable memory title."
                 },
                 "description": {
-                    "type": "string",
-                    "description": "Required for upsert. One-line hook used in the MEMORY.md index."
+                    "type": ["string", "null"],
+                    "description": "Required for upsert; omit or pass null for delete. One-line hook used in the MEMORY.md index."
                 },
                 "content": {
-                    "type": "string",
-                    "description": "Required for upsert. Durable memory body."
+                    "type": ["string", "null"],
+                    "description": "Required for upsert; omit or pass null for delete. Durable memory body."
                 },
                 "source": {
-                    "type": "string",
+                    "type": ["string", "null"],
                     "enum": ["explicit_user_request", "durable_feedback", "coordinator_synthesis", "assistant_inferred", "forget_request"],
                     "description": "Optional source classification for why this memory change is being made."
                 },
                 "reason": {
-                    "type": "string",
+                    "type": ["string", "null"],
                     "description": "Optional rationale explaining why this is durable or why it should be deleted."
                 },
                 "dedupe_key": {
-                    "type": "string",
+                    "type": ["string", "null"],
                     "description": "Optional stable dedupe key. Exact matching frontmatter will update instead of creating a duplicate."
                 },
                 "target_file": {
-                    "type": "string",
-                    "description": "Optional basename-only .md target. No path separators, absolute paths, drive/UNC prefixes, `..`, or MEMORY.md."
+                    "type": ["string", "null"],
+                    "description": "Optional basename-only .md target (no path separators, `..`, or MEMORY.md). Omit or pass null when creating a new memory (filename is auto-generated from `type` and `title`); only set it to an existing filename from MEMORY.md when updating or deleting that specific file."
                 },
                 "project": {
                     "type": ["string", "null"],
@@ -284,7 +287,13 @@ fn optional_string(
     tool: &ToolId,
 ) -> ToolResult<Option<String>> {
     match object.get(field) {
-        Some(Value::String(raw)) => Ok(Some(raw.clone())),
+        Some(Value::String(raw)) => {
+            if raw.trim().is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(raw.clone()))
+            }
+        }
         Some(Value::Null) | None => Ok(None),
         Some(_) => Err(invalid(
             tool,
@@ -313,27 +322,51 @@ const LEAN_DESCRIPTION: &str =
     "Save (`upsert`) or `delete` a durable memory. Call it on your own the moment you learn \
 something lasting, before you go on: scope `user` for what holds in every project (who the user is, how they want \
 you to work), scope `repo` for this project's rules, conventions, decisions and gotchas. Never \
-for task progress or what the repository already records. Upsert needs `type`, `title`, \
-`description` (the one-line MEMORY.md hook), and `content`; delete needs `target_file` or \
-`title`.";
+for task progress or what the repository already records. \
+For `upsert`: pass `type`, `title`, `description` (the one-line MEMORY.md hook), and `content`, \
+and omit `target_file` (or pass null) when creating a new memory — the filename is generated \
+automatically and a matching `title` updates in place. Only pass `target_file` (an existing `.md` \
+basename from MEMORY.md, no path) to update or `delete` a specific existing file; `delete` needs \
+`target_file` or `title`.";
 
 fn lean_schema() -> ToolInputSchema {
     json!({
         "type": "object",
         "properties": {
-            "action": { "type": "string", "enum": ["upsert", "delete"] },
-            "scope": { "type": "string", "enum": ["user", "repo"] },
-            "type": { "type": "string", "enum": ["user", "feedback", "project", "reference"] },
-            "title": { "type": "string" },
-            "description": { "type": "string" },
-            "content": { "type": "string" },
-            "target_file": {
+            "action": {
                 "type": "string",
-                "description": "Basename of an existing .md memory file to update or delete."
+                "enum": ["upsert", "delete"],
+                "description": "`upsert` to create or update a memory, `delete` to remove one."
+            },
+            "scope": {
+                "type": "string",
+                "enum": ["user", "repo"],
+                "description": "`user` (global across projects) or `repo` (this project, or `project`)."
+            },
+            "type": {
+                "type": ["string", "null"],
+                "enum": ["user", "feedback", "project", "reference"],
+                "description": "Required for upsert; omit or pass null for delete."
+            },
+            "title": {
+                "type": ["string", "null"],
+                "description": "Required for upsert; optional for delete. Matching an existing title updates in place."
+            },
+            "description": {
+                "type": ["string", "null"],
+                "description": "Required for upsert. One-line summary shown in MEMORY.md."
+            },
+            "content": {
+                "type": ["string", "null"],
+                "description": "Required for upsert. Full durable memory body."
+            },
+            "target_file": {
+                "type": ["string", "null"],
+                "description": "Optional bare .md filename from MEMORY.md (no path, not MEMORY.md). Omit or pass null to create a new memory; pass an existing filename to update or delete it."
             },
             "project": {
                 "type": ["string", "null"],
-                "description": "Scope repo only: absolute path of another project this memory belongs to."
+                "description": "Scope `repo` only: absolute path of another project this memory belongs to. Omit or pass null for the current project or scope `user`."
             }
         },
         "required": ["action", "scope"],
@@ -543,7 +576,72 @@ mod tests {
             schema["properties"]["project"]["type"],
             json!(["string", "null"])
         );
+        assert_eq!(
+            schema["properties"]["target_file"]["type"],
+            json!(["string", "null"])
+        );
         assert_eq!(schema["required"], json!(["action", "scope"]));
+
+        let lean = lean_schema();
+        for field in [
+            "type",
+            "title",
+            "description",
+            "content",
+            "target_file",
+            "project",
+        ] {
+            assert_eq!(
+                lean["properties"][field]["type"],
+                json!(["string", "null"]),
+                "lean_schema.{field} should be nullable for strict-schema providers"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn strict_schema_null_and_empty_optional_fields_succeed() {
+        use rebon_tool::validation::validate_schema;
+
+        let _env = EnvGuard::new();
+        let context = ToolContext::new().with_cwd("/repo");
+        let mut strict = lean_schema();
+        strict["required"] = json!([
+            "action",
+            "scope",
+            "type",
+            "title",
+            "description",
+            "content",
+            "target_file",
+            "project"
+        ]);
+        let call = json!({
+            "action": "upsert",
+            "scope": "user",
+            "type": "feedback",
+            "title": "Strict Schema Save",
+            "description": "Works under strict schema",
+            "content": "Nullable fields accept null.",
+            "target_file": null,
+            "project": null
+        });
+        validate_schema(SAVE_MEMORY_TOOL_NAME, &strict, &call).unwrap();
+        let saved = SaveMemoryTool.call(call, &context).await.unwrap();
+        assert_eq!(saved["status"], "created");
+
+        let empty_strings = json!({
+            "action": "upsert",
+            "scope": "user",
+            "type": "feedback",
+            "title": "Empty Optional Strings",
+            "description": "Empty optional fields are treated as omitted",
+            "content": "Still works.",
+            "target_file": "",
+            "project": ""
+        });
+        let saved = SaveMemoryTool.call(empty_strings, &context).await.unwrap();
+        assert_eq!(saved["status"], "created");
     }
 
     /// User memory is keyed by the config home, so a session with no cwd can

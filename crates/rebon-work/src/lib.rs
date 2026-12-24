@@ -164,8 +164,12 @@ pub struct Task {
     pub done_when: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
+    /// Give the worker its own git worktree.
     #[serde(default)]
     pub isolate: bool,
+    /// Run an independent acceptance-check worker after the worker finishes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub verify: bool,
     /// Wait for a person to approve the finished work before marking it done.
     #[serde(default, skip_serializing_if = "is_false")]
     pub require_human_approval: bool,
@@ -343,6 +347,8 @@ pub struct NewTask {
     #[serde(default)]
     pub isolate: bool,
     #[serde(default, skip_serializing_if = "is_false")]
+    pub verify: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub require_human_approval: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub manual_dispatch: bool,
@@ -364,6 +370,7 @@ impl NewTask {
             done_when: self.done_when,
             depends_on: self.depends_on,
             isolate: self.isolate,
+            verify: self.verify,
             require_human_approval: self.require_human_approval,
             manual_dispatch: self.manual_dispatch,
             model_profile: self.model_profile,
@@ -1100,7 +1107,17 @@ fn follow(
     }
     match task.status {
         TaskStatus::Running => match worker {
-            Some(WorkerPhase::Finished) => start_check(task, now_ms, hands, outcome, 1),
+            Some(WorkerPhase::Finished) if task.verify => {
+                start_check(task, now_ms, hands, outcome, 1)
+            }
+            Some(WorkerPhase::Finished) => {
+                let summary = hands
+                    .last_reply(&worker_id)
+                    .as_deref()
+                    .and_then(first_line_summary)
+                    .unwrap_or_default();
+                finish_task(task, now_ms, hands, outcome, &summary, false);
+            }
             Some(WorkerPhase::Failed(error)) => stuck(
                 task,
                 format!("its worker {worker_id} failed: {error}"),
@@ -1127,6 +1144,72 @@ fn follow(
         // Done or stuck, and its worker idle: nothing new.
         _ => {}
     }
+}
+
+fn first_line_summary(reply: &str) -> Option<String> {
+    const MAX_SUMMARY_CHARS: usize = 200;
+    let line = reply.lines().map(str::trim).find(|line| !line.is_empty())?;
+    if line.chars().count() <= MAX_SUMMARY_CHARS {
+        return Some(line.to_string());
+    }
+    let mut clipped: String = line.chars().take(MAX_SUMMARY_CHARS - 1).collect();
+    clipped.push('…');
+    Some(clipped)
+}
+
+/// Settle a task whose work is done — either straight from its worker or after
+/// an independent acceptance check passed.
+fn finish_task(
+    task: &mut Task,
+    now_ms: u64,
+    hands: &mut dyn Hands,
+    outcome: &mut PassOutcome,
+    reason: &str,
+    passed_check: bool,
+) {
+    // Work in a worktree is kept as a commit, which the tasks after it
+    // carry on from.
+    let mut kept = String::new();
+    let mut note = None;
+    if let Some(worktree) = task.worktree.clone() {
+        match hands.freeze(task, &worktree) {
+            Ok(Some(commit)) => {
+                kept = format!(" (committed {commit} in {worktree})");
+                task.worktree_commit = Some(commit);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                let why = format!("its work could not be committed: {error}");
+                kept = format!(" ({why})");
+                note = Some(why);
+            }
+        }
+    }
+    let detail = if reason.is_empty() {
+        String::new()
+    } else {
+        format!(": {reason}")
+    };
+    if task.require_human_approval {
+        let approval_note = note.or_else(|| (!reason.is_empty()).then(|| reason.to_string()));
+        task.set(TaskStatus::AwaitingApproval, approval_note, now_ms);
+        outcome.changed = true;
+        let prefix = if passed_check {
+            "passed its acceptance check and is awaiting human approval"
+        } else {
+            "finished and is awaiting human approval"
+        };
+        notice(outcome, task, format!("{prefix}{detail}{kept}"));
+        return;
+    }
+    task.set(TaskStatus::Done, note, now_ms);
+    outcome.changed = true;
+    let prefix = if passed_check {
+        "is done and passed its acceptance check"
+    } else {
+        "is done"
+    };
+    notice(outcome, task, format!("{prefix}{detail}{kept}"));
 }
 
 /// Start (or start again) the acceptance check of a task whose worker says
@@ -1194,50 +1277,7 @@ fn follow_check(
     });
     task.verifier_job_id = None;
     if verdict.passed {
-        // Work in a worktree is kept as a commit, which the tasks after it
-        // carry on from.
-        let mut kept = String::new();
-        let mut note = None;
-        if let Some(worktree) = task.worktree.clone() {
-            match hands.freeze(task, &worktree) {
-                Ok(Some(commit)) => {
-                    kept = format!(" (committed {commit} in {worktree})");
-                    task.worktree_commit = Some(commit);
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    let why = format!("its work could not be committed: {error}");
-                    kept = format!(" ({why})");
-                    note = Some(why);
-                }
-            }
-        }
-        let evidence = if verdict.reason.is_empty() {
-            String::new()
-        } else {
-            format!(": {}", verdict.reason)
-        };
-        if task.require_human_approval {
-            let approval_note =
-                note.or_else(|| (!verdict.reason.is_empty()).then(|| verdict.reason.clone()));
-            task.set(TaskStatus::AwaitingApproval, approval_note, now_ms);
-            outcome.changed = true;
-            notice(
-                outcome,
-                task,
-                format!(
-                    "passed its acceptance check and is awaiting human approval{evidence}{kept}"
-                ),
-            );
-            return;
-        }
-        task.set(TaskStatus::Done, note, now_ms);
-        outcome.changed = true;
-        notice(
-            outcome,
-            task,
-            format!("is done and passed its acceptance check{evidence}{kept}"),
-        );
+        finish_task(task, now_ms, hands, outcome, &verdict.reason, true);
         return;
     }
     if task.rework_rounds >= MAX_REWORK_ROUNDS {
@@ -1669,11 +1709,18 @@ mod tests {
             done_when: "it is done".into(),
             depends_on: deps.iter().map(|dep| dep.to_string()).collect(),
             isolate: false,
+            verify: false,
             require_human_approval: false,
             manual_dispatch: false,
             model_profile: None,
             worker: None,
         }
+    }
+
+    fn new_verified(id: &str, deps: &[&str]) -> NewTask {
+        let mut task = new(id, deps);
+        task.verify = true;
+        task
     }
 
     fn plan(ledger: &mut Ledger, tasks: Vec<NewTask>, now: u64) {
@@ -1892,11 +1939,70 @@ mod tests {
     }
 
     #[test]
+    fn an_unverified_task_finishes_directly_without_spawning_a_checker() {
+        let mut ledger = Ledger::default();
+        plan(&mut ledger, vec![new("a", &[]), new("b", &["a"])], 1);
+        let mut hands = Fake::default();
+        run_pass(&mut ledger, &[], 2, 1, &mut hands);
+        assert_eq!(hands.launched, ["a"]);
+
+        hands.replies.insert(
+            "w-a".into(),
+            "Fixed the setting and ran tests.\nMore details.".into(),
+        );
+        let mut view = worker("w-a", WorkerPhase::Finished);
+        view.worktree = Some("/wt/a".into());
+        let outcome = run_pass(&mut ledger, &[view], 3, 1, &mut hands);
+        assert!(hands.checks.is_empty(), "no verifier worker spawned");
+        assert_eq!(ledger.tasks["a"].status, TaskStatus::Done);
+        assert_eq!(
+            ledger.tasks["a"].worktree_commit.as_deref(),
+            Some("c0ffee1")
+        );
+        assert_eq!(hands.frozen, ["a@/wt/a"]);
+        assert_eq!(
+            outcome.notices[0].text,
+            "is done: Fixed the setting and ran tests. (committed c0ffee1 in /wt/a)"
+        );
+        assert_eq!(hands.launched, ["a", "b"], "b starts right after a");
+    }
+
+    #[test]
+    fn an_unverified_task_with_human_gate_awaits_approval_without_a_checker() {
+        let mut ledger = Ledger::default();
+        let mut a = new("a", &[]);
+        a.require_human_approval = true;
+        plan(&mut ledger, vec![a], 1);
+        let mut hands = Fake::default();
+        run_pass(&mut ledger, &[], 2, 1, &mut hands);
+        hands
+            .replies
+            .insert("w-a".into(), "Ready for review".into());
+        let outcome = run_pass(
+            &mut ledger,
+            &[worker("w-a", WorkerPhase::Finished)],
+            3,
+            1,
+            &mut hands,
+        );
+        assert!(hands.checks.is_empty());
+        assert_eq!(ledger.tasks["a"].status, TaskStatus::AwaitingApproval);
+        assert_eq!(
+            outcome.notices[0].text,
+            "finished and is awaiting human approval: Ready for review"
+        );
+    }
+
+    #[test]
     fn a_plan_runs_in_dependency_order_within_the_limit_and_each_task_is_checked() {
         let mut ledger = Ledger::default();
         plan(
             &mut ledger,
-            vec![new("a", &[]), new("b", &[]), new("c", &["a", "b"])],
+            vec![
+                new_verified("a", &[]),
+                new_verified("b", &[]),
+                new_verified("c", &["a", "b"]),
+            ],
             1,
         );
         let mut hands = Fake::default();
@@ -1973,10 +2079,10 @@ mod tests {
         plan(
             &mut ledger,
             vec![
-                new("a", &[]),
-                new("b", &["a"]),
-                new("c", &[]),
-                new("d", &["b", "c"]),
+                new_verified("a", &[]),
+                new_verified("b", &["a"]),
+                new_verified("c", &[]),
+                new_verified("d", &["b", "c"]),
             ],
             1,
         );
@@ -2009,7 +2115,11 @@ mod tests {
         let mut ledger = Ledger::default();
         plan(
             &mut ledger,
-            vec![new("a", &[]), new("b", &["a"]), new("c", &["a"])],
+            vec![
+                new_verified("a", &[]),
+                new_verified("b", &["a"]),
+                new_verified("c", &["a"]),
+            ],
             1,
         );
         let mut hands = Fake::default();
@@ -2028,7 +2138,7 @@ mod tests {
     #[test]
     fn a_failed_check_sends_the_work_back_until_the_rounds_run_out() {
         let mut ledger = Ledger::default();
-        plan(&mut ledger, vec![new("a", &[])], 1);
+        plan(&mut ledger, vec![new_verified("a", &[])], 1);
         let mut hands = Fake::default();
         run_pass(&mut ledger, &[], 2, 3, &mut hands);
         let mut now = 3;
@@ -2083,7 +2193,7 @@ mod tests {
     #[test]
     fn a_check_that_gives_no_verdict_runs_again_and_then_the_task_is_stuck() {
         let mut ledger = Ledger::default();
-        plan(&mut ledger, vec![new("a", &[])], 1);
+        plan(&mut ledger, vec![new_verified("a", &[])], 1);
         let mut hands = Fake::default();
         run_pass(&mut ledger, &[], 2, 3, &mut hands);
         run_pass(
@@ -2140,7 +2250,7 @@ mod tests {
             &mut ledger,
             WorkRequest::Bind {
                 router_job_id: Some("r".into()),
-                task: new("a", &[]),
+                task: new_verified("a", &[]),
                 worker_job_id: "w".into(),
                 requested_at_ms: 1,
             },
@@ -2182,7 +2292,7 @@ mod tests {
     /// `view` shows, `fit` the way its session reads.
     fn after_a(view: WorkerView, fit: WorkerFit, b: NewTask) -> (Ledger, Fake) {
         let mut ledger = Ledger::default();
-        plan(&mut ledger, vec![new("a", &[]), b], 1);
+        plan(&mut ledger, vec![new_verified("a", &[]), b], 1);
         let mut hands = Fake::default();
         run_pass(&mut ledger, &[], 2, 3, &mut hands);
         hands.fits.insert("w-a".into(), fit);
@@ -2195,7 +2305,7 @@ mod tests {
     fn the_next_task_on_the_same_ground_goes_to_the_worker_that_knows_it() {
         let mut view = worker("w-a", WorkerPhase::Finished);
         view.worktree = Some("/wt/a".into());
-        let (mut ledger, mut hands) = after_a(view, WorkerFit::Warm, new("b", &["a"]));
+        let (mut ledger, mut hands) = after_a(view, WorkerFit::Warm, new_verified("b", &["a"]));
         assert_eq!(hands.launched, ["a"], "no fresh worker for b");
         assert_eq!(hands.continued, [("b".to_string(), "w-a".to_string())]);
         let b = &ledger.tasks["b"];
@@ -2273,7 +2383,7 @@ mod tests {
     #[test]
     fn a_task_naming_a_worker_waits_for_it_and_then_goes_to_it() {
         let mut ledger = Ledger::default();
-        plan(&mut ledger, vec![new("a", &[])], 1);
+        plan(&mut ledger, vec![new_verified("a", &[])], 1);
         let mut hands = Fake::default();
         hands.fits.insert("w-a".into(), WorkerFit::Warm);
         run_pass(&mut ledger, &[], 2, 3, &mut hands);
@@ -2336,12 +2446,14 @@ mod tests {
         let task: NewTask =
             serde_json::from_str(r#"{"id":"a","title":"t","project":"/p","goal":"g"}"#).unwrap();
         assert_eq!(task.worker, None);
+        assert!(!task.verify);
         let ledger: Ledger = serde_json::from_str(
             r#"{"tasks":{"a":{"id":"a","title":"t","project":"/p","goal":"g","status":"done","createdAtMs":1,"updatedAtMs":1}}}"#,
         )
         .unwrap();
         assert_eq!(ledger.tasks["a"].handed_on_to, None);
         assert_eq!(ledger.tasks["a"].requested_worker, None);
+        assert!(!ledger.tasks["a"].verify);
     }
 
     #[test]
@@ -2398,7 +2510,7 @@ mod tests {
     #[test]
     fn human_approval_gate_holds_downstream_until_approved_or_reworked() {
         let mut ledger = Ledger::default();
-        let mut a = new("a", &[]);
+        let mut a = new_verified("a", &[]);
         a.require_human_approval = true;
         plan(&mut ledger, vec![a, new("b", &["a"])], 1);
         let mut hands = Fake::default();

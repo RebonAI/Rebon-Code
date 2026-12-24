@@ -107,6 +107,8 @@ struct DispatchInput {
     #[serde(default)]
     isolate: bool,
     #[serde(default)]
+    verify: bool,
+    #[serde(default)]
     model_profile: Option<String>,
     #[serde(default)]
     worker: Option<String>,
@@ -128,6 +130,11 @@ impl Tool for DispatchWorkerTool {
          done looks like, what is already known (with ids it can look up), and \
          anything it must not do.\n\
          \n\
+         By default (`verify: false`), the worker checks its own work and \
+         reports back directly without spawning a separate verification worker. \
+         Set `verify: true` (with a checkable `doneWhen`) only when a task is \
+         high-risk or large enough to warrant an independent verifier worker.\n\
+         \n\
          Set `isolate` for a worker that will change code while other work may \
          touch the same checkout; it then works in its own git worktree. Leave \
          it off for research and read-only work. Leave `modelProfile` out \
@@ -137,10 +144,9 @@ impl Tool for DispatchWorkerTool {
          Set `worker` to one of your workers to give it this task as its next \
          turn instead of starting a new one, when its session already knows \
          the ground: follow-up work in the same project or worktree. The task \
-         waits while that worker is busy, and is checked like any other. A \
-         worker idle past its prompt cache has its history compacted as it \
-         resumes; one whose context has grown long is replaced by a fresh \
-         worker on its own."
+         waits while that worker is busy. A worker idle past its prompt cache \
+         has its history compacted as it resumes; one whose context has grown \
+         long is replaced by a fresh worker on its own."
     }
 
     fn input_schema(&self) -> ToolInputSchema {
@@ -166,6 +172,10 @@ impl Tool for DispatchWorkerTool {
                 "isolate": {
                     "type": "boolean",
                     "description": "Work in a git worktree of its own"
+                },
+                "verify": {
+                    "type": "boolean",
+                    "description": "Spawn an independent acceptance-check worker after the worker finishes (default false)"
                 },
                 "modelProfile": {
                     "type": "string",
@@ -222,6 +232,7 @@ impl Tool for DispatchWorkerTool {
                     brief: parsed.brief,
                     done_when: parsed.done_when.unwrap_or_default().trim().to_string(),
                     isolate: parsed.isolate,
+                    verify: parsed.verify,
                     model_profile: trimmed(parsed.model_profile),
                     worker,
                 },
@@ -253,6 +264,8 @@ struct PlannedTaskInput {
     #[serde(default)]
     isolate: bool,
     #[serde(default)]
+    verify: bool,
+    #[serde(default)]
     model_profile: Option<String>,
     #[serde(default)]
     worker: Option<String>,
@@ -280,7 +293,9 @@ impl Tool for PlanTasksTool {
          worker's whole brief: it sees nothing else. `doneWhen` says, checkably, \
          what must hold for the task to be done. Tasks that do not depend on each \
          other run side by side; set `isolate` on a task that changes code while \
-         others may touch the same checkout.\n\
+         others may touch the same checkout. Set `verify: true` only on tasks \
+         that need an independent acceptance-check worker after completion; by \
+         default (`false`) the worker verifies its own result.\n\
          \n\
          A task that depends on one other task alone, on the same ground, goes \
          to that task's worker as its next turn, so the worker keeps what it \
@@ -311,6 +326,7 @@ impl Tool for PlanTasksTool {
                                 "description": "Keys in this plan, or ids of earlier tasks, that must be done first"
                             },
                             "isolate": { "type": "boolean", "description": "Work in a git worktree of its own" },
+                            "verify": { "type": "boolean", "description": "Spawn an independent acceptance-check worker after the worker finishes (default false)" },
                             "modelProfile": { "type": "string", "description": "A model profile such as fast or reasoning; omit for the default" },
                             "worker": { "type": "string", "description": "Id of one of your workers to take it as its next turn; omit to let the supervisor choose" }
                         },
@@ -386,6 +402,7 @@ impl Tool for PlanTasksTool {
                     .filter(|dep| !dep.is_empty())
                     .collect(),
                 isolate: task.isolate,
+                verify: task.verify,
                 model_profile: trimmed(task.model_profile),
                 worker: trimmed(task.worker),
             })
@@ -1054,6 +1071,8 @@ mod tests {
         calls: Mutex<Vec<String>>,
         /// The `worker` each dispatch and planned task asked for.
         workers: Mutex<Vec<Option<String>>>,
+        /// The `verify` flag each dispatch and planned task asked for.
+        verifies: Mutex<Vec<bool>>,
     }
 
     #[async_trait]
@@ -1067,6 +1086,10 @@ mod tests {
                 .lock()
                 .unwrap()
                 .extend(tasks.iter().map(|task| task.worker.clone()));
+            self.verifies
+                .lock()
+                .unwrap()
+                .extend(tasks.iter().map(|task| task.verify));
             self.calls.lock().unwrap().push(format!(
                 "plan {router} {}",
                 tasks
@@ -1092,6 +1115,7 @@ mod tests {
             request: WorkerDispatch,
         ) -> Result<DispatchedWorker, String> {
             self.workers.lock().unwrap().push(request.worker.clone());
+            self.verifies.lock().unwrap().push(request.verify);
             self.calls.lock().unwrap().push(format!(
                 "dispatch {router} {} {} isolate={}",
                 request.project, request.title, request.isolate
@@ -1351,6 +1375,40 @@ mod tests {
                 .await
                 .unwrap()
                 .is_valid()
+        );
+    }
+
+    #[tokio::test]
+    async fn verify_defaults_to_false_and_passes_through_when_requested() {
+        let control = Arc::new(Recorder::default());
+        let ctx = context(control.clone());
+        DispatchWorkerTool
+            .call(
+                json!({"project": "/p", "title": "Quick", "brief": "do it"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        DispatchWorkerTool
+            .call(
+                json!({"project": "/p", "title": "Risky", "brief": "do it", "verify": true}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        PlanTasksTool
+            .call(
+                json!({"tasks": [
+                    {"key": "a", "title": "A", "project": "/p", "goal": "g", "doneWhen": "d"},
+                    {"key": "b", "title": "B", "project": "/p", "goal": "g", "doneWhen": "d", "verify": true}
+                ]}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            *control.verifies.lock().unwrap(),
+            [false, true, false, true]
         );
     }
 

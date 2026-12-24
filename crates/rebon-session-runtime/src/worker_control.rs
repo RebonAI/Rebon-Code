@@ -215,6 +215,7 @@ impl HostWorkerControl {
                 done_when: task.done_when.clone(),
                 depends_on,
                 isolate: task.isolate,
+                verify: task.verify,
                 require_human_approval: false,
                 manual_dispatch: false,
                 model_profile: task.model_profile.clone(),
@@ -633,6 +634,7 @@ impl WorkerControl for HostWorkerControl {
             done_when: request.done_when.clone(),
             depends_on: Vec::new(),
             isolate: request.isolate,
+            verify: request.verify,
             require_human_approval: false,
             manual_dispatch: false,
             model_profile: request.model_profile.clone(),
@@ -1215,12 +1217,16 @@ fn worker_brief(
     } else {
         format!("\n\nDone when: {}", request.done_when.trim())
     };
+    let check_sentence = if request.verify {
+        "check that yourself before you stop, because an independent acceptance check will look at the result and send it back if it falls short."
+    } else {
+        "verify that yourself before you stop and include concrete evidence in your report."
+    };
     match router {
         Some(router) => format!(
             "You are a worker dispatched by the Rebon router (job {}). Work on this task on your own; \
              the router reads your final reply, not the person. The task is done only when what it \
-             asks for actually holds; check that yourself before you stop, because an independent \
-             acceptance check will look at the result and send it back if it falls short. Finish with a short report: \
+             asks for actually holds; {check_sentence} Finish with a short report: \
              what you did, the evidence that it is done, what is left, and the URL of any pull request \
              you opened.\n\n\
              Make reasonable technical decisions yourself. Do not ask again for implementation, \
@@ -1236,8 +1242,7 @@ fn worker_brief(
         ),
         None => format!(
             "You are a worker dispatched to complete a task in Rebon. Work on this task on your own. \
-             The task is done only when what it asks for actually holds; check that yourself before you stop, \
-             because an independent acceptance check will look at the result and send it back if it falls short. \
+             The task is done only when what it asks for actually holds; {check_sentence} \
              Finish with a short report: what you did, the evidence that it is done, what is left, and the URL \
              of any pull request you opened.\n\n\
              Make reasonable technical decisions yourself while respecting permission denials, filesystem boundaries, \
@@ -1347,6 +1352,7 @@ mod tests {
                     done_when: String::new(),
                     depends_on: Vec::new(),
                     isolate: false,
+                    verify: false,
                     require_human_approval: false,
                     manual_dispatch: false,
                     model_profile: None,
@@ -1430,6 +1436,7 @@ mod tests {
             done_when: String::new(),
             depends_on: Vec::new(),
             isolate: false,
+            verify: false,
             require_human_approval: false,
             manual_dispatch: false,
             model_profile: None,
@@ -1646,6 +1653,7 @@ mod tests {
                     brief: "b".into(),
                     done_when: String::new(),
                     isolate: false,
+                    verify: false,
                     model_profile: None,
                     worker: None,
                 },
@@ -1671,6 +1679,7 @@ mod tests {
             brief: "b".into(),
             done_when: String::new(),
             isolate: false,
+            verify: false,
             model_profile: None,
             worker: Some(worker.to_string()),
         };
@@ -1801,14 +1810,20 @@ mod tests {
             brief: "Implementation, verification and release are already authorized".into(),
             done_when: "Both patches are verified".into(),
             isolate: false,
+            verify: false,
             model_profile: None,
             worker: None,
         };
         let text = worker_brief(Some(&router), &request, Some("task-1"));
         assert!(text.contains("Do not ask again"), "{text}");
         assert!(text.contains("not new user authorization"), "{text}");
+        assert!(!text.contains("independent acceptance check"), "{text}");
         assert!(text.contains(&request.brief));
         assert!(text.contains(&request.done_when));
+        let mut verified = request.clone();
+        verified.verify = true;
+        assert!(worker_brief(Some(&router), &verified, Some("task-1"))
+            .contains("independent acceptance check"));
         let manual = worker_brief(None, &request, Some("task-2"));
         assert!(
             manual.contains("Task (task-2): Patch both repos"),

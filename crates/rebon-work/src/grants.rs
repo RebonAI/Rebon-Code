@@ -368,6 +368,7 @@ mod tests {
                 done_when: String::new(),
                 depends_on: Vec::new(),
                 isolate: false,
+                verify: false,
                 require_human_approval: false,
                 manual_dispatch: false,
                 model_profile: None,

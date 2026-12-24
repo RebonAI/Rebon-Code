@@ -181,8 +181,9 @@ pub fn delete_memory(
 
     let target = resolve_delete_target(&memory_dir, &input)?;
     if !target.exists() {
+        let available = format_available_memories(&memory_dir);
         return Err(SaveMemoryError::Validation(format!(
-            "memory file `{}` does not exist",
+            "memory file `{}` does not exist.{available}",
             target.display()
         )));
     }
@@ -222,23 +223,42 @@ fn upsert_memory(
     let index_path = memory_dir.join(ENTRYPOINT_NAME);
 
     let generated_name = format!("{}-{}.md", memory_type.as_str(), slugify(&title));
-    let target_name = match input.target_file.as_deref() {
-        // An update of a memory this scope has. A name it does not have is a
-        // memory from somewhere else — the router read its own memory and
-        // wrote the update into a project's — and writing it here would
-        // leave the real one stale beside a copy.
+    let requested_target = input
+        .target_file
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let target_name = match requested_target {
         Some(raw) => {
             let name = validate_target_file(raw)?;
-            if !memory_dir.join(&name).is_file() {
+            if memory_dir.join(&name).is_file() {
+                name
+            } else if let Some(other_scope) = exists_in_other_scope(cwd, input.scope, &name) {
+                // The file exists in the other scope (e.g. user vs repo): refuse
+                // rather than silently creating a duplicate copy in the wrong scope.
+                let available = format_available_memories(&memory_dir);
                 return Err(SaveMemoryError::Validation(format!(
-                    "`target_file` `{name}` names no memory in {}: it updates a memory this \
-                     scope already has. Read this scope's index for the name, check `scope` and \
-                     `project` are the ones you read it from, or leave `target_file` out to add \
-                     a new memory.",
-                    memory_dir.display()
+                    "`target_file` `{name}` names no memory in {} (it exists in `{}` scope instead). \
+                     Use scope `{}` to update it, or leave `target_file` out to create a new memory here.{available}",
+                    memory_dir.display(),
+                    scope_as_str(other_scope),
+                    scope_as_str(other_scope),
                 )));
+            } else {
+                // Fallback for models that invent a `.md` filename when creating a
+                // new memory: reuse an existing dedupe match if one exists, else
+                // create the new memory under the validated filename.
+                match find_dedupe_match(&memory_dir, input.dedupe_key.as_deref(), &title, &name)? {
+                    DedupeMatch::None => name,
+                    DedupeMatch::One(existing) => existing,
+                    DedupeMatch::Many(matches) => {
+                        return Err(SaveMemoryError::Validation(format!(
+                            "ambiguous duplicate memories matched: {}; provide an existing target_file",
+                            matches.join(", ")
+                        )));
+                    }
+                }
             }
-            name
         }
         None => match find_dedupe_match(
             &memory_dir,
@@ -256,7 +276,7 @@ fn upsert_memory(
             }
         },
     };
-    let dedupe_matched = target_name != generated_name || memory_dir.join(&target_name).exists();
+    let dedupe_matched = memory_dir.join(&target_name).exists();
     let memory_path = memory_dir.join(&target_name);
     ensure_child(&memory_dir, &memory_path)?;
 
@@ -312,7 +332,12 @@ fn resolve_delete_target(
     memory_dir: &Path,
     input: &SaveMemoryRequest,
 ) -> Result<PathBuf, SaveMemoryError> {
-    if let Some(raw) = input.target_file.as_deref() {
+    if let Some(raw) = input
+        .target_file
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return Ok(memory_dir.join(validate_target_file(raw)?));
     }
 
@@ -341,14 +366,66 @@ fn resolve_delete_target(
         "",
     )? {
         DedupeMatch::One(name) => Ok(memory_dir.join(name)),
-        DedupeMatch::None => Err(SaveMemoryError::Validation(
-            "no memory matched delete request".to_string(),
-        )),
+        DedupeMatch::None => {
+            let available = format_available_memories(memory_dir);
+            Err(SaveMemoryError::Validation(format!(
+                "no memory matched delete request.{available}"
+            )))
+        }
         DedupeMatch::Many(matches) => Err(SaveMemoryError::Validation(format!(
             "ambiguous delete matched multiple memories: {}; provide target_file",
             matches.join(", ")
         ))),
     }
+}
+
+/// Checks whether `file_name` already exists in the opposite durable scope
+/// (user vs repo) for the same `cwd`, indicating a likely scope mix-up.
+fn exists_in_other_scope(
+    cwd: Option<&str>,
+    scope: MemoryScope,
+    file_name: &str,
+) -> Option<MemoryScope> {
+    let other = match scope {
+        MemoryScope::User => MemoryScope::Repo,
+        MemoryScope::Repo => MemoryScope::User,
+    };
+    let other_dir = match other {
+        MemoryScope::User => memory_paths::memory_dir_for_scope(MemoryScope::User, None)?,
+        MemoryScope::Repo => memory_paths::memory_dir_for_scope(MemoryScope::Repo, cwd)?,
+    };
+    other_dir.join(file_name).is_file().then_some(other)
+}
+
+/// Lists existing `.md` memory basenames in `memory_dir` (excluding `MEMORY.md`)
+/// so validation errors guide the caller directly to real filenames.
+pub(crate) fn list_memory_files(memory_dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(memory_dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.is_file())
+        .filter_map(|path| path.file_name()?.to_str().map(str::to_string))
+        .filter(|name| !name.eq_ignore_ascii_case(ENTRYPOINT_NAME) && name.ends_with(".md"))
+        .collect();
+    names.sort();
+    names
+}
+
+pub(crate) fn format_available_memories(memory_dir: &Path) -> String {
+    const MAX_LISTED: usize = 10;
+    let names = list_memory_files(memory_dir);
+    if names.is_empty() {
+        return " No memories are saved in this scope yet.".to_string();
+    }
+    let shown: Vec<&str> = names.iter().take(MAX_LISTED).map(String::as_str).collect();
+    let suffix = if names.len() > MAX_LISTED {
+        format!(" (+{} more)", names.len() - MAX_LISTED)
+    } else {
+        String::new()
+    };
+    format!(" Existing memories here: {}{suffix}.", shown.join(", "))
 }
 
 enum DedupeMatch {
@@ -755,6 +832,54 @@ mod tests {
         elsewhere.target_file = Some(name);
         let error = save_memory(Some("/some/project"), elsewhere).unwrap_err();
         assert!(error.to_string().contains("names no memory"), "{error}");
+        assert!(error.to_string().contains("`user` scope"), "{error}");
+    }
+
+    /// When a model passes a brand-new `target_file` basename that exists in
+    /// neither scope, upsert falls back to creating the memory (or updating a
+    /// matching title/dedupe entry) instead of failing the turn.
+    #[test]
+    fn upsert_with_brand_new_target_file_creates_memory_as_fallback() {
+        let env = EnvGuard::new();
+        let mut req = upsert(MemoryScope::Repo, "Verve Browser Redesign");
+        req.memory_type = Some(MemoryContentType::Project);
+        req.dedupe_key = None;
+        req.target_file = Some("verve-browser-redesign.md".to_string());
+
+        let created = save_memory(Some("/some/project"), req).unwrap();
+        assert_eq!(created.status, "created");
+        assert!(!created.dedupe_matched);
+        let path = created.memory_path.unwrap();
+        assert_eq!(path.file_name().unwrap(), "verve-browser-redesign.md");
+        assert!(path.starts_with(env.config_home_path.join("projects")));
+
+        // Updating with the same title and another invented filename reuses the
+        // existing memory instead of duplicating it.
+        let mut second = upsert(MemoryScope::Repo, "Verve Browser Redesign");
+        second.memory_type = Some(MemoryContentType::Project);
+        second.dedupe_key = None;
+        second.target_file = Some("verve-browser-redesign-v2.md".to_string());
+        second.content = Some("Updated plan".to_string());
+        let updated = save_memory(Some("/some/project"), second).unwrap();
+        assert_eq!(updated.status, "updated");
+        assert!(updated.dedupe_matched);
+        assert_eq!(
+            updated.memory_path.unwrap().file_name().unwrap(),
+            "verve-browser-redesign.md"
+        );
+    }
+
+    #[test]
+    fn blank_target_file_is_treated_as_omitted() {
+        let _env = EnvGuard::new();
+        let mut req = upsert(MemoryScope::User, "Blank Target");
+        req.target_file = Some("   ".to_string());
+        let outcome = save_memory(Some("/repo"), req).unwrap();
+        assert_eq!(outcome.status, "created");
+        assert_eq!(
+            outcome.memory_path.unwrap().file_name().unwrap(),
+            "user-blank-target.md"
+        );
     }
 
     /// Titles in Chinese no longer share a file: each names its own, the same

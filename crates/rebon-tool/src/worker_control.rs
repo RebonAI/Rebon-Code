@@ -28,6 +28,8 @@ pub struct WorkerDispatch {
     pub done_when: String,
     /// Give the worker its own git worktree.
     pub isolate: bool,
+    /// Run an independent acceptance-check worker after the worker finishes.
+    pub verify: bool,
     /// A model profile (`fast`, `reasoning`, …) for a task that needs a
     /// lighter or a stronger model than the default.
     pub model_profile: Option<String>,
@@ -61,6 +63,7 @@ pub struct PlannedTask {
     /// Keys of tasks in the same plan, or ids of tasks already planned.
     pub depends_on: Vec<String>,
     pub isolate: bool,
+    pub verify: bool,
     pub model_profile: Option<String>,
     /// One of the router's workers to take it as its next turn.
     pub worker: Option<String>,

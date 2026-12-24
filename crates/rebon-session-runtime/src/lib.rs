@@ -45,7 +45,6 @@ pub mod plugin;
 pub mod project_settings;
 pub mod rebon_config;
 pub mod ripgrep;
-pub mod router_group;
 pub mod router_handoff;
 pub mod session_handoff;
 pub mod task_notification_poller;

@@ -284,7 +284,11 @@ fn build_lean_memory_prompt(
     let save = match options.write_mode() {
         MemoryWriteMode::SaveMemoryTool => {
             "Save or delete memories with SaveMemory (`scope` user or repo); do not edit memory \
-             files by hand."
+             files by hand. To add a new memory, call SaveMemory with `action: \"upsert\"`, \
+             `scope`, `type`, `title`, `description`, and `content`, and omit `target_file` (the \
+             filename is generated automatically and matching `title` updates in place). Only \
+             pass `target_file` (a bare `.md` filename from the MEMORY.md index below, never a \
+             path or `MEMORY.md`) when updating or deleting a specific existing memory."
                 .to_string()
         }
         MemoryWriteMode::ManualFiles => format!(
