@@ -8,6 +8,13 @@ Each section is a `## <version>` heading followed by one to four `- ` items.
 Keep every item within 36 columns: that is the narrowest the banner's notes
 column gets, and a longer line is cut off.
 
+## 1.39.0
+
+- Opt-in verify on router workers
+- Remove legacy router group layer
+- Clearer SaveMemory & ReadMemory
+- Expand $ENV vars in API keys
+
 ## 1.38.1
 
 - Leaner CLI: -43% size, -284 deps
