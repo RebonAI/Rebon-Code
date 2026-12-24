@@ -2869,7 +2869,9 @@ fn resolve_api_key(
                     .join(", ")
             );
         }
-        return Ok((provider.api_key.clone(), None));
+        // Expand `$ENV_VAR` / `${ENV_VAR}` references so providers can keep
+        // secrets in process environment variables instead of on disk.
+        return Ok((resolve_env_value(&provider.api_key), None));
     };
 
     let credentials = read_credentials(config_dir)?;
@@ -12075,5 +12077,34 @@ mod tests {
 
         assert!(status.config_error.is_some());
         assert!(status.should_confirm_reconfiguration());
+    }
+
+    #[test]
+    fn resolve_from_dir_expands_env_var_api_key() {
+        let tmp = TempDir::new().unwrap();
+        std::env::set_var("REBON_TEST_CUSTOM_PROVIDER_KEY", "sk-live-secret");
+        write_config(
+            tmp.path(),
+            r#"{
+                "activeCustomProvider":"env-bare",
+                "customProviders":[
+                    {"name":"env-bare","baseUrl":"https://api.deepseek.com","apiKey":"$REBON_TEST_CUSTOM_PROVIDER_KEY","model":"deepseek-chat"},
+                    {"name":"env-braced","baseUrl":"https://api.deepseek.com","apiKey":"${REBON_TEST_CUSTOM_PROVIDER_KEY}","model":"deepseek-chat"},
+                    {"name":"env-missing","baseUrl":"https://api.deepseek.com","apiKey":"$REBON_TEST_DEFINITELY_UNSET_KEY","model":"deepseek-chat"},
+                    {"name":"literal","baseUrl":"https://api.deepseek.com","apiKey":"sk-literal-value","model":"deepseek-chat"}
+                ]
+            }"#,
+        );
+
+        let bare = resolve_from_dir_with(tmp.path(), Some("env-bare")).unwrap().unwrap();
+        assert_eq!(bare.api_key, "sk-live-secret");
+        let braced = resolve_from_dir_with(tmp.path(), Some("env-braced")).unwrap().unwrap();
+        assert_eq!(braced.api_key, "sk-live-secret");
+        let missing = resolve_from_dir_with(tmp.path(), Some("env-missing")).unwrap().unwrap();
+        assert_eq!(missing.api_key, "");
+        let literal = resolve_from_dir_with(tmp.path(), Some("literal")).unwrap().unwrap();
+        assert_eq!(literal.api_key, "sk-literal-value");
+
+        std::env::remove_var("REBON_TEST_CUSTOM_PROVIDER_KEY");
     }
 }
