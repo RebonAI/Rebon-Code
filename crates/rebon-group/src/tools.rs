@@ -94,7 +94,7 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: GROUP_SEND,
-            description: "Write to your agent group. kind note (default) tells, request asks a member to do something and returns a request id, reply answers a request (name it in re). to is a member's alias, all, or user. Anything sent to a member's alias goes straight into that member's input — queued behind its current turn if it is busy — and starts its turn, so send to one member only what needs it to act or answer, never just to acknowledge or thank; a note to all waits for each member's next turn. When you need the user's answer or decision, send to user with kind request and the complete question so it appears as pending in the group. Do not silently wait in your own session. Sending never waits: continue independent work or end your turn; the user's reply resumes you. Read the answer with group_inbox. Do not repeat an unanswered question. Keep it short — the others read it in their own context.",
+            description: "Write to your agent group. kind: note (default), request (returns a request id; long requests are also saved under handoffs/), or reply (names the request id in re and archives into its handoff doc). to: a member's alias, all, or user. Direct messages to an alias wake that member; notes to all wait for their next turn. When you need user input, send to user with kind=\"request\" and end the turn.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -225,7 +225,9 @@ fn info(ctx: &mut ToolContext<'_>) -> Result<Value> {
         "you": me.alias,
         "members": group.members.iter().map(member_json).collect::<Vec<_>>(),
         "unread": unread,
+        "group_file": ctx.store.group_doc_path(&group.id).display().to_string(),
         "memory_file": ctx.store.memory_path(&group.id).display().to_string(),
+        "handoffs_dir": ctx.store.handoffs_dir(&group.id).display().to_string(),
     }))
 }
 
@@ -316,8 +318,9 @@ fn join(ctx: &mut ToolContext<'_>, args: JoinArgs) -> Result<Value> {
         "you": me.alias,
         "members": group.members.iter().map(member_json).collect::<Vec<_>>(),
         "memory": memory.iter().map(memory_json).collect::<Vec<_>>(),
-        "memory_guide": crate::render::MEMORY_GUIDE,
-        "question_guide": crate::render::QUESTION_GUIDE,
+        "group_file": ctx.store.group_doc_path(&group.id).display().to_string(),
+        "memory_file": ctx.store.memory_path(&group.id).display().to_string(),
+        "handoffs_dir": ctx.store.handoffs_dir(&group.id).display().to_string(),
         "note": FROM_OTHERS,
     }))
 }
@@ -407,18 +410,29 @@ fn inbox(ctx: &mut ToolContext<'_>, args: InboxArgs) -> Result<Value> {
         .inbox(&group.id, &caller.key(), !args.peek.unwrap_or(false))?;
     Ok(json!({
         "group": group.name,
-        "entries": inbox.entries.iter().map(|entry| entry_json(entry, full)).collect::<Vec<_>>(),
+        "group_file": ctx.store.group_doc_path(&group.id).display().to_string(),
+        "entries": inbox
+            .entries
+            .iter()
+            .map(|entry| {
+                let handoff = entry
+                    .id
+                    .as_deref()
+                    .and_then(|id| ctx.store.existing_handoff_doc(&group.id, id));
+                entry_json(entry, full, handoff.as_deref())
+            })
+            .collect::<Vec<_>>(),
         "note": FROM_OTHERS,
     }))
 }
 
-fn entry_json(entry: &Entry, full: bool) -> Value {
+fn entry_json(entry: &Entry, full: bool, handoff_file: Option<&std::path::Path>) -> Value {
     let text = match entry.supersedes.filter(|_| entry.is_retirement()) {
         Some(retired) => format!("Fact #{retired} no longer holds: retired from the memory."),
         None if full => entry.text.clone(),
         None => summarize(&entry.text),
     };
-    json!({
+    let mut obj = json!({
         "seq": entry.seq,
         "from": entry.from,
         "kind": entry.kind.as_str(),
@@ -426,7 +440,11 @@ fn entry_json(entry: &Entry, full: bool) -> Value {
         "id": entry.id,
         "re": entry.re,
         "text": text,
-    })
+    });
+    if let Some(path) = handoff_file {
+        obj["handoff_file"] = json!(path.display().to_string());
+    }
+    obj
 }
 
 /// The first `SUMMARY_CHARS` of a text, on one line, marked when cut.

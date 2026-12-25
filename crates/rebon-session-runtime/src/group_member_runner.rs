@@ -192,7 +192,7 @@ impl GroupMemberRunner {
             seen = last;
             if let Some(reply) = reply {
                 return Ok(outcome(
-                    assign::answer_for_asker(&reply),
+                    assign::answer_for_asker_with_store(&self.store, group_id, &reply),
                     ExternalTaskStatus::Completed,
                 ));
             }
@@ -516,7 +516,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(outcome.status, ExternalTaskStatus::Completed);
-        assert_eq!(outcome.final_text, "two bugs, in refresh()");
+        assert!(
+            outcome.final_text.starts_with("two bugs, in refresh()"),
+            "{}",
+            outcome.final_text
+        );
+        assert!(
+            outcome.final_text.contains("(Handoff:"),
+            "{}",
+            outcome.final_text
+        );
 
         let log = store.entries_after(&group.id, 0).unwrap();
         let request = log
@@ -574,7 +583,16 @@ mod tests {
             .run_task(task("@codex", "s-lead", "write the tests"))
             .await
             .unwrap();
-        assert_eq!(outcome.final_text, "tests written");
+        assert!(
+            outcome.final_text.starts_with("tests written"),
+            "{}",
+            outcome.final_text
+        );
+        assert!(
+            outcome.final_text.contains("(Handoff:"),
+            "{}",
+            outcome.final_text
+        );
         assert_eq!(outcome.acp_session_id.as_deref(), Some("@Bo"));
         assert!(store.spawn_requests(&group.id).unwrap().is_empty());
         let _ = lead;

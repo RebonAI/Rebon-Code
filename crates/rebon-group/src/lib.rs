@@ -40,6 +40,7 @@
 pub mod agents;
 pub mod assign;
 pub mod deliver;
+pub mod handoff_doc;
 pub mod identity;
 pub mod model;
 pub mod render;

@@ -850,3 +850,128 @@ fn a_hand_over_is_refused_when_it_cannot_be_made_whole() {
     assert_eq!(texts(&store, &group.id), before);
     assert!(store.load(&group.id).unwrap().member(&coder).is_some());
 }
+
+#[test]
+fn handoff_docs_are_generated_archived_and_preserved_across_lifecycle() {
+    let (_dir, store, group) = pair();
+    let planner = key("rebon", "s1");
+    let coder = key("claude-code", "c1");
+
+    // GROUP.md is created and reflects members and shared memory.
+    let group_doc = std::fs::read_to_string(store.group_doc_path(&group.id)).unwrap();
+    assert!(group_doc.contains("# Group: refactor"), "{group_doc}");
+    assert!(group_doc.contains("| planner | rebon |"), "{group_doc}");
+    assert!(group_doc.contains("| coder | claude-code |"), "{group_doc}");
+
+    // Short regular request (<= 800 chars) stays inline without a handoff doc.
+    let short_req = store
+        .post_as_user(&group.id, request("coder", "quick status check?"))
+        .unwrap();
+    let short_id = short_req.id.as_deref().unwrap();
+    assert!(store.existing_handoff_doc(&group.id, short_id).is_none());
+
+    // Long regular request (> 800 chars) automatically gets a handoff doc.
+    let long_body = "detailed requirement ".repeat(50).trim().to_string();
+    assert!(long_body.chars().count() > crate::handoff_doc::LONG_MESSAGE_CHARS);
+    let long_req = store
+        .post_as_user(&group.id, request("coder", &long_body))
+        .unwrap();
+    let long_id = long_req.id.as_deref().unwrap();
+    let long_doc_path = store
+        .existing_handoff_doc(&group.id, long_id)
+        .expect("long request should materialize a handoff doc");
+    let long_doc = std::fs::read_to_string(&long_doc_path).unwrap();
+    assert!(long_doc.contains("status: open"), "{long_doc}");
+    assert!(long_doc.contains(&long_body), "{long_doc}");
+
+    // Awaited task always gets a handoff doc regardless of length.
+    let task = store
+        .append_awaited(&group.id, &planner, "coder", "review auth.rs")
+        .unwrap();
+    let task_id = task.id.as_deref().unwrap();
+    let task_doc_path = store
+        .existing_handoff_doc(&group.id, task_id)
+        .expect("awaited task should always have a handoff doc");
+    assert!(std::fs::read_to_string(&task_doc_path)
+        .unwrap()
+        .contains("review auth.rs"));
+
+    // Replying automatically archives the response into ## Result and sets status: done.
+    store
+        .append(
+            &group.id,
+            &coder,
+            Draft {
+                kind: EntryKind::Reply,
+                to: Some("planner".into()),
+                re: Some(task_id.to_string()),
+                supersedes: None,
+                text: "Found 2 issues in refresh()".into(),
+            },
+        )
+        .unwrap();
+    let archived = std::fs::read_to_string(&task_doc_path).unwrap();
+    assert!(archived.contains("status: done"), "{archived}");
+    assert!(
+        archived.contains("Found 2 issues in refresh()"),
+        "{archived}"
+    );
+
+    // If a member already wrote ## Result directly into the handoff file,
+    // replying must preserve that section rather than overwriting it.
+    let manual = long_doc.replace(
+        crate::handoff_doc::RESULT_PLACEHOLDER,
+        "Full manual audit report written directly by coder.",
+    );
+    std::fs::write(&long_doc_path, manual).unwrap();
+    store
+        .append(
+            &group.id,
+            &coder,
+            Draft {
+                kind: EntryKind::Reply,
+                to: Some("user".into()),
+                re: Some(long_id.to_string()),
+                supersedes: None,
+                text: "Blocked: waiting on schema approval".into(),
+            },
+        )
+        .unwrap();
+    let preserved = std::fs::read_to_string(&long_doc_path).unwrap();
+    assert!(preserved.contains("status: blocked"), "{preserved}");
+    assert!(
+        preserved.contains("Full manual audit report written directly by coder."),
+        "{preserved}"
+    );
+    assert!(
+        preserved.contains("### Reply Note (@coder)"),
+        "reply note should be appended without overwriting authored ## Result: {preserved}"
+    );
+
+    // Withdrawing an awaited task marks its handoff doc as withdrawn.
+    let cancelled = store
+        .append_awaited(&group.id, &planner, "coder", "do something later")
+        .unwrap();
+    let cancelled_id = cancelled.id.as_deref().unwrap();
+    let cancelled_doc = store.existing_handoff_doc(&group.id, cancelled_id).unwrap();
+    store.stop_awaiting(&group.id, cancelled_id).unwrap();
+    assert!(std::fs::read_to_string(&cancelled_doc)
+        .unwrap()
+        .contains("status: withdrawn"));
+
+    // Handing over a member creates a handover document and returns its path.
+    let _open_for_handover = store
+        .append(&group.id, &planner, request("coder", "finish migration"))
+        .unwrap();
+    let successor = key("claude-code", "c2");
+    let handed = store.hand_over(&group.id, &coder, &successor).unwrap();
+    let handover_path = handed
+        .handover_doc
+        .expect("hand_over should materialize a handover doc");
+    let handover_text = std::fs::read_to_string(&handover_path).unwrap();
+    assert!(handover_text.contains("kind: handover"), "{handover_text}");
+    assert!(
+        handover_text.contains("finish migration"),
+        "{handover_text}"
+    );
+}

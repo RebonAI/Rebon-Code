@@ -142,7 +142,7 @@ fn agent_replies_alone_do_not_wake_and_guidance_names_the_user_request_path() {
     assert!(render::user_prompt(&group, &[reply]).is_none());
     assert!(render::QUESTION_GUIDE.contains("kind=\"request\""));
     assert!(render::QUESTION_GUIDE.contains("end the turn"));
-    assert!(render::QUESTION_GUIDE.contains("not permission to bypass"));
+    assert!(render::QUESTION_GUIDE.contains("permission prompts"));
 }
 
 #[test]

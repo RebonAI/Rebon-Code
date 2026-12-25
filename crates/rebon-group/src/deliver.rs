@@ -24,6 +24,9 @@
 //! of its own to answer in, so it leaves what would wake the member pending
 //! for the app to type.
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
 use serde_json::{json, Value};
 
 use crate::model::{Delivery, Entry, EntryKind, Group, MemberKey, Via};
@@ -48,6 +51,10 @@ pub struct Pending {
     pub memory: Vec<Entry>,
     /// The newest memory fact looked at: where the memory cursor moves.
     pub memory_through: u64,
+    /// On-disk directory for this group (`<config_home>/groups/<group-id>`).
+    pub group_dir: Option<PathBuf>,
+    /// Existing handoff document paths for entries in this batch (`request_id -> path`).
+    pub handoff_docs: BTreeMap<String, PathBuf>,
 }
 
 impl Pending {
@@ -124,6 +131,19 @@ pub fn pending_with(store: &GroupStore, member: &MemberKey, fresh: bool) -> Opti
         news.sort_by_key(|entry| entry.seq);
         news
     };
+    let group_dir = store
+        .ensure_group_doc(&group.id)
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from))
+        .or_else(|| store.group_dir(&group.id).ok());
+    let mut handoff_docs = BTreeMap::new();
+    for entry in &entries {
+        if let Some(req_id) = entry.id.as_deref() {
+            if let Some(path) = store.existing_handoff_doc(&group.id, req_id) {
+                handoff_docs.insert(req_id.to_string(), path);
+            }
+        }
+    }
     let pending = Pending {
         group,
         alias,
@@ -132,6 +152,8 @@ pub fn pending_with(store: &GroupStore, member: &MemberKey, fresh: bool) -> Opti
         brief,
         memory,
         memory_through,
+        group_dir,
+        handoff_docs,
     };
     if pending.is_empty() && through == cursor.delivered && memory_through == cursor.memory {
         return None;

@@ -83,6 +83,8 @@ pub struct HandOver {
     pub previous: Member,
     /// The requests to the alias still waiting for an answer, oldest first.
     pub open: Vec<Entry>,
+    /// Structured Markdown handover document written under `<group>/handoffs/`.
+    pub handover_doc: Option<PathBuf>,
 }
 
 /// `group.json` plus the bookkeeping only the store reads.
@@ -108,9 +110,103 @@ impl GroupStore {
         self.root.join(id)
     }
 
+    /// The group's directory on disk (`<root>/<id>`), validated against traversal.
+    pub fn group_dir(&self, id: &str) -> Result<PathBuf> {
+        check_id(id)?;
+        Ok(self.dir(id))
+    }
+
     /// The group's memory as a document, for agents that read files.
     pub fn memory_path(&self, id: &str) -> PathBuf {
         self.dir(id).join(MEMORY_FILE)
+    }
+
+    /// The group's live overview document (`GROUP.md`).
+    pub fn group_doc_path(&self, id: &str) -> PathBuf {
+        self.dir(id).join(crate::handoff_doc::GROUP_DOC_FILE)
+    }
+
+    /// Subdirectory holding structured Markdown handoff documents (`handoffs/`).
+    pub fn handoffs_dir(&self, id: &str) -> PathBuf {
+        self.dir(id).join(crate::handoff_doc::HANDOFFS_DIR)
+    }
+
+    /// Expected path for a request's handoff document (`handoffs/<id>.md`),
+    /// returning `None` when `group_id` or `request_id` is invalid.
+    pub fn handoff_doc_path(&self, group_id: &str, request_id: &str) -> Option<PathBuf> {
+        if check_id(group_id).is_err() || !crate::handoff_doc::is_safe_doc_id(request_id) {
+            return None;
+        }
+        Some(self.handoffs_dir(group_id).join(format!("{request_id}.md")))
+    }
+
+    /// Path to `handoffs/<request_id>.md` when that document exists on disk.
+    pub fn existing_handoff_doc(&self, group_id: &str, request_id: &str) -> Option<PathBuf> {
+        let path = self.handoff_doc_path(group_id, request_id)?;
+        path.is_file().then_some(path)
+    }
+
+    /// Ensures `<group>/GROUP.md` exists on disk (migrating older group dirs on demand).
+    pub fn ensure_group_doc(&self, id: &str) -> Result<PathBuf> {
+        check_id(id)?;
+        let path = self.group_doc_path(id);
+        if path.is_file() {
+            return Ok(path);
+        }
+        self.refresh_group_doc(id)?;
+        Ok(path)
+    }
+
+    /// Rebuilds `<group>/GROUP.md` under the group lock.
+    pub(crate) fn refresh_group_doc(&self, id: &str) -> Result<()> {
+        check_id(id)?;
+        self.with_lock(id, || {
+            let dir = self.dir(id);
+            let file = read_group_file(&dir.join(GROUP_FILE))?;
+            sync_group_doc_locked(&dir, &file.group)
+        })
+    }
+
+    /// Writes or updates `<group>/handoffs/<id>.md` for a task / request with
+    /// explicit runtime access and reply channel metadata.
+    pub fn write_task_handoff(
+        &self,
+        group_id: &str,
+        entry: &Entry,
+        access: Option<crate::assign::Access>,
+        reply_via: crate::render::AnswerBy,
+        kind_label: &str,
+    ) -> Result<PathBuf> {
+        check_id(group_id)?;
+        if !entry
+            .id
+            .as_deref()
+            .is_some_and(crate::handoff_doc::is_safe_doc_id)
+        {
+            bail!("entry has no valid request id for a handoff doc");
+        }
+        self.with_lock(group_id, || {
+            let dir = self.dir(group_id);
+            let file = read_group_file(&dir.join(GROUP_FILE))?;
+            sync_group_doc_locked(&dir, &file.group)?;
+            write_task_handoff_locked(&dir, &file.group, entry, access, reply_via, kind_label)
+        })
+    }
+
+    /// Marks an existing handoff document as `withdrawn` when the asker cancels.
+    pub fn mark_handoff_withdrawn(&self, group_id: &str, request_id: &str) -> Result<()> {
+        check_id(group_id)?;
+        if !crate::handoff_doc::is_safe_doc_id(request_id) {
+            return Ok(());
+        }
+        self.with_lock(group_id, || {
+            let dir = self.dir(group_id);
+            mark_handoff_status_locked(
+                &dir,
+                request_id,
+                crate::handoff_doc::HandoffStatus::Withdrawn,
+            )
+        })
     }
 
     /// Starts a group named `name` for the project at `cwd`. A project has
@@ -134,13 +230,16 @@ impl GroupStore {
             warmth: Warmth::default(),
         };
         self.with_lock(&id, || {
+            let dir = self.dir(&id);
             write_json(
-                &self.dir(&id).join(GROUP_FILE),
+                &dir.join(GROUP_FILE),
                 &GroupFile {
                     group: group.clone(),
                     last_seq: 0,
                 },
-            )
+            )?;
+            sync_group_doc_locked(&dir, &group)?;
+            Ok(())
         })?;
         Ok(group)
     }
@@ -225,6 +324,7 @@ impl GroupStore {
             write_json(&path, &file)?;
             let memory = effective_memory(read_log(&dir)?);
             write_text(&dir.join(MEMORY_FILE), &render_memory(&file.group, &memory))?;
+            sync_group_doc_locked(&dir, &file.group)?;
             Ok(file.group)
         })
     }
@@ -315,6 +415,7 @@ impl GroupStore {
                 },
             );
             write_json(&self.dir(id).join(CURSORS_FILE), &cursors)?;
+            sync_group_doc_locked(&self.dir(id), &file.group)?;
             Ok((file.group, Some(entry)))
         })
     }
@@ -364,6 +465,7 @@ impl GroupStore {
             let mut cursors = read_cursors(&dir)?;
             cursors.remove(&key.as_string());
             write_json(&dir.join(CURSORS_FILE), &cursors)?;
+            sync_group_doc_locked(&dir, &file.group)?;
             Ok(Some(entry))
         })
     }
@@ -445,14 +547,52 @@ impl GroupStore {
             );
             write_json(&dir.join(CURSORS_FILE), &cursors)?;
             let log = read_log(&dir)?;
-            let open = open_requests_to(&log, &alias)
+            let open: Vec<Entry> = open_requests_to(&log, &alias)
                 .into_iter()
                 .cloned()
                 .collect();
+            sync_group_doc_locked(&dir, &file.group)?;
+            let mut open_doc_ids = std::collections::HashSet::new();
+            for req in &open {
+                if let Some(req_id) = req.id.as_deref() {
+                    let path = dir
+                        .join(crate::handoff_doc::HANDOFFS_DIR)
+                        .join(format!("{req_id}.md"));
+                    if path.is_file() {
+                        open_doc_ids.insert(req_id.to_string());
+                    } else if req.text.chars().count() > crate::handoff_doc::LONG_MESSAGE_CHARS {
+                        let _ = write_task_handoff_locked(
+                            &dir,
+                            &file.group,
+                            req,
+                            None,
+                            crate::render::AnswerBy::GroupSend,
+                            "request",
+                        );
+                        open_doc_ids.insert(req_id.to_string());
+                    }
+                }
+            }
+            let handover_dir = dir.join(crate::handoff_doc::HANDOFFS_DIR);
+            std::fs::create_dir_all(&handover_dir)
+                .with_context(|| format!("failed to create {}", handover_dir.display()))?;
+            let handover_path =
+                handover_dir.join(crate::handoff_doc::handover_file_name(&alias, joined.seq));
+            let handover_md =
+                crate::handoff_doc::render_handover_doc(&crate::handoff_doc::HandoverDocSpec {
+                    group: &file.group,
+                    previous: &previous,
+                    successor,
+                    open: &open,
+                    open_doc_ids: &open_doc_ids,
+                    created_at_ms: joined.at_ms,
+                });
+            write_text(&handover_path, &handover_md)?;
             Ok(HandOver {
                 group: file.group,
                 previous,
                 open,
+                handover_doc: Some(handover_path),
             })
         })
     }
@@ -531,6 +671,7 @@ impl GroupStore {
             member.session_id = session_id;
             member.alias = alias;
             write_json(&path, &file)?;
+            sync_group_doc_locked(&self.dir(id), &file.group)?;
             Ok(file.group)
         })
     }
@@ -554,12 +695,27 @@ impl GroupStore {
             }
             let entry = self.append_locked(id, &mut file, &sender.alias, draft)?;
             write_json(&path, &file)?;
+            let dir = self.dir(id);
             if entry.kind == EntryKind::Memory {
-                let memory = effective_memory(read_log(&self.dir(id))?);
-                write_text(
-                    &self.dir(id).join(MEMORY_FILE),
-                    &render_memory(&file.group, &memory),
-                )?;
+                let memory = effective_memory(read_log(&dir)?);
+                write_text(&dir.join(MEMORY_FILE), &render_memory(&file.group, &memory))?;
+                sync_group_doc_locked(&dir, &file.group)?;
+            } else if entry.kind == EntryKind::Request
+                && entry.text.chars().count() > crate::handoff_doc::LONG_MESSAGE_CHARS
+            {
+                sync_group_doc_locked(&dir, &file.group)?;
+                let _ = write_task_handoff_locked(
+                    &dir,
+                    &file.group,
+                    &entry,
+                    None,
+                    crate::render::AnswerBy::GroupSend,
+                    "request",
+                );
+            } else if entry.kind == EntryKind::Reply {
+                if let Some(re_id) = entry.re.as_deref() {
+                    let _ = archive_reply_locked(&dir, re_id, &entry.from, &entry.text);
+                }
             }
             Ok(entry)
         })
@@ -618,6 +774,15 @@ impl GroupStore {
             let request = entry.id.clone().expect("a request is given an id");
             awaits.insert(request, sender.alias);
             write_json(&dir.join(AWAITS_FILE), &awaits)?;
+            sync_group_doc_locked(&dir, &file.group)?;
+            let _ = write_task_handoff_locked(
+                &dir,
+                &file.group,
+                &entry,
+                None,
+                crate::render::AnswerBy::GroupSend,
+                "task",
+            );
             Ok(entry)
         })
     }
@@ -641,6 +806,11 @@ impl GroupStore {
             if awaits.remove(request).is_some() {
                 write_json(&dir.join(AWAITS_FILE), &awaits)?;
             }
+            let _ = mark_handoff_status_locked(
+                &dir,
+                request,
+                crate::handoff_doc::HandoffStatus::Withdrawn,
+            );
             Ok(())
         })
     }
@@ -702,6 +872,24 @@ impl GroupStore {
             }
             let entry = self.append_locked(id, &mut file, USER, draft)?;
             write_json(&path, &file)?;
+            let dir = self.dir(id);
+            if entry.kind == EntryKind::Request
+                && entry.text.chars().count() > crate::handoff_doc::LONG_MESSAGE_CHARS
+            {
+                sync_group_doc_locked(&dir, &file.group)?;
+                let _ = write_task_handoff_locked(
+                    &dir,
+                    &file.group,
+                    &entry,
+                    None,
+                    crate::render::AnswerBy::GroupSend,
+                    "request",
+                );
+            } else if entry.kind == EntryKind::Reply {
+                if let Some(re_id) = entry.re.as_deref() {
+                    let _ = archive_reply_locked(&dir, re_id, &entry.from, &entry.text);
+                }
+            }
             Ok(entry)
         })
     }
@@ -753,6 +941,7 @@ impl GroupStore {
             write_json(&path, &file)?;
             let memory = effective_memory(read_log(&dir)?);
             write_text(&dir.join(MEMORY_FILE), &render_memory(&file.group, &memory))?;
+            sync_group_doc_locked(&dir, &file.group)?;
             Ok(entry)
         })
     }
@@ -1219,6 +1408,78 @@ fn write_text(path: &Path, text: &str) -> Result<()> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, text).with_context(|| format!("failed to write {}", tmp.display()))?;
     std::fs::rename(&tmp, path).with_context(|| format!("failed to replace {}", path.display()))
+}
+
+fn sync_group_doc_locked(dir: &Path, group: &Group) -> Result<()> {
+    let memory_count = effective_memory(read_log(dir)?).len();
+    let main = std::fs::read(dir.join("main.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<MemberKey>(&bytes).ok())
+        .filter(|key| group.member(key).is_some());
+    let md = crate::handoff_doc::render_group_doc(group, memory_count, main.as_ref());
+    write_text(&dir.join(crate::handoff_doc::GROUP_DOC_FILE), &md)
+}
+
+fn write_task_handoff_locked(
+    dir: &Path,
+    group: &Group,
+    entry: &Entry,
+    access: Option<crate::assign::Access>,
+    reply_via: crate::render::AnswerBy,
+    kind_label: &str,
+) -> Result<PathBuf> {
+    let Some(id) = entry
+        .id
+        .as_deref()
+        .filter(|id| crate::handoff_doc::is_safe_doc_id(id))
+    else {
+        bail!("cannot write handoff doc without a valid request id");
+    };
+    let handoffs = dir.join(crate::handoff_doc::HANDOFFS_DIR);
+    std::fs::create_dir_all(&handoffs)
+        .with_context(|| format!("failed to create {}", handoffs.display()))?;
+    let path = handoffs.join(format!("{id}.md"));
+    let md = crate::handoff_doc::render_task_handoff(&crate::handoff_doc::TaskHandoffSpec {
+        group,
+        entry,
+        access,
+        reply_via,
+        kind_label,
+    });
+    write_text(&path, &md)?;
+    Ok(path)
+}
+
+fn archive_reply_locked(dir: &Path, request_id: &str, from: &str, reply_text: &str) -> Result<()> {
+    if !crate::handoff_doc::is_safe_doc_id(request_id) {
+        return Ok(());
+    }
+    let path = dir
+        .join(crate::handoff_doc::HANDOFFS_DIR)
+        .join(format!("{request_id}.md"));
+    let Ok(existing) = std::fs::read_to_string(&path) else {
+        return Ok(());
+    };
+    let updated = crate::handoff_doc::archive_reply_into_doc(&existing, from, reply_text);
+    write_text(&path, &updated)
+}
+
+fn mark_handoff_status_locked(
+    dir: &Path,
+    request_id: &str,
+    status: crate::handoff_doc::HandoffStatus,
+) -> Result<()> {
+    if !crate::handoff_doc::is_safe_doc_id(request_id) {
+        return Ok(());
+    }
+    let path = dir
+        .join(crate::handoff_doc::HANDOFFS_DIR)
+        .join(format!("{request_id}.md"));
+    let Ok(existing) = std::fs::read_to_string(&path) else {
+        return Ok(());
+    };
+    let updated = crate::handoff_doc::update_handoff_status(&existing, status);
+    write_text(&path, &updated)
 }
 
 pub(crate) fn now_ms() -> u64 {

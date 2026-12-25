@@ -108,6 +108,7 @@ pub fn spawnable_agent(name: &str) -> Option<&'static str> {
 /// `-code` or `-agent` ending (`@qwen` for `qwen-code`, `@pi` for
 /// `pi-acp`), needs no entry here.
 const ACP_ALIASES: &[(&str, &str)] = &[
+    ("agy", "antigravity"),
     ("copilot", "github-copilot-cli"),
     ("droid", "factory-droid"),
     ("vibe", "mistral-vibe"),
@@ -140,43 +141,28 @@ fn stem(folded: &str) -> &str {
     stem
 }
 
-/// Google Antigravity's provider allows no client in front of its own CLI,
-/// so Rebon never starts it as a member, by any name.
-fn is_antigravity(folded: &str) -> bool {
-    folded.contains("antigravity") || folded == "agy"
-}
-
 /// The ACP agent among `declared` (the `acpAgents` ids in Rebon's config)
 /// that `name` names: its id, an alias of it ([`ACP_ALIASES`]), or its id
 /// without an ending ([`ACP_ID_ENDINGS`]). `None` when it names none of
-/// them; an error for Google Antigravity, or a name two of them answer to.
+/// them; an error when a name two of them answer to.
 pub fn acp_agent_named<'a>(name: &str, declared: &'a [String]) -> Result<Option<&'a str>> {
     let folded = fold(name);
-    let antigravity = || {
-        anyhow::anyhow!(
-            "Rebon does not start Google Antigravity as a member: its provider allows only \
-             its own CLI"
-        )
-    };
     if folded.is_empty() {
         return Ok(None);
     }
-    if is_antigravity(&folded) {
-        return Err(antigravity());
-    }
     let by_id = |id: &str| declared.iter().find(|declared| fold(declared) == fold(id));
-    let found = by_id(&folded).or_else(|| {
-        ACP_ALIASES
-            .iter()
-            .find(|(alias, _)| *alias == folded)
-            .and_then(|(_, id)| by_id(id))
-    });
+    let alias_target = ACP_ALIASES
+        .iter()
+        .find(|(alias, _)| *alias == folded)
+        .map(|(_, id)| *id);
+    let found = by_id(&folded).or_else(|| alias_target.and_then(by_id));
     let found = match found {
         Some(id) => Some(id),
         None => {
+            let lookup = alias_target.map(fold).unwrap_or(folded);
             let stemmed: Vec<&String> = declared
                 .iter()
-                .filter(|id| stem(&fold(id)) == stem(&folded))
+                .filter(|id| stem(&fold(id)) == stem(&lookup))
                 .collect();
             match stemmed.as_slice() {
                 [] => None,
@@ -192,15 +178,11 @@ pub fn acp_agent_named<'a>(name: &str, declared: &'a [String]) -> Result<Option<
             }
         }
     };
-    match found {
-        Some(id) if is_antigravity(&fold(id)) => Err(antigravity()),
-        found => Ok(found.map(String::as_str)),
-    }
+    Ok(found.map(String::as_str))
 }
 
 /// What a new member can be, as an asker names it: `@rebon`,
-/// `@claudecode`, `@codex`, and each ACP agent in `declared` but Google
-/// Antigravity.
+/// `@claudecode`, `@codex`, and each ACP agent in `declared`.
 pub fn new_member_names(declared: &[String]) -> Vec<String> {
     ["@rebon", "@claudecode", "@codex"]
         .into_iter()
@@ -210,13 +192,9 @@ pub fn new_member_names(declared: &[String]) -> Vec<String> {
 }
 
 /// The ACP agents among `declared` a new member can run on, as an asker
-/// names them (`@gemini`): all but Google Antigravity.
+/// names them (`@gemini`).
 pub fn acp_member_names(declared: &[String]) -> Vec<String> {
-    declared
-        .iter()
-        .filter(|id| !is_antigravity(&fold(id)))
-        .map(|id| format!("@{id}"))
-        .collect()
+    declared.iter().map(|id| format!("@{id}")).collect()
 }
 
 /// A member's request that the app start a new member on `task`.
@@ -449,7 +427,9 @@ impl GroupStore {
         if group.member(key).is_none() {
             bail!("the main agent is one of the group's members");
         }
-        write_json(&self.root().join(group_id).join(MAIN_FILE), key)
+        write_json(&self.root().join(group_id).join(MAIN_FILE), key)?;
+        let _ = self.refresh_group_doc(group_id);
+        Ok(())
     }
 
     /// The group's main agent, while it is still a member.
@@ -466,7 +446,10 @@ impl GroupStore {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 Err(error).context("failed to clear the main agent")
             }
-            _ => Ok(()),
+            _ => {
+                let _ = self.refresh_group_doc(group_id);
+                Ok(())
+            }
         }
     }
 
@@ -615,6 +598,47 @@ pub fn answer_for_asker(reply: &crate::model::Entry) -> String {
         cut.trim_end(),
         reply.re.as_deref().unwrap_or("the request")
     )
+}
+
+/// Reply returned to the asking agent, backed by `<group>/handoffs/<re>.md`
+/// when a handoff document exists.
+///
+/// - If the member wrote directly into `## Result` and sent only a brief reply
+///   (or empty summary), surfaces the authored result summary and points to the
+///   handoff document path.
+/// - Never blindly loses long answers: truncates only the inline preview to
+///   [`ANSWER_CHARS`] and includes the exact handoff file path for full details.
+pub fn answer_for_asker_with_store(
+    store: &GroupStore,
+    group_id: &str,
+    reply: &crate::model::Entry,
+) -> String {
+    let doc_path = reply
+        .re
+        .as_deref()
+        .and_then(|re_id| store.existing_handoff_doc(group_id, re_id));
+    let Some(path) = doc_path else {
+        return answer_for_asker(reply);
+    };
+    let reply_text = reply.text.trim();
+    let authored = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|doc| crate::handoff_doc::member_wrote_result(&doc));
+    let body = if reply_text.is_empty() {
+        authored.unwrap_or_default()
+    } else {
+        reply_text.to_string()
+    };
+    if body.chars().count() <= ANSWER_CHARS {
+        format!("{body}\n\n(Handoff: {})", path.display())
+    } else {
+        let cut: String = body.chars().take(ANSWER_CHARS).collect();
+        format!(
+            "{}…\n\n(Full result archived in handoff: {})",
+            cut.trim_end(),
+            path.display()
+        )
+    }
 }
 
 /// Where a [`Handed::Spawning`] request stands.
@@ -1027,41 +1051,52 @@ mod tests {
         let id = request.id.clone().unwrap();
         let group = store.load(&group.id).unwrap();
         let text = crate::render::task_prompt(&group, "Ada", &request, None, AnswerBy::GroupSend);
-        assert!(text.contains("You are Ada"), "{text}");
-        assert!(text.contains(&format!("Lead asks you ({id})")), "{text}");
+        assert!(text.contains("@Ada"), "{text}");
+        assert!(text.contains(&format!("Task {id} from Lead")), "{text}");
         assert!(
             text.contains("Review auth.rs:\n- refresh()\n- login()"),
             "{text}"
         );
-        assert!(text.contains(&format!("re {id}, to Lead")), "{text}");
+        assert!(
+            text.contains(&format!("re=\"{id}\", to=\"Lead\"")),
+            "{text}"
+        );
 
         let by_message =
             crate::render::task_prompt(&group, "Ada", &request, None, AnswerBy::LastMessage);
         assert!(
-            by_message.contains("Your last message is your answer"),
+            by_message.contains("final reply is archived"),
             "{by_message}"
         );
         assert!(
             !by_message.contains("group_send") && !by_message.contains("group_inbox"),
             "a member with no group tools is not sent to them: {by_message}"
         );
-        assert!(by_message.contains("`Blocked:`"), "the same answer form");
 
         let long = "x".repeat(crate::render::TASK_CHARS + 10);
         let request = store
             .append_awaited(&group.id, &lead, "Ada", &long)
             .unwrap();
+        let handoff = store
+            .existing_handoff_doc(&group.id, request.id.as_deref().unwrap())
+            .expect("append_awaited creates a handoff doc");
+        let handoff_md = std::fs::read_to_string(&handoff).unwrap();
+        assert!(
+            handoff_md.contains(&long),
+            "handoff doc preserves full text"
+        );
+
         let text = crate::render::task_prompt(&group, "Ada", &request, None, AnswerBy::GroupSend);
         assert!(
-            text.contains("read it whole with group_inbox"),
-            "a long task is cut"
+            text.contains("Full task in group_inbox"),
+            "fallback without handoff path cuts a long task"
         );
         assert!(text.chars().count() < crate::render::TASK_CHARS + 1000);
         let whole =
             crate::render::task_prompt(&group, "Ada", &request, None, AnswerBy::LastMessage);
         assert!(
             whole.contains(&long),
-            "handed whole where it cannot be read again"
+            "fallback without handoff path hands whole where it cannot read inbox"
         );
     }
 
@@ -1341,17 +1376,81 @@ mod tests {
         let text =
             crate::render::last_message_prompt(&group, "Ada", std::slice::from_ref(&request))
                 .unwrap();
-        assert!(text.contains("You are Ada"), "{text}");
+        assert!(text.contains("@Ada"), "{text}");
         assert!(
             text.contains(&format!(
-                "Lead asks you ({}):\n\n{}",
+                "Lead asks ({}):\n\n{}",
                 request.id.as_deref().unwrap(),
                 long.trim()
             )),
-            "whole, not a summary line: {text}"
+            "fallback without handoff docs hands text whole: {text}"
         );
-        assert!(text.contains("Your last message is your answer"), "{text}");
         assert!(!text.contains("group_inbox") && !text.contains("group_send"));
+        assert!(!text.contains("Add at most 4 short lines"), "{text}");
+
+        // With handoff docs, the ACP wake is a compact pointer instead of a huge prompt.
+        let req_id = request.id.clone().unwrap();
+        let mut docs = std::collections::BTreeMap::new();
+        docs.insert(
+            req_id.clone(),
+            store.existing_handoff_doc(&group.id, &req_id).unwrap(),
+        );
+        let pointer = crate::render::last_message_prompt_with_handoffs(
+            &group,
+            "Ada",
+            std::slice::from_ref(&request),
+            &docs,
+            store.group_dir(&group.id).ok().as_deref(),
+        )
+        .unwrap();
+        assert!(pointer.contains("Handoff:"), "{pointer}");
+        assert!(pointer.contains("GROUP.md"), "{pointer}");
+        assert!(!pointer.contains("detail detail"), "{pointer}");
+
+        // Replying archives the full answer into the handoff document and returns a path.
+        let replies = answer_with_turn(
+            &store,
+            &MemberKey {
+                agent: "rebon".into(),
+                session_id: "s-ada".into(),
+            },
+            &"finding ".repeat(300),
+        );
+        // Not delivered yet -> nothing answered; mark delivered then answer.
+        assert!(replies.unwrap().is_empty());
+        store
+            .mark_delivered(
+                &group.id,
+                &MemberKey {
+                    agent: "rebon".into(),
+                    session_id: "s-ada".into(),
+                },
+                request.seq,
+            )
+            .unwrap();
+        let replies = answer_with_turn(
+            &store,
+            &MemberKey {
+                agent: "rebon".into(),
+                session_id: "s-ada".into(),
+            },
+            &"finding ".repeat(300),
+        )
+        .unwrap();
+        assert_eq!(replies.len(), 1);
+        let for_asker = answer_for_asker_with_store(&store, &group.id, &replies[0]);
+        assert!(
+            for_asker.contains("Full result archived in handoff:"),
+            "{for_asker}"
+        );
+        let doc_text =
+            std::fs::read_to_string(store.existing_handoff_doc(&group.id, &req_id).unwrap())
+                .unwrap();
+        assert!(doc_text.contains("status: done\n"), "{doc_text}");
+        assert!(
+            doc_text.contains(&"finding ".repeat(300).trim()),
+            "{doc_text}"
+        );
 
         let note = crate::model::Entry {
             kind: EntryKind::Memory,
@@ -1396,28 +1495,33 @@ mod tests {
     }
 
     #[test]
-    fn google_antigravity_is_never_a_member() {
+    fn google_antigravity_answers_to_its_id_or_agy_alias() {
         let declared = ids(&["antigravity-acp", "gemini"]);
-        for name in [
-            "antigravity",
-            "@antigravity-acp",
-            "agy",
-            "Google Antigravity",
-        ] {
-            let error = acp_agent_named(name, &declared).unwrap_err();
-            assert!(
-                format!("{error}").contains("Antigravity"),
-                "{name}: {error}"
+        for name in ["antigravity", "@antigravity-acp", "agy", "@agy"] {
+            assert_eq!(
+                acp_agent_named(name, &declared).unwrap(),
+                Some("antigravity-acp"),
+                "{name}"
             );
         }
-        assert!(
-            acp_agent_named("agy", &[]).is_err(),
-            "refused whether or not it is declared"
+        assert_eq!(
+            acp_agent_named("agy", &ids(&["antigravity"])).unwrap(),
+            Some("antigravity")
+        );
+        assert_eq!(
+            acp_agent_named("agy", &[]).unwrap(),
+            None,
+            "undeclared alias is simply absent"
         );
         assert_eq!(
             new_member_names(&declared),
-            ["@rebon", "@claudecode", "@codex", "@gemini"],
-            "never offered"
+            [
+                "@rebon",
+                "@claudecode",
+                "@codex",
+                "@antigravity-acp",
+                "@gemini"
+            ],
         );
     }
 
@@ -1483,19 +1587,19 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(codex, Handed::Spawning { ref agent, .. } if agent == AgentKind::CODEX));
-        let error = hand_on(
+        let agy = hand_on(
             &store,
             &group.id,
             &lead,
             &Assignment {
                 to: "@agy",
                 task: "x",
-                acp_agents: &declared,
+                acp_agents: &ids(&["antigravity", "qwen-code"]),
                 ..Assignment::default()
             },
         )
-        .unwrap_err();
-        assert!(format!("{error}").contains("Antigravity"), "{error}");
+        .unwrap();
+        assert!(matches!(agy, Handed::Spawning { ref agent, .. } if agent == "antigravity"));
         let error = hand_on(
             &store,
             &group.id,
