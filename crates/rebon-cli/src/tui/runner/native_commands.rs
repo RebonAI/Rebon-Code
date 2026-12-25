@@ -1273,8 +1273,22 @@ fn run_compact(cx: Cx<'_>, command: &str) -> Option<bool> {
 /// behavior.
 fn run_effort(cx: Cx<'_>, command: &str) -> Option<bool> {
     let result = parse_effort_command(command)?;
-    let (app, session, ..) = cx.split();
+    let (app, session, handle, ..) = cx.split();
     accept(app, session, command);
+    if session.remote_background_attachment.is_none()
+        && crate::acp_subagent_pool::is_acp_backend(
+            session
+                .engine_half
+                .runtime
+                .session_agents
+                .current_backend()
+                .as_ref(),
+        )
+    {
+        handle_local_acp_effort_command(app, session, handle, command, result);
+        app.follow_transcript_tail = true;
+        return Some(false);
+    }
     if matches!(&result, EffortCommand::Show) {
         let level = app.effort_level.map(|level| level.as_str()).unwrap_or("");
         push_dialog(
@@ -1293,6 +1307,12 @@ fn run_effort(cx: Cx<'_>, command: &str) -> Option<bool> {
             session,
             "effort",
             level.as_str(),
+        ) {
+            return Some(false);
+        }
+    } else if matches!(&result, EffortCommand::Auto) {
+        if super::remote_session_option::route_session_option_to_owner(
+            app, session, "effort", "auto",
         ) {
             return Some(false);
         }
@@ -1653,6 +1673,21 @@ fn run_model(cx: Cx<'_>, command: &str) -> Option<bool> {
         .unwrap_or("")
         .trim_start_matches(|c: char| c == ' ' || c == ':')
         .trim();
+    if session.remote_background_attachment.is_none()
+        && crate::acp_subagent_pool::is_acp_backend(
+            session
+                .engine_half
+                .runtime
+                .session_agents
+                .current_backend()
+                .as_ref(),
+        )
+    {
+        accept(app, session, command);
+        handle_local_acp_model_command(app, session, handle, model_args);
+        app.follow_transcript_tail = true;
+        return Some(false);
+    }
     if model_args.is_empty() {
         if let Some(dialog) = open_dialog(ids::dialog::MODEL, DialogArgs::none()) {
             accept(app, session, command);
@@ -1692,6 +1727,242 @@ fn run_model(cx: Cx<'_>, command: &str) -> Option<bool> {
     }
     app.follow_transcript_tail = true;
     Some(false)
+}
+
+fn handle_local_acp_model_command(
+    app: &mut AppState,
+    session: &TuiEngineSession,
+    handle: &Handle,
+    model_args: &str,
+) {
+    let backend = session.engine_half.runtime.session_agents.current_backend();
+    let options =
+        match handle.block_on(crate::acp_subagent_pool::ensure_session_acp_config_options(
+            backend.as_ref(),
+            &session.session_id,
+            &session.cwd,
+            &session.startup.add_dirs,
+        )) {
+            Ok(options) => options,
+            Err(err) => {
+                command_result(app, true, &err);
+                return;
+            }
+        };
+    let Some(model_opt) =
+        crate::acp_subagent_pool::find_acp_config_option(&options, "model", "model")
+    else {
+        command_result(
+            app,
+            false,
+            &format!(
+                "ACP agent `{}` manages its own model and does not advertise a `model` config option.",
+                backend.name()
+            ),
+        );
+        return;
+    };
+    if model_args.is_empty() || model_args.eq_ignore_ascii_case("list") {
+        let mut lines = vec![format!(
+            "ACP agent `{}` models (current: `{}`):",
+            backend.name(),
+            model_opt.current_value
+        )];
+        for item in &model_opt.options {
+            let marker = if item.value == model_opt.current_value {
+                "*"
+            } else {
+                " "
+            };
+            if item.name.is_empty() || item.name == item.value {
+                lines.push(format!(" {marker} {}", item.value));
+            } else {
+                lines.push(format!(" {marker} {} ({})", item.value, item.name));
+            }
+        }
+        lines.push("Use `/model <value>` to switch.".to_string());
+        command_result(app, false, &lines.join("\n"));
+        return;
+    }
+    let Some(matched) = crate::acp_subagent_pool::match_acp_option_value(model_opt, model_args)
+    else {
+        let available = model_opt
+            .options
+            .iter()
+            .map(|item| item.value.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        command_result(
+            app,
+            true,
+            &format!(
+                "Unknown model `{model_args}` for ACP agent `{}`. Available: {available}",
+                backend.name()
+            ),
+        );
+        return;
+    };
+    match handle.block_on(backend.set_config_option(
+        &session.session_id,
+        &model_opt.id,
+        &matched.value,
+    )) {
+        Ok(_) => {
+            let label = if matched.name.is_empty() || matched.name == matched.value {
+                matched.value.clone()
+            } else {
+                format!("{} ({})", matched.name, matched.value)
+            };
+            command_result(
+                app,
+                false,
+                &format!("Switched ACP agent `{}` model to {label}.", backend.name()),
+            );
+        }
+        Err(err) => {
+            command_result(app, true, &format!("Failed to switch ACP model: {err}"));
+        }
+    }
+}
+
+fn handle_local_acp_effort_command(
+    app: &mut AppState,
+    session: &TuiEngineSession,
+    handle: &Handle,
+    command: &str,
+    effort_cmd: EffortCommand,
+) {
+    let backend = session.engine_half.runtime.session_agents.current_backend();
+    let options =
+        match handle.block_on(crate::acp_subagent_pool::ensure_session_acp_config_options(
+            backend.as_ref(),
+            &session.session_id,
+            &session.cwd,
+            &session.startup.add_dirs,
+        )) {
+            Ok(options) => options,
+            Err(err) => {
+                command_result(app, true, &err);
+                return;
+            }
+        };
+    let Some(thought_opt) = crate::acp_subagent_pool::find_acp_config_option(
+        &options,
+        "thought_level",
+        "thought_level",
+    ) else {
+        command_result(
+            app,
+            false,
+            &format!(
+                "ACP agent `{}` does not advertise a `thought_level` config option.",
+                backend.name()
+            ),
+        );
+        return;
+    };
+    match effort_cmd {
+        EffortCommand::Show => {
+            let choices = thought_opt
+                .options
+                .iter()
+                .map(|item| {
+                    if item.value == thought_opt.current_value {
+                        format!("{}*", item.value)
+                    } else {
+                        item.value.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            inject_local_command_feedback_with_command(
+                app,
+                "effort",
+                command,
+                &format!(
+                    "ACP agent `{}` thought level: {} (available: {choices})",
+                    backend.name(),
+                    thought_opt.current_value
+                ),
+            );
+        }
+        EffortCommand::Set(level) => {
+            let wanted = level.as_str();
+            let matched = crate::acp_subagent_pool::match_acp_option_value(thought_opt, wanted)
+                .or_else(|| {
+                    if wanted.eq_ignore_ascii_case("max") {
+                        crate::acp_subagent_pool::match_acp_option_value(thought_opt, "xhigh")
+                            .or_else(|| {
+                                crate::acp_subagent_pool::match_acp_option_value(
+                                    thought_opt,
+                                    "high",
+                                )
+                            })
+                    } else {
+                        None
+                    }
+                });
+            let Some(matched) = matched else {
+                let available = thought_opt
+                    .options
+                    .iter()
+                    .map(|item| item.value.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                command_result(
+                    app,
+                    true,
+                    &format!(
+                        "ACP agent `{}` does not support thought level `{wanted}`. Available: {available}",
+                        backend.name()
+                    ),
+                );
+                return;
+            };
+            match handle.block_on(backend.set_config_option(
+                &session.session_id,
+                &thought_opt.id,
+                &matched.value,
+            )) {
+                Ok(_) => {
+                    app.effort_level = Some(level);
+                    inject_local_command_feedback_with_command(
+                        app,
+                        "effort",
+                        command,
+                        &format!(
+                            "Switched ACP agent `{}` thought level to {}.",
+                            backend.name(),
+                            matched.value
+                        ),
+                    );
+                }
+                Err(err) => {
+                    command_result(
+                        app,
+                        true,
+                        &format!("Failed to switch ACP thought level: {err}"),
+                    );
+                }
+            }
+        }
+        EffortCommand::Auto => {
+            app.effort_level = None;
+            inject_local_command_feedback_with_command(
+                app,
+                "effort",
+                command,
+                &format!(
+                    "Cleared local effort override; ACP agent `{}` stays on its current thought level ({}).",
+                    backend.name(),
+                    thought_opt.current_value
+                ),
+            );
+        }
+        EffortCommand::Invalid(msg) => {
+            command_result(app, true, &msg);
+        }
+    }
 }
 
 fn run_plugin(cx: Cx<'_>, command: &str) -> Option<bool> {

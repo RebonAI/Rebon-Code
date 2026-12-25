@@ -548,9 +548,12 @@ impl SessionUsageSnapshot {
         self.output_tokens = self
             .output_tokens
             .saturating_add(u64::from(usage.output_tokens));
-        self.cache_read_tokens = self
-            .cache_read_tokens
-            .saturating_add(u64::from(usage.cache_read_input_tokens));
+        let cache_read = if usage.cache_read_input_tokens > 0 {
+            usage.cache_read_input_tokens
+        } else {
+            usage.prompt_cache_hit_tokens
+        };
+        self.cache_read_tokens = self.cache_read_tokens.saturating_add(u64::from(cache_read));
         self.cache_creation_tokens = self
             .cache_creation_tokens
             .saturating_add(u64::from(usage.cache_creation_input_tokens));
@@ -585,6 +588,14 @@ pub struct SessionStatusSnapshot {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// Dynamic config options exposed by the active external ACP agent
+    /// (`model`, `thought_level`, `mode`, …). Empty for Rebon's own engine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(with = "Vec<serde_json::Value>"))]
+    pub acp_config_options: Vec<rebon_types::ConfigOption>,
+    /// Context window size (in tokens) reported by the active external ACP agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_context_window: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_permission: Option<BackgroundPermissionQuerySnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -924,11 +935,47 @@ mod mcp_status_snapshot_tests {
         });
         let snapshot: SessionStatusSnapshot = serde_json::from_value(json).expect("reads");
         assert!(snapshot.mcp.is_none());
+        assert!(snapshot.acp_config_options.is_empty());
+        assert!(snapshot.acp_context_window.is_none());
         let written = serde_json::to_value(&snapshot).expect("writes");
         assert!(
             written.get("mcp").is_none(),
             "nothing to say is left unsaid"
         );
+        assert!(written.get("acpConfigOptions").is_none());
+        assert!(written.get("acpContextWindow").is_none());
+    }
+
+    #[test]
+    fn acp_config_options_and_context_window_round_trip_on_status_snapshot() {
+        let json = serde_json::json!({
+            "jobId": "job-1",
+            "cwd": ".",
+            "status": serde_json::to_value(BackgroundJobStatus::Idle).unwrap(),
+            "busy": false,
+            "turnGeneration": 1,
+            "agent": "antigravity",
+            "acpConfigOptions": [{
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "gemini-4-neon",
+                "options": [{"value": "gemini-4-neon", "name": "Gemini Neon"}]
+            }],
+            "acpContextWindow": 1000000,
+            "updatedAtMs": 1,
+        });
+        let snapshot: SessionStatusSnapshot = serde_json::from_value(json).expect("reads");
+        assert_eq!(snapshot.acp_config_options.len(), 1);
+        assert_eq!(
+            snapshot.acp_config_options[0].current_value,
+            "gemini-4-neon"
+        );
+        assert_eq!(snapshot.acp_context_window, Some(1_000_000));
+        let back: SessionStatusSnapshot =
+            serde_json::from_value(serde_json::to_value(&snapshot).unwrap()).unwrap();
+        assert_eq!(back, snapshot);
     }
 
     #[test]

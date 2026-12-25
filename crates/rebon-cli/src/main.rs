@@ -1193,6 +1193,9 @@ async fn run_headless_command(command: Command) -> anyhow::Result<()> {
             .await
         }
         Command::Group { command } => rebon_mcp_channel::cli::run_group(command),
+        Command::Agent {
+            command: rebon_acp_registry::cli::AgentCommand::Probe(args),
+        } => crate::acp_subagent_pool::probe_acp_agent_cli(&args.id, args.cwd, args.json).await,
         Command::Agent { command } => rebon_acp_registry::cli::run(command).await,
         Command::Permission { command } => rebon_mcp_channel::cli::run_permission(command),
         Command::Plugin { command } => run_plugin_command(command).await,

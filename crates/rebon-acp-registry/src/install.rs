@@ -29,7 +29,7 @@ use crate::{BinaryTarget, Method, RegistryAgent};
 #[derive(Debug, Clone)]
 pub struct Installed {
     pub agent: AcpAgentConfig,
-    /// `binary`, `npm` or `uvx`.
+    /// `local`, `binary`, `npm` or `uvx`.
     pub method: &'static str,
     /// The entry it replaced: an older install of the same agent.
     pub replaced: Option<AcpAgentConfig>,
@@ -99,6 +99,7 @@ pub async fn install(
         .unwrap_or_else(|| crate::default_id(&agent.id));
     check_free(config_dir, &id, agent)?;
     let unpacked_in = match &method {
+        Method::Local { .. } => None,
         Method::Binary(target) => Some(fetch_binary(client, config_dir, agent, target).await?),
         Method::Npm(package) => {
             fetch_package(config_dir, &package.package, npm).await?;
@@ -178,6 +179,7 @@ fn entry(
     unpacked_in: Option<&Path>,
 ) -> Result<AcpAgentConfig> {
     let (command, args, env) = match method {
+        Method::Local { command, args, env } => (command.clone(), args.clone(), env.clone()),
         // The runner by name: it is resolved to the `rebon-verve` beside
         // whichever rebon starts the agent, when it starts it, so an entry
         // written today still works after the app moves or updates.
@@ -630,6 +632,23 @@ mod tests {
         let entry = entry(&fast, "fast-agent", &uvx, None).unwrap();
         assert_eq!(entry.command, "uvx");
         assert_eq!(entry.args, ["fast-agent-acp==0.10.66", "-x"]);
+    }
+
+    #[test]
+    fn a_local_entry_uses_the_installed_cli_and_removal_touches_no_files() {
+        let config = tempfile::tempdir().unwrap();
+        let agy = agents().agent("antigravity-acp").unwrap().clone();
+        let method = crate::choose(&agy, None, |program| program == "agy").unwrap();
+        let built = entry(&agy, "antigravity", &method, None).unwrap();
+        assert_eq!(built.command, "agy");
+        assert_eq!(built.args, ["acp", "--process-per-session"]);
+        assert_eq!(built.display_name.as_deref(), Some("Google Antigravity"));
+        assert_eq!(built.registry.as_ref().unwrap().id, "antigravity-acp");
+
+        commit(config.path(), &built).unwrap();
+        let removed = remove(config.path(), "antigravity").unwrap().unwrap();
+        assert!(removed.deleted.is_none());
+        assert_eq!(removed.agent.command, "agy");
     }
 
     #[test]

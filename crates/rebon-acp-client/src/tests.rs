@@ -57,6 +57,12 @@ pub(crate) struct AgentScript {
     pub hold_prompt_for_steer: bool,
     /// Die (close the pipe) instead of answering the Nth prompt.
     pub die_on_prompt: Option<usize>,
+    /// Advertise Antigravity-style capabilities (`close`,
+    /// `additionalDirectories`, `_meta.antigravity.turnUsage`,
+    /// `configOptions`, `usage` on `session/prompt`, string `rawOutput`).
+    pub antigravity_features: bool,
+    /// Omit `sessionId` from `session/load` response (standard ACP).
+    pub omit_load_session_id: bool,
 }
 
 impl Default for AgentScript {
@@ -72,6 +78,8 @@ impl Default for AgentScript {
             steering_outcome: "injected",
             hold_prompt_for_steer: false,
             die_on_prompt: None,
+            antigravity_features: false,
+            omit_load_session_id: false,
         }
     }
 }
@@ -132,6 +140,79 @@ fn err(id: serde_json::Value, message: &str) -> String {
     .to_string()
 }
 
+fn fake_initialize_reply(id: serde_json::Value, script: &AgentScript) -> String {
+    let mut agent_caps = serde_json::json!({"loadSession": script.load_session});
+    if script.antigravity_features {
+        agent_caps["sessionCapabilities"] = serde_json::json!({
+            "close": {},
+            "additionalDirectories": {},
+        });
+        agent_caps["_meta"] = serde_json::json!({
+            "antigravity": {
+                "tier": true,
+                "systemPrompt": {"append": true},
+                "turnUsage": true
+            }
+        });
+    }
+    let mut result = serde_json::json!({
+        "protocolVersion": 1,
+        "agentCapabilities": agent_caps,
+        "agentInfo": {"name": "fake-agent", "version": "0.0.1"}
+    });
+    if script.steering_supported {
+        // The real adapters put this at the TOP level of
+        // the result, sibling of agentCapabilities.
+        result["_meta"] = serde_json::json!({"steering": {"supported": true}});
+    }
+    ok(id, result)
+}
+
+fn fake_session_new_reply(id: serde_json::Value, script: &AgentScript, session_id: &str) -> String {
+    let mut body = serde_json::json!({"sessionId": session_id});
+    if script.antigravity_features {
+        body["configOptions"] = serde_json::json!([
+            {
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "gemini-4-neon",
+                "options": [
+                    {"value": "gemini-4-neon", "name": "Gemini Neon"},
+                    {"value": "claude-opus-5-5", "name": "Claude Opus"}
+                ]
+            },
+            {
+                "id": "thought_level",
+                "name": "Thought level",
+                "category": "thought_level",
+                "type": "select",
+                "currentValue": "high",
+                "options": [
+                    {"value": "low", "name": "Low"},
+                    {"value": "high", "name": "High"}
+                ]
+            },
+            {
+                "id": "mode",
+                "name": "Mode",
+                "category": "mode",
+                "type": "select",
+                "currentValue": "default",
+                "options": [
+                    {"value": "default", "name": "Default"},
+                    {"value": "plan", "name": "Plan"}
+                ]
+            }
+        ]);
+        body["_meta"] = serde_json::json!({
+            "antigravity": {"tier": {"name": "Pro"}}
+        });
+    }
+    ok(id, body)
+}
+
 /// Serve one connection until the client hangs up.
 async fn serve(mut stream: DuplexStream, script: AgentScript, log: Arc<AgentLog>) {
     let (read_half, mut write_half) = tokio::io::split(&mut stream);
@@ -169,19 +250,7 @@ async fn serve(mut stream: DuplexStream, script: AgentScript, log: Arc<AgentLog>
         log.record(&request.method, &params);
 
         let reply = match request.method.as_str() {
-            "initialize" => {
-                let mut result = serde_json::json!({
-                    "protocolVersion": 1,
-                    "agentCapabilities": {"loadSession": script.load_session},
-                    "agentInfo": {"name": "fake-agent", "version": "0.0.1"}
-                });
-                if script.steering_supported {
-                    // The real adapters put this at the TOP level of
-                    // the result, sibling of agentCapabilities.
-                    result["_meta"] = serde_json::json!({"steering": {"supported": true}});
-                }
-                ok(id, result)
-            }
+            "initialize" => fake_initialize_reply(id, &script),
             "session/new" if script.new_session_fails => err(id, "cwd is not trusted"),
             "session/new" => {
                 let session_id = script
@@ -191,7 +260,7 @@ async fn serve(mut stream: DuplexStream, script: AgentScript, log: Arc<AgentLog>
                     .unwrap_or_else(|| format!("agent-sess-{}", new_sessions + 1));
                 new_sessions += 1;
                 current_session = session_id.clone();
-                ok(id, serde_json::json!({"sessionId": session_id}))
+                fake_session_new_reply(id, &script, &session_id)
             }
             "session/load" => {
                 if script.load_succeeds {
@@ -201,11 +270,33 @@ async fn serve(mut stream: DuplexStream, script: AgentScript, log: Arc<AgentLog>
                         .unwrap_or("agent-sess-loaded")
                         .to_string();
                     current_session = session_id.clone();
-                    ok(id, serde_json::json!({"sessionId": session_id}))
+                    if script.omit_load_session_id {
+                        ok(id, serde_json::json!({}))
+                    } else {
+                        ok(id, serde_json::json!({"sessionId": session_id}))
+                    }
                 } else {
                     err(id, "no such session")
                 }
             }
+            "session/set_config_option" => {
+                let config_id = params["configId"].as_str().unwrap_or("");
+                let value = params["value"].as_str().unwrap_or("");
+                ok(
+                    id,
+                    serde_json::json!({
+                        "configOptions": [{
+                            "id": config_id,
+                            "name": config_id,
+                            "category": config_id,
+                            "type": "select",
+                            "currentValue": value,
+                            "options": [{"value": value, "name": value}]
+                        }]
+                    }),
+                )
+            }
+            "session/close" => ok(id, serde_json::json!({})),
             "session/prompt" => {
                 prompts += 1;
                 if script.die_on_prompt == Some(prompts) {
@@ -236,6 +327,43 @@ async fn serve(mut stream: DuplexStream, script: AgentScript, log: Arc<AgentLog>
                     let _ = write_half.flush().await;
                 }
 
+                if script.antigravity_features {
+                    for update in [
+                        serde_json::json!({
+                            "sessionUpdate": "usage_update",
+                            "used": 1200,
+                            "size": 1000000
+                        }),
+                        serde_json::json!({
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": "tc-read",
+                            "title": "Read file",
+                            "kind": "read",
+                            "status": "in_progress",
+                            "rawInput": {"Path": "README.md"}
+                        }),
+                        serde_json::json!({
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": "tc-read",
+                            "status": "completed",
+                            "rawOutput": "file contents line 1"
+                        }),
+                    ] {
+                        let msg = serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": {
+                                "sessionId": session_id,
+                                "update": update
+                            }
+                        })
+                        .to_string();
+                        let _ = write_half.write_all(msg.as_bytes()).await;
+                        let _ = write_half.write_all(b"\n").await;
+                        let _ = write_half.flush().await;
+                    }
+                }
+
                 if script.ask_permission {
                     let ask = serde_json::json!({
                         "jsonrpc": "2.0",
@@ -243,7 +371,13 @@ async fn serve(mut stream: DuplexStream, script: AgentScript, log: Arc<AgentLog>
                         "method": "session/request_permission",
                         "params": {
                             "sessionId": session_id,
-                            "toolCall": {"toolCallId": "call-1", "title": "Write file", "kind": "edit"},
+                            "toolCall": {
+                                "toolCallId": "call-1",
+                                "name": "write_file",
+                                "title": "Write file",
+                                "kind": "edit",
+                                "rawInput": {"path": "a.rs"}
+                            },
                             "options": [
                                 {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
                                 {"optionId": "deny", "name": "Deny", "kind": "reject_once"}
@@ -254,11 +388,15 @@ async fn serve(mut stream: DuplexStream, script: AgentScript, log: Arc<AgentLog>
                     let _ = write_half.write_all(ask.as_bytes()).await;
                     let _ = write_half.write_all(b"\n").await;
                     let _ = write_half.flush().await;
-                    // Wait for the client's answer before finishing.
+                    // Wait for the client's answer before finishing and record its exact wire body.
                     while let Ok(Some(line)) = lines.next_line().await {
-                        if let Ok(JsonRpcMessage::Response(_)) =
+                        if let Ok(JsonRpcMessage::Response(response)) =
                             JsonRpcMessage::from_bytes(line.as_bytes())
                         {
+                            log.record(
+                                "__permission_reply",
+                                &response.result.unwrap_or(serde_json::Value::Null),
+                            );
                             break;
                         }
                     }
@@ -270,7 +408,24 @@ async fn serve(mut stream: DuplexStream, script: AgentScript, log: Arc<AgentLog>
                     held_prompt = Some(id);
                     continue;
                 }
-                ok(id, serde_json::json!({"stopReason": "end_turn"}))
+                if script.antigravity_features {
+                    ok(
+                        id,
+                        serde_json::json!({
+                            "stopReason": "end_turn",
+                            "usage": {
+                                "inputTokens": 1200,
+                                "outputTokens": 80,
+                                "cachedReadTokens": 900,
+                                "cachedWriteTokens": 0,
+                                "thoughtTokens": 20,
+                                "totalTokens": 1300
+                            }
+                        }),
+                    )
+                } else {
+                    ok(id, serde_json::json!({"stopReason": "end_turn"}))
+                }
             }
             "_session/steering" => {
                 let steer_reply = ok(id, serde_json::json!({"outcome": script.steering_outcome}));
@@ -1563,4 +1718,319 @@ async fn steering_a_session_the_agent_never_started_is_an_error() {
         "{err:?}"
     );
     assert_eq!(connector.log.count("_session/steering"), 0);
+}
+
+#[tokio::test]
+async fn antigravity_wire_features_round_trip_end_to_end() {
+    let root = journal_root("antigravity-e2e");
+    let journal = Arc::new(crate::journal::TranscriptJournal::new(
+        root.path(),
+        "/tmp/work",
+        "host-ag",
+        "antigravity",
+    ));
+    let (backend, connector) = backend_with_journal(
+        AgentScript {
+            antigravity_features: true,
+            ask_permission: true,
+            prompt_update_text: Some("done".into()),
+            ..AgentScript::default()
+        },
+        journal,
+    );
+
+    let (permission_publisher, mut permission_rx) = ChannelPermissionRequestPublisher::new();
+    let seen_permission = Arc::new(Mutex::new(None::<RequestPermissionParams>));
+    let seen_clone = Arc::clone(&seen_permission);
+    tokio::spawn(async move {
+        if let Some(outbound) = permission_rx.recv().await {
+            *seen_clone.lock().unwrap() = Some(outbound.params.clone());
+            let _ = outbound.response_tx.send(
+                rebon_agent_core::publisher::make_permission_result_response(
+                    outbound.request_id,
+                    RequestPermissionResult {
+                        outcome: rebon_proto::types::PermissionOutcome::Selected,
+                        option_id: Some("allow".into()),
+                        updated_input: None,
+                    },
+                ),
+            );
+        }
+    });
+
+    let mut request = prompt_request("host-ag");
+    request.additional_working_directories = vec!["/extra/dir".into()];
+    request.permission_publisher = Some(permission_publisher);
+
+    let outcome = backend.prompt(request).await.expect("prompt succeeded");
+    assert!(backend.capabilities().reports_usage);
+    assert!(backend.supports_system_prompt_append());
+    assert_eq!(outcome.usage.input_tokens, 1200);
+    assert_eq!(outcome.usage.prompt_cache_hit_tokens, 900);
+    assert_eq!(outcome.usage.output_tokens, 100);
+    assert_eq!(outcome.usage.reasoning_tokens, 20);
+
+    // 1. additionalDirectories forwarded on session/new.
+    let new_params = connector.log.params_of("session/new");
+    assert_eq!(
+        new_params[0]["additionalDirectories"],
+        serde_json::json!(["/extra/dir"])
+    );
+
+    // 2. Permission request extracted toolCall.{name,title,rawInput,kind} and
+    //    replied with the standard nested ACP wire envelope.
+    let perm = seen_permission
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("permission received");
+    assert_eq!(perm.title.as_deref(), Some("Write file"));
+    assert_eq!(perm.tool_name.as_deref(), Some("write_file"));
+    assert_eq!(perm.tool_input, Some(serde_json::json!({"path": "a.rs"})));
+    assert_eq!(crate::permission_tool_kind(&perm), Some("edit"));
+
+    let perm_replies = connector.log.params_of("__permission_reply");
+    assert_eq!(
+        perm_replies[0],
+        serde_json::json!({"outcome": {"outcome": "selected", "optionId": "allow"}})
+    );
+
+    // 3. Session state captured configOptions, context window, and tier.
+    let state = backend.session_state("host-ag");
+    assert_eq!(state.config_options.len(), 3);
+    assert_eq!(state.context_used, Some(1200));
+    assert_eq!(state.context_size, Some(1_000_000));
+    assert_eq!(state.tier_name.as_deref(), Some("Pro"));
+    assert_eq!(backend.session_context_window("host-ag"), Some(1_000_000));
+
+    // 4. set_config_option updates cached configOptions.
+    let updated = backend
+        .set_config_option("host-ag", "model", "claude-opus-5-5")
+        .await
+        .expect("set_config_option");
+    assert_eq!(updated[0].current_value, "claude-opus-5-5");
+    assert_eq!(
+        backend.session_config_options("host-ag")[0].current_value,
+        "claude-opus-5-5"
+    );
+
+    // 5. String rawOutput was preserved cleanly in the transcript and usage recorded.
+    let rows = journal_rows(root.path(), "host-ag");
+    assert_eq!(rows.len(), 3, "user, assistant, tool_results: {rows:?}");
+    assert_eq!(rows[1].1["message"]["usage"]["input_tokens"], 1200);
+    assert_eq!(rows[1].1["message"]["usage"]["output_tokens"], 100);
+    assert_eq!(
+        rows[2].1["message"]["content"][0]["content"],
+        "file contents line 1"
+    );
+    assert_eq!(rows[2].1["message"]["content"][0]["is_error"], false);
+
+    // 6. close_session sends session/close when supported.
+    backend.close_session("host-ag").await.unwrap();
+    assert_eq!(connector.log.count("session/close"), 1);
+}
+
+#[tokio::test]
+async fn session_load_backfills_session_id_when_agent_omits_it() {
+    let (backend, _connector) = backend(AgentScript {
+        load_session: true,
+        load_succeeds: true,
+        omit_load_session_id: true,
+        ..AgentScript::default()
+    });
+    let start = backend
+        .start_session(
+            AgentSessionSpec::new("host-load", "/tmp/work").with_resume_session_id("ag-prev-42"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(start.mode, SessionResumeMode::Loaded);
+    assert_eq!(start.session_id, "ag-prev-42");
+    assert_eq!(
+        backend.agent_session_id("host-load").as_deref(),
+        Some("ag-prev-42")
+    );
+}
+
+/// Live end-to-end smoke test against the locally installed official `agy`
+/// CLI (`agy acp --process-per-session`). Ignored by default so CI never
+/// depends on an external login; run manually with:
+/// `cargo test -p rebon-acp-client --lib live_agy_acp_end_to_end_smoke -- --ignored --nocapture`
+#[tokio::test]
+#[ignore]
+async fn live_agy_acp_end_to_end_smoke() {
+    use crate::backend::AcpBackendConfig;
+    use crate::journal::TranscriptJournal;
+    use crate::process::AgentCommand;
+    use rebon_agent_core::publisher::make_permission_result_response;
+    use rebon_proto::types::{PermissionOptionKind, PermissionOutcome};
+    use rebon_types::{ContentBlock, TextContent};
+
+    let work = tempfile::tempdir().unwrap();
+    let extra_dir = tempfile::tempdir().unwrap();
+    let projects_root = tempfile::tempdir().unwrap();
+    let secret_file = extra_dir.path().join("probe_token.txt");
+    std::fs::write(&secret_file, "REBON_AGY_E2E_OK_9482\n").unwrap();
+
+    let cwd_str = work.path().to_string_lossy().into_owned();
+    let extra_str = extra_dir.path().to_string_lossy().into_owned();
+    let host_sid = "host-agy-live-smoke";
+
+    let cmd = AgentCommand::new("agy")
+        .with_args(["acp", "--process-per-session"])
+        .with_cwd(work.path());
+    let config = AcpBackendConfig::new("Google Antigravity", cmd).with_journal(Arc::new(
+        TranscriptJournal::new(projects_root.path(), &cwd_str, host_sid, "antigravity"),
+    ));
+    let backend = AcpAgentBackend::new(config);
+
+    // 1. Handshake + session/new with additionalDirectories
+    let start = backend
+        .start_session(AgentSessionSpec {
+            session_id: host_sid.to_string(),
+            cwd: cwd_str.clone(),
+            mcp_servers: Vec::new(),
+            additional_working_directories: vec![extra_str.clone()],
+            resume_session_id: None,
+        })
+        .await
+        .expect("start_session against real agy acp");
+    assert!(!start.session_id.is_empty());
+
+    let opts = backend.session_config_options(host_sid);
+    eprintln!("live agy configOptions: {opts:#?}");
+    assert!(
+        opts.iter()
+            .any(|o| o.category.as_deref() == Some("model") || o.id == "model"),
+        "expected model configOption from agy acp"
+    );
+
+    // 2. set_config_option for mode=plan and thought_level=low (when offered)
+    if let Some(mode_opt) = opts
+        .iter()
+        .find(|o| o.category.as_deref() == Some("mode") || o.id == "mode")
+    {
+        let updated = backend
+            .set_config_option(host_sid, &mode_opt.id, "plan")
+            .await
+            .expect("set_config_option mode=plan");
+        assert!(updated
+            .iter()
+            .any(|o| o.id == mode_opt.id && o.current_value == "plan"));
+    }
+    if let Some(thought_opt) = opts
+        .iter()
+        .find(|o| o.category.as_deref() == Some("thought_level") || o.id == "thought_level")
+    {
+        if thought_opt.options.iter().any(|v| v.value == "low") {
+            let updated = backend
+                .set_config_option(host_sid, &thought_opt.id, "low")
+                .await
+                .expect("set_config_option thought_level=low");
+            assert!(updated
+                .iter()
+                .any(|o| o.id == thought_opt.id && o.current_value == "low"));
+        }
+    }
+
+    // 3. Real prompt that reads a file in additionalDirectories (exercises tool_call +
+    //    string rawOutput + nested permission reply if requested + real token usage).
+    let updates = Arc::new(MemorySessionUpdatePublisher::new());
+    let (perms, mut perm_rx) = ChannelPermissionRequestPublisher::new();
+    let perm_task = tokio::spawn(async move {
+        let mut perm_count = 0usize;
+        while let Some(req) = perm_rx.recv().await {
+            perm_count += 1;
+            eprintln!(
+                "live agy permission request #{perm_count}: {:?}",
+                req.params
+            );
+            let allow_id = req
+                .params
+                .options
+                .iter()
+                .find(|o| {
+                    matches!(
+                        o.kind,
+                        PermissionOptionKind::AllowOnce | PermissionOptionKind::AllowAlways
+                    )
+                })
+                .map(|o| o.option_id.clone())
+                .unwrap_or_else(|| "allow".into());
+            let _ = req.response_tx.send(make_permission_result_response(
+                req.request_id,
+                RequestPermissionResult {
+                    outcome: PermissionOutcome::Selected,
+                    option_id: Some(allow_id),
+                    updated_input: None,
+                },
+            ));
+        }
+        perm_count
+    });
+
+    let prompt_text = format!(
+        "Use your read_file tool to read `{}` and reply with ONLY the exact token string inside that file.",
+        secret_file.display()
+    );
+    let mut req = prompt_request(host_sid);
+    req.cwd = cwd_str.clone();
+    req.prompt = vec![ContentBlock::Text(TextContent {
+        text: prompt_text,
+        annotations: None,
+    })];
+    req.additional_working_directories = vec![extra_str];
+    req.update_publisher = Some(updates.clone());
+    req.permission_publisher = Some(perms);
+
+    let outcome = backend
+        .prompt(req)
+        .await
+        .expect("live prompt against real agy acp");
+    drop(perm_task);
+
+    let mut streamed_text = String::new();
+    let mut saw_tool = false;
+    let mut saw_thought = false;
+    for u in updates.snapshot() {
+        match u.update {
+            SessionUpdate::AgentMessageChunk {
+                content: ContentBlock::Text(t),
+            } => streamed_text.push_str(&t.text),
+            SessionUpdate::AgentThoughtChunk { .. } => saw_thought = true,
+            SessionUpdate::ToolCall { .. } | SessionUpdate::ToolCallUpdate { .. } => {
+                saw_tool = true;
+            }
+            _ => {}
+        }
+    }
+    eprintln!(
+        "live agy outcome: stop={:?}, usage={:?}, context_window={:?}, saw_tool={}, saw_thought={}, text={:?}",
+        outcome.stop_reason,
+        outcome.usage,
+        backend.session_context_window(host_sid),
+        saw_tool,
+        saw_thought,
+        streamed_text
+    );
+    assert!(
+        streamed_text.contains("REBON_AGY_E2E_OK_9482"),
+        "expected secret token from additionalDirectory file, got: {streamed_text:?}"
+    );
+    assert!(
+        outcome.usage.input_tokens > 0 && outcome.usage.output_tokens > 0,
+        "expected real non-zero token usage from agy acp, got: {:?}",
+        outcome.usage
+    );
+    assert!(
+        backend.session_context_window(host_sid).unwrap_or(0) > 0,
+        "expected positive context window from usage_update.size"
+    );
+
+    // 4. close_session + shutdown cleanly
+    backend
+        .close_session(host_sid)
+        .await
+        .expect("close_session against real agy acp");
+    backend.shutdown().await;
 }

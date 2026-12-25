@@ -20,17 +20,21 @@ pub enum AgentCommand {
     /// Install an agent from the ACP registry as an `acpAgents` entry.
     ///
     /// A binary agent is downloaded, checked and unpacked under
-    /// `<config home>/acp-agents/`; an npm one is installed under
-    /// `<config home>/runtime/npx/` and started by Rebon's own `rebon-verve x`,
-    /// with no Node.js or npx on the machine; a Python one is started through
-    /// uvx, which must be on PATH. Adding an installed agent again updates
-    /// it. An entry written by hand is never replaced. Google
-    /// Antigravity and ZCode are not installed this way: their providers
-    /// allow only their own CLI, so they run in a terminal.
+    /// `<config home>/acp-agents/`; an agent whose official CLI is already on
+    /// PATH (such as Google Antigravity's `agy`) is reused directly; an npm
+    /// one is installed under `<config home>/runtime/npx/` and started by
+    /// Rebon's own `rebon-verve x`, with no Node.js or npx on the machine; a
+    /// Python one is started through uvx, which must be on PATH. Adding an
+    /// installed agent again updates it. An entry written by hand is never
+    /// replaced. ZCode is not installed this way: its provider allows only
+    /// its own CLI, so it runs in a terminal.
     Add(AddArgs),
     /// Remove an agent from config.json, with the files a registry install
     /// downloaded for it.
     Remove(RemoveArgs),
+    /// Probe a declared ACP agent to inspect its live `configOptions`
+    /// (models, thought levels, modes) without starting a turn.
+    Probe(ProbeArgs),
 }
 
 #[derive(Debug, clap::Args, PartialEq, Eq)]
@@ -65,6 +69,17 @@ pub struct AddArgs {
 pub struct RemoveArgs {
     /// The agent's id in config.json.
     pub id: String,
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, clap::Args, PartialEq, Eq)]
+pub struct ProbeArgs {
+    /// The agent's id in config.json (e.g. `antigravity`, `pi`).
+    pub id: String,
+    /// Working directory passed to the ACP `session/new` handshake.
+    #[arg(long, value_name = "DIR")]
+    pub cwd: Option<std::path::PathBuf>,
     #[arg(long)]
     pub json: bool,
 }
@@ -179,6 +194,9 @@ pub async fn run(command: AgentCommand) -> anyhow::Result<()> {
                 }
                 None => anyhow::bail!("config.json declares no agent `{}`", args.id),
             }
+        }
+        AgentCommand::Probe(_) => {
+            anyhow::bail!("`rebon agent probe` must be dispatched by the CLI runtime")
         }
     }
 }
@@ -339,12 +357,20 @@ mod tests {
         assert_eq!(row("pi-acp")["installed"]["id"], "pi");
         assert_eq!(row("pi-acp")["updateAvailable"], true);
         assert_eq!(row("pi-acp")["defaultId"], "pi");
-        assert_eq!(row("antigravity-acp")["terminalOnly"], true);
-        assert_eq!(
-            row("antigravity-acp")["unavailable"]["reason"],
-            "terminalOnly"
+        assert_eq!(row("antigravity-acp")["terminalOnly"], false);
+        assert_eq!(row("antigravity-acp")["defaultId"], "antigravity");
+        assert!(
+            matches!(
+                row("antigravity-acp")["method"].as_str(),
+                Some("local" | "binary")
+            ),
+            "antigravity should install locally or via binary: {}",
+            row("antigravity-acp")
         );
-        assert!(row("antigravity-acp")["method"].is_null());
+        assert_eq!(row("antigravity-acp")["unavailable"], Value::Null);
+        assert_eq!(row("zcode")["terminalOnly"], true);
+        assert_eq!(row("zcode")["unavailable"]["reason"], "terminalOnly");
+        assert!(row("zcode")["method"].is_null());
         // The desktop reads `method`: an npm agent is `npm` here, on a machine
         // with or without Node.js.
         assert_eq!(row("pi-acp")["method"], "npm");

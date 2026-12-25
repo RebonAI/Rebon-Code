@@ -141,6 +141,17 @@ pub(crate) type SharedLiveMcpStatus = Arc<Mutex<Option<rebon_session_host::McpSt
 /// client that never asked had no way to know at all.
 pub(crate) type SharedLiveAgent = Arc<Mutex<Option<String>>>;
 
+/// Dynamic ACP session metadata (config options and context window) published
+/// in `Status` and `hello` so clients can render ACP model/thought selectors
+/// and context meters without polling the child process.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct LiveAcpState {
+    pub(crate) config_options: Vec<rebon_types::ConfigOption>,
+    pub(crate) context_window: Option<u64>,
+}
+
+pub(crate) type SharedLiveAcpState = Arc<Mutex<LiveAcpState>>;
+
 /// How many answered `command_id`s an owner remembers.
 ///
 /// A client retries after losing a connection, not after losing interest, so
@@ -362,6 +373,7 @@ pub struct BackgroundIpcServer {
     live_permission_mode: SharedLivePermissionModeState,
     live_mcp_status: SharedLiveMcpStatus,
     live_agent: SharedLiveAgent,
+    live_acp_state: SharedLiveAcpState,
     /// Answers already given, and the last command that ran. Shared with every
     /// connection thread: a retry has to reach the memory the first attempt
     /// wrote to, and the status this side publishes has to name the same
@@ -688,6 +700,7 @@ impl BackgroundIpcServer {
                 &self.live_permission_mode,
                 &self.live_mcp_status,
                 &self.live_agent,
+                &self.live_acp_state,
                 &self.recent_command_results,
             ));
         }
@@ -701,6 +714,7 @@ impl BackgroundIpcServer {
             live_permission_mode: Arc::clone(&self.live_permission_mode),
             live_mcp_status: Arc::clone(&self.live_mcp_status),
             live_agent: Arc::clone(&self.live_agent),
+            live_acp_state: Arc::clone(&self.live_acp_state),
             recent_command_results: Arc::clone(&self.recent_command_results),
         }
     }
@@ -721,8 +735,36 @@ impl BackgroundIpcServer {
                 &self.live_permission_mode,
                 &self.live_mcp_status,
                 &self.live_agent,
+                &self.live_acp_state,
                 &self.recent_command_results,
             ));
+        }
+    }
+
+    /// Publish dynamic ACP session metadata (config options and context window)
+    /// and notify subscribed clients when it changes.
+    pub(crate) fn publish_acp_state(
+        &self,
+        store: &BackgroundStore,
+        job_id: &str,
+        config_options: Vec<rebon_types::ConfigOption>,
+        context_window: Option<u64>,
+    ) {
+        let changed = {
+            let mut live = self.live_acp_state.lock().expect("poisoned");
+            let next = LiveAcpState {
+                config_options,
+                context_window: context_window.or(live.context_window),
+            };
+            if *live == next {
+                false
+            } else {
+                *live = next;
+                true
+            }
+        };
+        if changed {
+            self.publish_status_now(store, job_id);
         }
     }
 
@@ -756,6 +798,7 @@ impl BackgroundIpcServer {
                 &self.live_permission_mode,
                 &self.live_mcp_status,
                 &self.live_agent,
+                &self.live_acp_state,
                 &self.recent_command_results,
             ));
         }
@@ -948,6 +991,7 @@ pub fn start_background_ipc_server(
     let live_permission_mode = Arc::new(Mutex::new(LivePermissionModeState::default()));
     let live_mcp_status: SharedLiveMcpStatus = Arc::new(Mutex::new(None));
     let live_agent: SharedLiveAgent = Arc::new(Mutex::new(None));
+    let live_acp_state: SharedLiveAcpState = Arc::new(Mutex::new(LiveAcpState::default()));
     let (command_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
     let command_rx = Arc::new(Mutex::new(command_rx));
     // Shared by every connection thread so a retry reaches the same memory the
@@ -974,6 +1018,7 @@ pub fn start_background_ipc_server(
         &live_permission_mode,
         &live_mcp_status,
         &live_agent,
+        &live_acp_state,
         command_tx.clone(),
         &recent_command_results,
         &events,
@@ -998,6 +1043,7 @@ pub fn start_background_ipc_server(
         token,
         accept_thread_running,
         live_agent,
+        live_acp_state,
         pid_identity,
         cancel,
         turn_cancel,
@@ -1107,6 +1153,7 @@ pub(crate) struct RequestContext<'a> {
     pub(crate) live_permission_mode: &'a SharedLivePermissionModeState,
     pub(crate) live_mcp_status: &'a SharedLiveMcpStatus,
     pub(crate) live_agent: &'a SharedLiveAgent,
+    pub(crate) live_acp_state: &'a SharedLiveAcpState,
     pub(crate) command_tx: &'a tokio::sync::mpsc::UnboundedSender<BackgroundCommandRequest>,
     pub(crate) recent_command_results: &'a SharedRecentCommandResults,
     pub(crate) events: &'a SessionEventStream,
@@ -1280,6 +1327,7 @@ pub(crate) fn handle_background_ipc_stream(
     live_permission_mode: SharedLivePermissionModeState,
     live_mcp_status: SharedLiveMcpStatus,
     live_agent: SharedLiveAgent,
+    live_acp_state: SharedLiveAcpState,
     command_tx: tokio::sync::mpsc::UnboundedSender<BackgroundCommandRequest>,
     recent_command_results: SharedRecentCommandResults,
     events: SessionEventStream,
@@ -1304,6 +1352,7 @@ pub(crate) fn handle_background_ipc_stream(
         live_permission_mode: &live_permission_mode,
         live_mcp_status: &live_mcp_status,
         live_agent: &live_agent,
+        live_acp_state: &live_acp_state,
         command_tx: &command_tx,
         recent_command_results: &recent_command_results,
         events: &events,
@@ -1401,6 +1450,7 @@ pub(crate) fn handle_background_ipc_stream(
                     &live_permission_mode,
                     &live_mcp_status,
                     &live_agent,
+                    &live_acp_state,
                     &events,
                     &recent_command_results,
                     since,
@@ -1495,6 +1545,7 @@ pub(crate) fn execute_background_request(
                     context.live_permission_mode,
                     context.live_mcp_status,
                     context.live_agent,
+                    context.live_acp_state,
                     context.recent_command_results,
                 );
                 // Whatever it changed, the turn loop may be waiting for it.
@@ -1512,6 +1563,7 @@ pub(crate) fn execute_background_request(
                             context.live_permission_mode,
                             context.live_mcp_status,
                             context.live_agent,
+                            context.live_acp_state,
                             context.recent_command_results,
                         ));
                     }
@@ -1599,6 +1651,7 @@ fn stream_session_events(
     live_permission_mode: &SharedLivePermissionModeState,
     live_mcp_status: &SharedLiveMcpStatus,
     live_agent: &SharedLiveAgent,
+    live_acp_state: &SharedLiveAcpState,
     events: &SessionEventStream,
     recent_command_results: &SharedRecentCommandResults,
     since: Option<u64>,
@@ -1621,6 +1674,7 @@ fn stream_session_events(
         live_permission_mode,
         live_mcp_status,
         live_agent,
+        live_acp_state,
         recent_command_results,
     );
     let turn_generation = snapshot.turn_generation;
@@ -1877,6 +1931,7 @@ pub(crate) fn handle_background_ipc_request(
     live_permission_mode: &SharedLivePermissionModeState,
     live_mcp_status: &SharedLiveMcpStatus,
     live_agent: &SharedLiveAgent,
+    live_acp_state: &SharedLiveAcpState,
     recent_command_results: &SharedRecentCommandResults,
 ) -> RequestResult {
     match request {
@@ -2085,6 +2140,7 @@ pub(crate) fn handle_background_ipc_request(
                 live_permission_mode,
                 live_mcp_status,
                 live_agent,
+                live_acp_state,
                 recent_command_results,
             )),
             Err(err) => Err(request_error(err)),
@@ -2244,9 +2300,11 @@ fn set_session_option(
     let (field, applies_from) = match session_option_key(key) {
         SessionOptionKey::Effort => {
             // Reject an unknown level here rather than letting the worker fail
-            // to start its next turn on it.
-            if let Err(err) = crate::host::effort_level_from_wire(&value) {
-                return Err(request_error(err));
+            // to start its next turn on it. `"auto"` clears the explicit override.
+            if !value.eq_ignore_ascii_case("auto") {
+                if let Err(err) = crate::host::effort_level_from_wire(&value) {
+                    return Err(request_error(err));
+                }
             }
             (SessionOptionKey::Effort, "nextTurn")
         }
@@ -2272,12 +2330,19 @@ fn set_session_option(
         if let Some(session_id) = state.identity.session_id.as_deref() {
             let projects = store.root().join("projects");
             match field {
-                SessionOptionKey::Effort => rebon_session::model_selection::save_manual_effort(
-                    &projects,
-                    &state.identity.cwd,
-                    session_id,
-                    Some(crate::host::effort_level_from_wire(&value)?),
-                )?,
+                SessionOptionKey::Effort => {
+                    let parsed = if value.eq_ignore_ascii_case("auto") {
+                        None
+                    } else {
+                        Some(crate::host::effort_level_from_wire(&value)?)
+                    };
+                    rebon_session::model_selection::save_manual_effort(
+                        &projects,
+                        &state.identity.cwd,
+                        session_id,
+                        parsed,
+                    )?;
+                }
                 SessionOptionKey::Model => {
                     if let Some(choice) = rebon_session::model_selection::load(
                         &projects,
@@ -2308,7 +2373,13 @@ fn set_session_option(
             }
         }
         match field {
-            SessionOptionKey::Effort => state.identity.runtime.effort_level = Some(value.clone()),
+            SessionOptionKey::Effort => {
+                state.identity.runtime.effort_level = if value.eq_ignore_ascii_case("auto") {
+                    None
+                } else {
+                    Some(value.clone())
+                };
+            }
             SessionOptionKey::Model => state.identity.runtime.model = Some(value.clone()),
             _ => unreachable!("only the record-backed options reach the write"),
         }
@@ -2339,6 +2410,7 @@ pub(crate) struct StatusPublisher {
     live_permission_mode: SharedLivePermissionModeState,
     live_mcp_status: SharedLiveMcpStatus,
     live_agent: SharedLiveAgent,
+    live_acp_state: SharedLiveAcpState,
     recent_command_results: SharedRecentCommandResults,
 }
 
@@ -2350,8 +2422,49 @@ impl StatusPublisher {
                 &self.live_permission_mode,
                 &self.live_mcp_status,
                 &self.live_agent,
+                &self.live_acp_state,
                 &self.recent_command_results,
             ));
+        }
+    }
+
+    pub(crate) fn publish_acp_config_options(
+        &self,
+        store: &BackgroundStore,
+        job_id: &str,
+        config_options: Vec<rebon_types::ConfigOption>,
+    ) {
+        let changed = {
+            let mut live = self.live_acp_state.lock().expect("poisoned");
+            if live.config_options == config_options {
+                false
+            } else {
+                live.config_options = config_options;
+                true
+            }
+        };
+        if changed {
+            self.publish_now(store, job_id);
+        }
+    }
+
+    pub(crate) fn publish_acp_context_window(
+        &self,
+        store: &BackgroundStore,
+        job_id: &str,
+        context_window: u64,
+    ) {
+        let changed = {
+            let mut live = self.live_acp_state.lock().expect("poisoned");
+            if live.context_window == Some(context_window) {
+                false
+            } else {
+                live.context_window = Some(context_window);
+                true
+            }
+        };
+        if changed {
+            self.publish_now(store, job_id);
         }
     }
 }
@@ -2362,9 +2475,11 @@ pub(crate) fn session_status_snapshot(
     live_permission_mode: &SharedLivePermissionModeState,
     live_mcp_status: &SharedLiveMcpStatus,
     live_agent: &SharedLiveAgent,
+    live_acp_state: &SharedLiveAcpState,
     recent_command_results: &SharedRecentCommandResults,
 ) -> rebon_session_host::SessionStatusSnapshot {
     let last_command = recent_command_results.lock().expect("poisoned").last();
+    let acp_state = live_acp_state.lock().expect("poisoned").clone();
     // The mode in force is the one the turn loop is running under, which is
     // the live cell when there is one. `state.runtime.permission_mode` is the
     // published copy and can lag a `SetPermissionMode` by one write.
@@ -2407,6 +2522,8 @@ pub(crate) fn session_status_snapshot(
         // not in the job record: the record only ever holds the launch
         // default, so the live value is the one worth publishing.
         agent: live_agent.lock().expect("poisoned").clone(),
+        acp_config_options: acp_state.config_options,
+        acp_context_window: acp_state.context_window,
         pending_permission: state.outcome.pending_permission.clone(),
         ask_user_questions,
         usage: state.outcome.usage.clone(),
@@ -2957,6 +3074,7 @@ fn spawn_ipc_accept_thread(
     live_permission_mode: &SharedLivePermissionModeState,
     live_mcp_status: &SharedLiveMcpStatus,
     live_agent: &SharedLiveAgent,
+    live_acp_state: &SharedLiveAcpState,
     command_tx: tokio::sync::mpsc::UnboundedSender<BackgroundCommandRequest>,
     recent_command_results: &SharedRecentCommandResults,
     events: &SessionEventStream,
@@ -2976,6 +3094,7 @@ fn spawn_ipc_accept_thread(
     let accept_live_permission_mode = Arc::clone(live_permission_mode);
     let accept_live_mcp_status = Arc::clone(live_mcp_status);
     let accept_live_agent = Arc::clone(live_agent);
+    let accept_live_acp_state = Arc::clone(live_acp_state);
     let accept_command_tx = command_tx.clone();
     let accept_recent_results = Arc::clone(recent_command_results);
     let accept_events = events.clone();
@@ -3026,6 +3145,7 @@ fn spawn_ipc_accept_thread(
                     let live_permission_mode = Arc::clone(&accept_live_permission_mode);
                     let live_mcp_status = Arc::clone(&accept_live_mcp_status);
                     let live_agent = Arc::clone(&accept_live_agent);
+                    let live_acp_state = Arc::clone(&accept_live_acp_state);
                     let command_tx = accept_command_tx.clone();
                     let recent_results = Arc::clone(&accept_recent_results);
                     let events = accept_events.clone();
@@ -3045,6 +3165,7 @@ fn spawn_ipc_accept_thread(
                             live_permission_mode,
                             live_mcp_status,
                             live_agent,
+                            live_acp_state,
                             command_tx,
                             recent_results,
                             events,

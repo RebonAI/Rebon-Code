@@ -22,10 +22,12 @@
 use std::sync::Arc;
 
 use rebon_proto::types::{
-    AgentCapabilities as ProtoAgentCapabilities, ClientCapabilities, ContentBlock, FsCapabilities,
-    ImplementationInfo, InitializeParams, InitializeResult, McpServerConfig, ProtocolVersion,
-    SessionCancelParams, SessionLoadParams, SessionLoadResult, SessionNewParams, SessionNewResult,
-    SessionPromptParams, SessionPromptResult, SessionSteeringParams, SessionSteeringResult,
+    AgentCapabilities as ProtoAgentCapabilities, AuthMethod, ClientCapabilities, ContentBlock,
+    FsCapabilities, ImplementationInfo, InitializeParams, InitializeResult, McpServerConfig,
+    ProtocolVersion, SessionCancelParams, SessionCloseParams, SessionLoadParams, SessionLoadResult,
+    SessionNewParams, SessionNewResult, SessionPromptParams, SessionPromptResult,
+    SessionSetConfigOptionParams, SessionSetConfigOptionResult, SessionSteeringParams,
+    SessionSteeringResult,
 };
 use rebon_proto::FramingMode;
 
@@ -76,6 +78,7 @@ pub struct AcpClient {
     process: tokio::sync::Mutex<Option<AgentProcess>>,
     agent_capabilities: ProtoAgentCapabilities,
     agent_info: Option<ImplementationInfo>,
+    auth_methods: Vec<AuthMethod>,
     /// Top-level `_meta` from the initialize result — extension
     /// advertisements like steering live here, not in the
     /// capabilities.
@@ -179,6 +182,7 @@ impl AcpClient {
             process: tokio::sync::Mutex::new(process),
             agent_capabilities: result.agent_capabilities,
             agent_info: result.agent_info,
+            auth_methods: result.auth_methods,
             agent_meta: result.meta,
             label,
         })
@@ -199,10 +203,62 @@ impl AcpClient {
         self.agent_info.as_ref()
     }
 
+    /// Authentication methods advertised during `initialize`.
+    pub fn auth_methods(&self) -> &[AuthMethod] {
+        &self.auth_methods
+    }
+
     /// Whether `session/load` is available — i.e. whether a session
     /// can survive this process.
     pub fn supports_load_session(&self) -> bool {
         self.agent_capabilities.load_session.unwrap_or(false)
+    }
+
+    /// Whether the agent advertised `sessionCapabilities.close`.
+    pub fn supports_close_session(&self) -> bool {
+        self.agent_capabilities
+            .session_capabilities
+            .as_ref()
+            .and_then(|caps| caps.close.as_ref())
+            .is_some()
+    }
+
+    /// Whether the agent advertised `sessionCapabilities.additionalDirectories`.
+    pub fn supports_additional_directories(&self) -> bool {
+        self.agent_capabilities
+            .session_capabilities
+            .as_ref()
+            .and_then(|caps| caps.additional_directories.as_ref())
+            .is_some()
+    }
+
+    /// Whether the agent advertised Antigravity's `_meta.antigravity.systemPrompt.append`.
+    pub fn supports_system_prompt_append(&self) -> bool {
+        self.antigravity_meta()
+            .and_then(|ag| ag.get("systemPrompt"))
+            .and_then(|sp| sp.get("append"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }
+
+    /// Whether the agent advertised Antigravity's `_meta.antigravity.turnUsage`.
+    pub fn supports_turn_usage(&self) -> bool {
+        self.antigravity_meta()
+            .and_then(|ag| ag.get("turnUsage"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }
+
+    fn antigravity_meta(&self) -> Option<&serde_json::Value> {
+        self.agent_capabilities
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.get("antigravity"))
+            .or_else(|| {
+                self.agent_meta
+                    .as_ref()
+                    .and_then(|meta| meta.get("antigravity"))
+            })
     }
 
     /// Whether the agent takes `_session/steering` — a message
@@ -251,6 +307,24 @@ impl AcpClient {
         mcp_servers: Vec<McpServerConfig>,
         meta: Option<std::collections::HashMap<String, serde_json::Value>>,
     ) -> Result<SessionNewResult, ClientError> {
+        self.session_new_with_dirs(cwd, mcp_servers, Vec::new(), meta)
+            .await
+    }
+
+    /// Mint a new agent-side session, forwarding `additional_directories` when
+    /// the agent advertised `sessionCapabilities.additionalDirectories`.
+    pub async fn session_new_with_dirs(
+        &self,
+        cwd: impl Into<String>,
+        mcp_servers: Vec<McpServerConfig>,
+        additional_directories: Vec<String>,
+        meta: Option<std::collections::HashMap<String, serde_json::Value>>,
+    ) -> Result<SessionNewResult, ClientError> {
+        let additional_directories = if self.supports_additional_directories() {
+            additional_directories
+        } else {
+            Vec::new()
+        };
         Ok(self
             .connection
             .request(
@@ -258,6 +332,7 @@ impl AcpClient {
                 SessionNewParams {
                     cwd: cwd.into(),
                     mcp_servers,
+                    additional_directories,
                     meta,
                 },
             )
@@ -275,21 +350,85 @@ impl AcpClient {
         mcp_servers: Vec<McpServerConfig>,
         meta: Option<std::collections::HashMap<String, serde_json::Value>>,
     ) -> Result<SessionLoadResult, ClientError> {
+        self.session_load_with_dirs(session_id, cwd, mcp_servers, Vec::new(), meta)
+            .await
+    }
+
+    /// Ask the agent to restore a stored session, forwarding
+    /// `additional_directories` when supported and backfilling `session_id`
+    /// if the agent omitted it from the response (permitted by standard ACP).
+    pub async fn session_load_with_dirs(
+        &self,
+        session_id: impl Into<String>,
+        cwd: impl Into<String>,
+        mcp_servers: Vec<McpServerConfig>,
+        additional_directories: Vec<String>,
+        meta: Option<std::collections::HashMap<String, serde_json::Value>>,
+    ) -> Result<SessionLoadResult, ClientError> {
         if !self.supports_load_session() {
             return Err(ClientError::LoadSessionUnsupported);
         }
-        Ok(self
+        let requested_id = session_id.into();
+        let additional_directories = if self.supports_additional_directories() {
+            additional_directories
+        } else {
+            Vec::new()
+        };
+        let mut result: SessionLoadResult = self
             .connection
             .request(
                 method::SESSION_LOAD,
                 SessionLoadParams {
-                    session_id: session_id.into(),
+                    session_id: requested_id.clone(),
                     cwd: cwd.into(),
                     mcp_servers,
+                    additional_directories,
                     meta,
                 },
             )
+            .await?;
+        if result.session_id.is_empty() {
+            result.session_id = requested_id;
+        }
+        Ok(result)
+    }
+
+    /// Update a dynamic session configuration option (`model`, `thought_level`,
+    /// `mode`, …).
+    pub async fn set_config_option(
+        &self,
+        session_id: impl Into<String>,
+        config_id: impl Into<String>,
+        value: impl Into<String>,
+    ) -> Result<SessionSetConfigOptionResult, ClientError> {
+        Ok(self
+            .connection
+            .request(
+                method::SESSION_SET_CONFIG_OPTION,
+                SessionSetConfigOptionParams {
+                    session_id: session_id.into(),
+                    config_id: config_id.into(),
+                    value: value.into(),
+                },
+            )
             .await?)
+    }
+
+    /// Close an agent-side session when the agent advertised `session/close`.
+    pub async fn session_close(&self, session_id: impl Into<String>) -> Result<(), ClientError> {
+        if !self.supports_close_session() {
+            return Ok(());
+        }
+        let _: serde_json::Value = self
+            .connection
+            .request(
+                method::SESSION_CLOSE,
+                SessionCloseParams {
+                    session_id: session_id.into(),
+                },
+            )
+            .await?;
+        Ok(())
     }
 
     /// Run one turn. Resolves when the agent reports a stop reason.

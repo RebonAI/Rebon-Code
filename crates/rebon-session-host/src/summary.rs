@@ -86,6 +86,9 @@ pub fn summarize_session_update(update: &rebon_types::SessionUpdate) -> Option<S
         rebon_types::SessionUpdate::ThinkingDelta { text } => {
             non_empty_trimmed(text).map(|text| format!("thinking: {}", truncate_chars(&text, 96)))
         }
+        rebon_types::SessionUpdate::AgentThoughtChunk { content } => {
+            summarize_content_block(content).map(|text| format!("thinking: {text}"))
+        }
         rebon_types::SessionUpdate::ToolCall { .. }
         | rebon_types::SessionUpdate::ToolCallUpdate { .. } => {
             tool_call_state(update).and_then(|state| state.description)
@@ -109,10 +112,14 @@ pub fn summarize_session_update(update: &rebon_types::SessionUpdate) -> Option<S
             .and_then(non_empty_trimmed)
             .map(|title| format!("session: {}", truncate_chars(&title, 96))),
         rebon_types::SessionUpdate::ThinkingEnd
+        | rebon_types::SessionUpdate::UserMessageChunk { .. }
         | rebon_types::SessionUpdate::SlashCommands { .. }
+        | rebon_types::SessionUpdate::AvailableCommandsUpdate { .. }
+        | rebon_types::SessionUpdate::CurrentModeUpdate { .. }
         | rebon_types::SessionUpdate::ConfigOptionUpdate { .. }
         | rebon_types::SessionUpdate::ToolCallAutoModeAllowed { .. }
-        | rebon_types::SessionUpdate::TokenUsage { .. } => None,
+        | rebon_types::SessionUpdate::TokenUsage { .. }
+        | rebon_types::SessionUpdate::UsageUpdate { .. } => None,
     }
 }
 

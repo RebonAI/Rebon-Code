@@ -419,6 +419,7 @@ fn delayed_terminal_permission_cancel_cannot_cancel_replacement_turn() {
             &live_mcp_status,
             &live_agent,
             &Default::default(),
+            &Default::default(),
         );
 
         let (kind, message) = response.unwrap_err();

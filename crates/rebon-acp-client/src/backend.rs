@@ -39,8 +39,8 @@ use rebon_agent_core::backend::{
 use rebon_agent_core::prompt_executor::{PromptExecutorError, PromptOutcome, PromptRequest};
 use rebon_agent_core::publisher::{ChannelPermissionRequestPublisher, SessionUpdatePublisher};
 use rebon_proto::types::{
-    McpServerConfig, ReadTextFileParams, RequestPermissionParams, RequestPermissionResult,
-    SessionUpdateParams, WriteTextFileParams,
+    McpServerConfig, PromptUsage, ReadTextFileParams, RequestPermissionParams,
+    RequestPermissionResult, SessionUpdate, SessionUpdateParams, WriteTextFileParams,
 };
 
 use crate::client::{default_client_capabilities, AcpClient, ClientError};
@@ -185,6 +185,17 @@ pub trait HandoffProvider: Send + Sync {
     fn handoff_text(&self, host_session_id: &str) -> Option<String>;
 }
 
+/// Snapshot of dynamic ACP session metadata observed from `session/new`,
+/// `session/load`, `session/set_config_option`, and `session/update` frames.
+#[derive(Debug, Clone, Default)]
+pub struct AcpSessionState {
+    pub config_options: Vec<rebon_types::ConfigOption>,
+    pub available_commands: Vec<rebon_types::SlashCommand>,
+    pub context_used: Option<u64>,
+    pub context_size: Option<u64>,
+    pub tier_name: Option<String>,
+}
+
 /// One host session's view of the agent.
 #[derive(Default)]
 struct SessionEntry {
@@ -206,6 +217,18 @@ struct SessionEntry {
     /// to. Keyed by agent session id rather than a flag, so a session
     /// that later starts cold on the same agent gets caught up again.
     handoff_done_for: Option<String>,
+    /// Dynamic config options (`model`, `thought_level`, `mode`, …).
+    config_options: Vec<rebon_types::ConfigOption>,
+    /// Available slash commands advertised by the ACP agent.
+    available_commands: Vec<rebon_types::SlashCommand>,
+    /// Latest reported context tokens used and context window size.
+    context_used: Option<u64>,
+    context_size: Option<u64>,
+    /// Optional tier label (e.g. `_meta.antigravity.tier.name`).
+    tier_name: Option<String>,
+    /// Latest per-turn token usage observed from `usage_update` during the
+    /// active turn (fallback when `session/prompt` omits top-level `usage`).
+    last_turn_usage: Option<rebon_types::Usage>,
 }
 
 /// The client side of the conversation, plus the id mapping.
@@ -354,6 +377,129 @@ impl SessionRouter {
             .get(host_session_id)
             .and_then(|entry| entry.permission_publisher.clone())
     }
+
+    fn record_session_metadata(
+        &self,
+        host_session_id: &str,
+        config_options: Option<Vec<rebon_types::ConfigOption>>,
+        slash_commands: Option<Vec<rebon_types::SlashCommand>>,
+        meta: Option<&HashMap<String, serde_json::Value>>,
+    ) {
+        let mut sessions = lock(&self.sessions);
+        let entry = sessions.entry(host_session_id.to_string()).or_default();
+        if let Some(options) = config_options {
+            entry.config_options = options;
+        }
+        if let Some(commands) = slash_commands {
+            entry.available_commands = commands;
+        }
+        if let Some(tier) = meta
+            .and_then(|m| m.get("antigravity"))
+            .and_then(|ag| ag.get("tier"))
+            .and_then(|tier| tier.get("name"))
+            .and_then(|name| name.as_str())
+        {
+            entry.tier_name = Some(tier.to_string());
+        }
+    }
+
+    fn set_config_options(
+        &self,
+        host_session_id: &str,
+        config_options: Vec<rebon_types::ConfigOption>,
+    ) {
+        let mut sessions = lock(&self.sessions);
+        let entry = sessions.entry(host_session_id.to_string()).or_default();
+        entry.config_options = config_options;
+    }
+
+    fn config_options(&self, host_session_id: &str) -> Vec<rebon_types::ConfigOption> {
+        lock(&self.sessions)
+            .get(host_session_id)
+            .map(|entry| entry.config_options.clone())
+            .unwrap_or_default()
+    }
+
+    fn context_window(&self, host_session_id: &str) -> Option<u64> {
+        lock(&self.sessions)
+            .get(host_session_id)
+            .and_then(|entry| entry.context_size)
+    }
+
+    fn session_state(&self, host_session_id: &str) -> AcpSessionState {
+        lock(&self.sessions)
+            .get(host_session_id)
+            .map(|entry| AcpSessionState {
+                config_options: entry.config_options.clone(),
+                available_commands: entry.available_commands.clone(),
+                context_used: entry.context_used,
+                context_size: entry.context_size,
+                tier_name: entry.tier_name.clone(),
+            })
+            .unwrap_or_default()
+    }
+
+    fn reset_turn_usage(&self, host_session_id: &str) {
+        let mut sessions = lock(&self.sessions);
+        if let Some(entry) = sessions.get_mut(host_session_id) {
+            entry.last_turn_usage = None;
+        }
+    }
+
+    fn take_turn_usage(&self, host_session_id: &str) -> Option<rebon_types::Usage> {
+        let mut sessions = lock(&self.sessions);
+        sessions
+            .get_mut(host_session_id)
+            .and_then(|entry| entry.last_turn_usage.take())
+    }
+
+    fn observe_update(&self, host_session_id: &str, update: &SessionUpdate) {
+        match update {
+            SessionUpdate::ConfigOptionUpdate { config_options } => {
+                let mut sessions = lock(&self.sessions);
+                let entry = sessions.entry(host_session_id.to_string()).or_default();
+                entry.config_options = config_options.clone();
+            }
+            SessionUpdate::AvailableCommandsUpdate { available_commands } => {
+                let mut sessions = lock(&self.sessions);
+                let entry = sessions.entry(host_session_id.to_string()).or_default();
+                entry.available_commands = available_commands.clone();
+            }
+            SessionUpdate::CurrentModeUpdate { current_mode_id } => {
+                let mut sessions = lock(&self.sessions);
+                if let Some(entry) = sessions.get_mut(host_session_id) {
+                    if let Some(mode_opt) = entry
+                        .config_options
+                        .iter_mut()
+                        .find(|opt| opt.category.as_deref() == Some("mode") || opt.id == "mode")
+                    {
+                        mode_opt.current_value = current_mode_id.clone();
+                    }
+                }
+            }
+            SessionUpdate::UsageUpdate { used, size, meta } => {
+                let turn_usage = meta
+                    .as_ref()
+                    .and_then(|m| m.get("antigravity"))
+                    .and_then(|ag| ag.get("turnUsage"))
+                    .and_then(|raw| serde_json::from_value::<PromptUsage>(raw.clone()).ok())
+                    .filter(|usage| !usage.is_empty())
+                    .map(|usage| usage.to_usage());
+                let mut sessions = lock(&self.sessions);
+                let entry = sessions.entry(host_session_id.to_string()).or_default();
+                if let Some(used) = *used {
+                    entry.context_used = Some(used);
+                }
+                if let Some(size) = *size {
+                    entry.context_size = Some(size);
+                }
+                if let Some(usage) = turn_usage {
+                    entry.last_turn_usage = Some(usage);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Clears a turn's publishers however the turn ends.
@@ -386,6 +532,10 @@ impl ClientDelegate for SessionRouter {
             );
             return;
         };
+        // Observe session-level state updates (configOptions, commands,
+        // mode, context usage) even when they arrive outside a turn (e.g.,
+        // immediately after `session/new` or `session/load`).
+        self.observe_update(&host_session_id, &params.update);
         // Recorded before it is rendered: what the UI shows is
         // transient, what the journal keeps is the session's history.
         self.journal.record_update(&host_session_id, &params.update);
@@ -459,6 +609,7 @@ struct JournalTurn<'a> {
     host_session_id: String,
     turn_id: Option<String>,
     stop_reason: Option<rebon_types::StopReason>,
+    usage: Option<rebon_types::Usage>,
 }
 
 impl<'a> JournalTurn<'a> {
@@ -472,11 +623,21 @@ impl<'a> JournalTurn<'a> {
             host_session_id: host_session_id.to_string(),
             turn_id,
             stop_reason: None,
+            usage: None,
         }
     }
 
     fn finish(&mut self, stop_reason: rebon_types::StopReason) {
         self.stop_reason = Some(stop_reason);
+    }
+
+    fn finish_with_usage(
+        &mut self,
+        stop_reason: rebon_types::StopReason,
+        usage: Option<rebon_types::Usage>,
+    ) {
+        self.stop_reason = Some(stop_reason);
+        self.usage = usage;
     }
 }
 
@@ -485,8 +646,12 @@ impl Drop for JournalTurn<'_> {
         let Some(turn_id) = self.turn_id.take() else {
             return;
         };
-        self.journal
-            .end_turn(&self.host_session_id, &turn_id, self.stop_reason);
+        self.journal.end_turn_with_usage(
+            &self.host_session_id,
+            &turn_id,
+            self.stop_reason,
+            self.usage,
+        );
     }
 }
 
@@ -527,6 +692,8 @@ pub struct AcpAgentBackend {
     /// agent nobody has prompted should not be running.
     client: tokio::sync::Mutex<Option<Arc<AcpClient>>>,
     snapshots_writes: bool,
+    reports_usage: std::sync::atomic::AtomicBool,
+    system_prompt_append: std::sync::atomic::AtomicBool,
     session_starts: SessionStartCounters,
     /// See [`AcpBackendConfig::workspace_cwd`].
     workspace_cwd: Option<String>,
@@ -576,6 +743,8 @@ impl AcpAgentBackend {
             journal,
             client: tokio::sync::Mutex::new(None),
             snapshots_writes,
+            reports_usage: std::sync::atomic::AtomicBool::new(false),
+            system_prompt_append: std::sync::atomic::AtomicBool::new(false),
             session_starts: SessionStartCounters::default(),
             workspace_cwd: None,
         }
@@ -656,10 +825,59 @@ impl AcpAgentBackend {
             .connector
             .connect(delegate)
             .await
-            .map_err(backend_error)?;
+            .map_err(|err| self.map_backend_error(err))?;
+        if client.supports_turn_usage() {
+            self.reports_usage
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.system_prompt_append.store(
+            client.supports_system_prompt_append(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let client = Arc::new(client);
         *slot = Some(client.clone());
         Ok(client)
+    }
+
+    fn map_backend_error(&self, err: ClientError) -> AgentBackendError {
+        backend_error_for_agent(&self.name, &self.connector.label(), err)
+    }
+
+    /// Snapshot of dynamic ACP session metadata observed for `host_session_id`.
+    pub fn session_state(&self, host_session_id: &str) -> AcpSessionState {
+        self.router.session_state(host_session_id)
+    }
+
+    /// Whether the connected agent advertised `_meta.antigravity.systemPrompt.append`.
+    pub fn supports_system_prompt_append(&self) -> bool {
+        self.system_prompt_append
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Lightweight probe of the agent's dynamic `configOptions` for a given
+    /// `cwd`: connects, calls `session/new`, captures `configOptions`, and
+    /// closes the probe session cleanly with `session/close`.
+    pub async fn probe_config_options(
+        &self,
+        cwd: &str,
+    ) -> Result<Vec<rebon_types::ConfigOption>, AgentBackendError> {
+        let client = self.client().await?;
+        let session_cwd = self
+            .workspace_cwd
+            .clone()
+            .unwrap_or_else(|| cwd.to_string());
+        let result = client
+            .session_new_with_dirs(
+                session_cwd,
+                Vec::new(),
+                Vec::new(),
+                self.session_meta.clone(),
+            )
+            .await
+            .map_err(|err| self.map_backend_error(err))?;
+        let options = result.config_options.unwrap_or_default();
+        let _ = client.session_close(result.session_id).await;
+        Ok(options)
     }
 
     /// The agent-side session id for a host session, if any.
@@ -852,16 +1070,23 @@ impl AcpAgentBackend {
         if let Some(agent_session_id) = resumable {
             if client.supports_load_session() {
                 match client
-                    .session_load(
+                    .session_load_with_dirs(
                         agent_session_id.clone(),
                         session_cwd.clone(),
                         mcp_servers.clone(),
+                        spec.additional_working_directories.clone(),
                         session_meta.clone(),
                     )
                     .await
                 {
                     Ok(result) => {
                         self.router.bind(&spec.session_id, &result.session_id);
+                        self.router.record_session_metadata(
+                            &spec.session_id,
+                            result.config_options,
+                            result.slash_commands,
+                            result.meta.as_ref(),
+                        );
                         self.journal
                             .record_agent_session(&spec.session_id, &result.session_id);
                         self.session_starts.record(SessionResumeMode::Loaded);
@@ -900,10 +1125,21 @@ impl AcpAgentBackend {
 
         // 3. Create.
         let result = client
-            .session_new(session_cwd, mcp_servers, session_meta)
+            .session_new_with_dirs(
+                session_cwd,
+                mcp_servers,
+                spec.additional_working_directories,
+                session_meta,
+            )
             .await
-            .map_err(backend_error)?;
+            .map_err(|err| self.map_backend_error(err))?;
         self.router.bind(&spec.session_id, &result.session_id);
+        self.router.record_session_metadata(
+            &spec.session_id,
+            result.config_options,
+            result.slash_commands,
+            result.meta.as_ref(),
+        );
         // Written down now rather than at the end of the turn: a
         // crash mid-turn should still leave a session the next run can
         // offer back to `session/load`.
@@ -924,13 +1160,28 @@ impl AcpAgentBackend {
     }
 }
 
-fn backend_error(err: ClientError) -> AgentBackendError {
+fn backend_error_for_agent(name: &str, label: &str, err: ClientError) -> AgentBackendError {
+    let auth_hint = |message: &str| -> String {
+        let lower = message.to_ascii_lowercase();
+        let looks_like_auth = lower.contains("auth")
+            || lower.contains("login")
+            || lower.contains("sign in")
+            || lower.contains("unauthenticated");
+        let is_agy = name.to_ascii_lowercase().contains("antigravity")
+            || name.eq_ignore_ascii_case("agy")
+            || label.to_ascii_lowercase().contains("agy");
+        if looks_like_auth && is_agy {
+            format!("{message} (run `agy acp --login` in a terminal to sign in)")
+        } else {
+            message.to_string()
+        }
+    };
     match err {
         ClientError::Spawn(err) => AgentBackendError::Unavailable(err.to_string()),
         ClientError::ProtocolMismatch { .. } | ClientError::LoadSessionUnsupported => {
             AgentBackendError::SessionRejected(err.to_string())
         }
-        ClientError::Connection(err) => AgentBackendError::Transport(err.to_string()),
+        ClientError::Connection(err) => AgentBackendError::Transport(auth_hint(&err.to_string())),
     }
 }
 
@@ -1006,10 +1257,12 @@ impl AgentBackend for AcpAgentBackend {
             // and enforced honestly in `start_session`, which falls
             // back to `Created` rather than failing.
             resumable_sessions: true,
-            // ACP's prompt result carries a stop reason and nothing
-            // else. The agent's token usage is between it and its
-            // provider.
-            reports_usage: false,
+            // True once the agent advertises turn usage (e.g. Antigravity
+            // `_meta.antigravity.turnUsage`) or reports non-zero usage on a
+            // completed turn.
+            reports_usage: self
+                .reports_usage
+                .load(std::sync::atomic::Ordering::Relaxed),
         }
     }
 
@@ -1039,6 +1292,7 @@ impl AgentBackend for AcpAgentBackend {
 
         // Route this turn's updates and permission prompts. Dropped on
         // every exit path, including the cancel below.
+        self.router.reset_turn_usage(&host_session_id);
         let _turn = self.router.begin_turn(
             &host_session_id,
             request.update_publisher.clone(),
@@ -1103,12 +1357,20 @@ impl AgentBackend for AcpAgentBackend {
 
         match result {
             Ok(result) => {
-                journal_turn.finish(result.stop_reason);
+                let reported_usage = result
+                    .usage
+                    .as_ref()
+                    .filter(|usage| !usage.is_empty())
+                    .map(PromptUsage::to_usage)
+                    .or_else(|| self.router.take_turn_usage(&host_session_id));
+                if reported_usage.is_some() {
+                    self.reports_usage
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                journal_turn.finish_with_usage(result.stop_reason, reported_usage);
                 Ok(PromptOutcome {
                     stop_reason: result.stop_reason,
-                    // ACP reports no usage; zeros here mean "not
-                    // reported", which is why `reports_usage` is false.
-                    usage: rebon_types::Usage::default(),
+                    usage: reported_usage.unwrap_or_default(),
                 })
             }
             Err(err) if request.cancel.is_cancelled() => {
@@ -1116,7 +1378,9 @@ impl AgentBackend for AcpAgentBackend {
                 journal_turn.finish(rebon_types::StopReason::Cancelled);
                 Err(PromptExecutorError::Cancelled)
             }
-            Err(err) => Err(PromptExecutorError::Execution(err.to_string())),
+            Err(err) => Err(PromptExecutorError::Execution(
+                self.map_backend_error(err).to_string(),
+            )),
         }
     }
 
@@ -1130,7 +1394,10 @@ impl AgentBackend for AcpAgentBackend {
         let Some(client) = slot.as_ref() else {
             return Ok(());
         };
-        client.cancel(agent_session_id).await.map_err(backend_error)
+        client
+            .cancel(agent_session_id)
+            .await
+            .map_err(|err| self.map_backend_error(err))
     }
 
     async fn steer(
@@ -1167,7 +1434,7 @@ impl AgentBackend for AcpAgentBackend {
         let result = client
             .steer(agent_session_id.clone(), blocks.clone())
             .await
-            .map_err(backend_error)?;
+            .map_err(|err| self.map_backend_error(err))?;
         match result.outcome {
             rebon_proto::types::SteeringOutcome::Injected => {
                 // Recorded after the agent confirmed delivery, so a
@@ -1199,8 +1466,60 @@ impl AgentBackend for AcpAgentBackend {
     }
 
     async fn close_session(&self, session_id: &str) -> Result<(), AgentBackendError> {
+        let agent_session_id = self.router.agent_session_id(session_id);
         self.router.forget(session_id);
+        if let Some(agent_session_id) = agent_session_id {
+            let client = self.client.lock().await.clone();
+            if let Some(client) = client {
+                if client.is_connected() && client.supports_close_session() {
+                    if let Err(err) = client.session_close(agent_session_id).await {
+                        tracing::debug!(
+                            agent = %self.name,
+                            error = %err,
+                            "acp-client: session/close returned an error"
+                        );
+                    }
+                }
+            }
+        }
         Ok(())
+    }
+
+    fn session_config_options(&self, session_id: &str) -> Vec<rebon_types::ConfigOption> {
+        self.router.config_options(session_id)
+    }
+
+    async fn set_config_option(
+        &self,
+        session_id: &str,
+        config_id: &str,
+        value: &str,
+    ) -> Result<Vec<rebon_types::ConfigOption>, AgentBackendError> {
+        let Some(agent_session_id) = self.router.agent_session_id(session_id) else {
+            return Err(AgentBackendError::UnknownSession(session_id.to_string()));
+        };
+        let client = {
+            let slot = self.client.lock().await;
+            match slot.as_ref() {
+                Some(client) if client.is_connected() => client.clone(),
+                _ => {
+                    return Err(AgentBackendError::Unavailable(
+                        "the agent connection is not live".to_string(),
+                    ))
+                }
+            }
+        };
+        let result = client
+            .set_config_option(agent_session_id, config_id, value)
+            .await
+            .map_err(|err| self.map_backend_error(err))?;
+        self.router
+            .set_config_options(session_id, result.config_options.clone());
+        Ok(result.config_options)
+    }
+
+    fn session_context_window(&self, session_id: &str) -> Option<u64> {
+        self.router.context_window(session_id)
     }
 }
 

@@ -323,6 +323,14 @@ pub struct AgentCapabilities {
 pub struct SessionCapabilities {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list: Option<SessionListCapability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub additional_directories: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -673,6 +681,10 @@ pub struct SessionNewParams {
     /// server side tolerant of clients that leave it out.
     #[serde(default)]
     pub mcp_servers: Vec<McpServerConfig>,
+    /// Additional directories the agent may access beyond `cwd` (sent when
+    /// the agent advertises `sessionCapabilities.additionalDirectories`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_directories: Vec<String>,
     /// Free-form extension data for the agent. This is how adapters
     /// take options the spec has no field for — `claude-agent-acp`
     /// reads `_meta.claudeCode.options` (SDK options: `disallowedTools`
@@ -691,6 +703,12 @@ pub struct SessionNewResult {
     pub config_options: Option<Vec<ConfigOption>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slash_commands: Option<Vec<SlashCommand>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modes: Option<Value>,
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<HashMap<String, Value>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -701,6 +719,9 @@ pub struct SessionLoadParams {
     /// Always serialized — see [`SessionNewParams::mcp_servers`].
     #[serde(default)]
     pub mcp_servers: Vec<McpServerConfig>,
+    /// Additional directories — see [`SessionNewParams::additional_directories`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_directories: Vec<String>,
     /// See [`SessionNewParams::meta`] — sent on load too, so a
     /// restored session keeps the same adapter options it started with.
     #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
@@ -711,11 +732,26 @@ pub struct SessionLoadParams {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SessionLoadResult {
+    /// Standard ACP allows `session/load` responses to omit `sessionId`
+    /// because the client already passed it in the request.
+    #[serde(default)]
     pub session_id: SessionId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_options: Option<Vec<ConfigOption>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slash_commands: Option<Vec<SlashCommand>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modes: Option<Value>,
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<HashMap<String, Value>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCloseParams {
+    pub session_id: SessionId,
 }
 
 // --- Prompt turn ---
@@ -729,11 +765,98 @@ pub struct SessionPromptParams {
     pub meta: Option<HashMap<String, Value>>,
 }
 
+/// Token usage reported by an ACP agent on `session/prompt` or in
+/// `usage_update._meta.antigravity.turnUsage`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PromptUsage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_read_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_write_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_tokens: Option<u64>,
+}
+
+impl PromptUsage {
+    pub fn is_empty(&self) -> bool {
+        [
+            self.input_tokens,
+            self.output_tokens,
+            self.cached_read_tokens,
+            self.cached_write_tokens,
+            self.thought_tokens,
+            self.total_tokens,
+        ]
+        .into_iter()
+        .all(|value| value.unwrap_or(0) == 0)
+    }
+
+    pub fn to_usage(&self) -> rebon_types::Usage {
+        let sat = |value: Option<u64>| value.unwrap_or(0).min(u32::MAX as u64) as u32;
+        let input = sat(self.input_tokens);
+        let raw_output = sat(self.output_tokens);
+        let cached_read = sat(self.cached_read_tokens);
+        let cached_write = sat(self.cached_write_tokens);
+        let thought = sat(self.thought_tokens);
+
+        // When totalTokens >= inputTokens + outputTokens + thoughtTokens (the
+        // Gemini / Antigravity convention), thoughtTokens is reported beside
+        // outputTokens rather than inside it; Rebon's Usage::output_tokens
+        // includes reasoning_tokens so billed totals stay consistent.
+        let output = match self.total_tokens {
+            Some(total)
+                if thought > 0
+                    && total
+                        >= u64::from(input)
+                            .saturating_add(u64::from(raw_output))
+                            .saturating_add(u64::from(thought)) =>
+            {
+                raw_output.saturating_add(thought)
+            }
+            _ => raw_output.max(thought),
+        };
+
+        // When cachedReadTokens <= inputTokens, inputTokens already includes
+        // the cached prefix (OpenAI / Gemini style): map to prompt_cache_hit /
+        // miss so context_input_tokens() does not double-count the cache read.
+        let (cache_read_input_tokens, prompt_cache_hit_tokens, prompt_cache_miss_tokens) =
+            if cached_read > 0 && cached_read <= input {
+                (0, cached_read, input.saturating_sub(cached_read))
+            } else {
+                (cached_read, 0, 0)
+            };
+
+        rebon_types::Usage {
+            input_tokens: input,
+            output_tokens: output,
+            cache_read_input_tokens,
+            cache_creation_input_tokens: cached_write,
+            prompt_cache_hit_tokens,
+            prompt_cache_miss_tokens,
+            total_input_tokens: 0,
+            total_output_tokens: 0,
+            reasoning_tokens: thought,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SessionPromptResult {
     pub stop_reason: StopReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<PromptUsage>,
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<HashMap<String, Value>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1872,5 +1995,56 @@ mod tests {
             serde_json::to_string(&bare).unwrap(),
             r#"{"outcome":{"outcome":"cancelled"}}"#
         );
+    }
+
+    #[test]
+    fn prompt_usage_converts_antigravity_counts_without_double_counting_cache() {
+        let prompt_result: SessionPromptResult = serde_json::from_value(serde_json::json!({
+            "stopReason": "end_turn",
+            "usage": {
+                "inputTokens": 23681,
+                "outputTokens": 115,
+                "cachedReadTokens": 18234,
+                "cachedWriteTokens": 0,
+                "thoughtTokens": 78,
+                "totalTokens": 23874
+            }
+        }))
+        .unwrap();
+        let prompt_usage = prompt_result.usage.expect("usage parsed");
+        assert!(!prompt_usage.is_empty());
+        let usage = prompt_usage.to_usage();
+        assert_eq!(usage.input_tokens, 23681);
+        assert_eq!(usage.context_input_tokens(), 23681);
+        assert_eq!(usage.prompt_cache_hit_tokens, 18234);
+        assert_eq!(usage.prompt_cache_miss_tokens, 23681 - 18234);
+        assert_eq!(usage.output_tokens, 115 + 78);
+        assert_eq!(usage.reasoning_tokens, 78);
+
+        // Minimal result without usage stays byte-identical on serialize.
+        let minimal = SessionPromptResult {
+            stop_reason: StopReason::EndTurn,
+            usage: None,
+            meta: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&minimal).unwrap(),
+            r#"{"stopReason":"end_turn"}"#
+        );
+    }
+
+    #[test]
+    fn session_load_result_allows_omitted_session_id_and_extra_fields() {
+        let loaded: SessionLoadResult = serde_json::from_value(serde_json::json!({
+            "configOptions": [],
+            "models": {"currentModelId": "gemini-4-neon"},
+            "modes": {"currentModeId": "default"},
+            "_meta": {"antigravity": {"tier": {"name": "Pro"}}}
+        }))
+        .unwrap();
+        assert!(loaded.session_id.is_empty());
+        assert!(loaded.models.is_some());
+        assert!(loaded.modes.is_some());
+        assert!(loaded.meta.is_some());
     }
 }

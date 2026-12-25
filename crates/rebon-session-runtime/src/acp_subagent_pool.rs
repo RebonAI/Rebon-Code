@@ -329,6 +329,74 @@ fn model_hint_overlay(hint: &str) -> HashMap<String, serde_json::Value> {
     ])
 }
 
+/// Resolve a sub-agent `model_hint` against an ACP agent's dynamic
+/// `configOptions` into `(model_option, thought_level_option)` pairs of
+/// `(config_id, value)`.
+///
+/// Supports direct model ids (`gemini-4-neon`), display names, and compound
+/// spellings with a thinking-level suffix (`gemini-4-neon-xhigh`,
+/// `gemini-4-neon@high`).
+fn resolve_acp_model_and_thought(
+    hint: &str,
+    options: &[rebon_types::ConfigOption],
+) -> (Option<(String, String)>, Option<(String, String)>) {
+    let hint = hint.trim();
+    if hint.is_empty() {
+        return (None, None);
+    }
+    let model_opt = options
+        .iter()
+        .find(|opt| opt.category.as_deref() == Some("model") || opt.id == "model");
+    let thought_opt = options
+        .iter()
+        .find(|opt| opt.category.as_deref() == Some("thought_level") || opt.id == "thought_level");
+    let match_opt = |opt: &rebon_types::ConfigOption, needle: &str| -> Option<String> {
+        let needle = needle.trim();
+        opt.options
+            .iter()
+            .find(|item| item.value.eq_ignore_ascii_case(needle))
+            .or_else(|| {
+                opt.options
+                    .iter()
+                    .find(|item| item.name.eq_ignore_ascii_case(needle))
+            })
+            .map(|item| item.value.clone())
+    };
+
+    if let Some(model_opt) = model_opt {
+        if let Some(matched) = match_opt(model_opt, hint) {
+            return (Some((model_opt.id.clone(), matched)), None);
+        }
+    }
+
+    // Try splitting `<model>@<thought>` or `<model>-<thought>`.
+    if let Some(thought_opt) = thought_opt {
+        let split = hint
+            .rsplit_once('@')
+            .or_else(|| hint.rsplit_once('-'))
+            .and_then(|(base, suffix)| {
+                let matched_thought = match_opt(thought_opt, suffix)?;
+                Some((base.trim(), matched_thought))
+            });
+        if let Some((base, matched_thought)) = split {
+            let model_pair = model_opt
+                .and_then(|opt| match_opt(opt, base).map(|matched| (opt.id.clone(), matched)));
+            if model_pair.is_some() {
+                return (model_pair, Some((thought_opt.id.clone(), matched_thought)));
+            }
+        }
+    }
+
+    // If only a thought level was supplied (unlikely, e.g. `agy:xhigh`).
+    if let Some(thought_opt) = thought_opt {
+        if let Some(matched) = match_opt(thought_opt, hint) {
+            return (None, Some((thought_opt.id.clone(), matched)));
+        }
+    }
+
+    (None, None)
+}
+
 /// Accumulates the agent's update stream into the task's outcome:
 /// answer text, tool-call count, and live events for the sink.
 struct TaskUpdateCollector {
@@ -354,6 +422,13 @@ impl SessionUpdatePublisher for TaskUpdateCollector {
             SessionUpdate::ThinkingDelta { text } => {
                 if let Some(sink) = &self.sink {
                     sink(ExternalTaskEvent::Thinking(text));
+                }
+            }
+            SessionUpdate::AgentThoughtChunk { content } => {
+                if let rebon_types::ContentBlock::Text(text) = content {
+                    if let Some(sink) = &self.sink {
+                        sink(ExternalTaskEvent::Thinking(text.text));
+                    }
                 }
             }
             SessionUpdate::ThinkingEnd => {
@@ -508,6 +583,53 @@ impl ExternalSubAgentRunner for AcpSubAgentPool {
                 session_id: request.task_session_id.clone(),
             };
 
+            // Apply model / thought_level via standard ACP
+            // `session/set_config_option` when the agent advertises dynamic
+            // configOptions (e.g. Google Antigravity `agy acp`).
+            if let Some(hint) = request.model_hint.as_deref() {
+                let mut config_options = backend.session_config_options(&request.task_session_id);
+                let (model_sel, thought_sel) = resolve_acp_model_and_thought(hint, &config_options);
+                if let Some((config_id, value)) = model_sel {
+                    let already_set = config_options
+                        .iter()
+                        .any(|opt| opt.id == config_id && opt.current_value == value);
+                    if !already_set {
+                        match backend
+                            .set_config_option(&request.task_session_id, &config_id, &value)
+                            .await
+                        {
+                            Ok(updated) => config_options = updated,
+                            Err(err) => tracing::warn!(
+                                agent = %request.agent_id,
+                                config_id,
+                                value,
+                                error = %err,
+                                "acp-subagent: failed to apply model configOption"
+                            ),
+                        }
+                    }
+                }
+                if let Some((config_id, value)) = thought_sel {
+                    let already_set = config_options
+                        .iter()
+                        .any(|opt| opt.id == config_id && opt.current_value == value);
+                    if !already_set {
+                        if let Err(err) = backend
+                            .set_config_option(&request.task_session_id, &config_id, &value)
+                            .await
+                        {
+                            tracing::warn!(
+                                agent = %request.agent_id,
+                                config_id,
+                                value,
+                                error = %err,
+                                "acp-subagent: failed to apply thought_level configOption"
+                            );
+                        }
+                    }
+                }
+            }
+
             let collector = Arc::new(TaskUpdateCollector {
                 final_text: Mutex::new(String::new()),
                 tool_calls: Mutex::new(0),
@@ -546,6 +668,7 @@ impl ExternalSubAgentRunner for AcpSubAgentPool {
             };
             let outcome = AgentBackend::prompt(backend.as_ref(), prompt_request).await;
             responder.abort();
+            let _ = AgentBackend::close_session(backend.as_ref(), &request.task_session_id).await;
 
             let final_text = collector.final_text.lock().unwrap().clone();
             let tool_call_count = *collector.tool_calls.lock().unwrap();
@@ -582,6 +705,149 @@ pub fn pool_from_declared(
     let mut write_roots = vec![PathBuf::from(&cwd)];
     write_roots.extend(additional_write_roots);
     AcpSubAgentPool::new(declared, cwd, write_roots, tracker)
+}
+
+/// Returns true when `backend` is an external ACP agent backend.
+pub fn is_acp_backend(backend: &dyn AgentBackend) -> bool {
+    backend.kind() == rebon_agent_core::backend::AgentBackendKind::Acp
+}
+
+/// Ensures the ACP session has started and returns its advertised dynamic
+/// `configOptions`.
+pub async fn ensure_session_acp_config_options(
+    backend: &dyn AgentBackend,
+    session_id: &str,
+    cwd: &str,
+    add_dirs: &[String],
+) -> Result<Vec<rebon_types::ConfigOption>, String> {
+    let existing = backend.session_config_options(session_id);
+    if !existing.is_empty() {
+        return Ok(existing);
+    }
+    let spec = AgentSessionSpec {
+        session_id: session_id.to_string(),
+        cwd: cwd.to_string(),
+        mcp_servers: Vec::new(),
+        additional_working_directories: add_dirs.to_vec(),
+        resume_session_id: None,
+    };
+    backend
+        .start_session(spec)
+        .await
+        .map_err(|err| format!("Failed to start ACP session `{}`: {err}", backend.name()))?;
+    Ok(backend.session_config_options(session_id))
+}
+
+/// Locates a dynamic ACP `ConfigOption` by `category` first, falling back to `id`.
+pub fn find_acp_config_option<'a>(
+    options: &'a [rebon_types::ConfigOption],
+    category: &str,
+    fallback_id: &str,
+) -> Option<&'a rebon_types::ConfigOption> {
+    options
+        .iter()
+        .find(|opt| {
+            opt.category
+                .as_deref()
+                .is_some_and(|cat| cat.eq_ignore_ascii_case(category))
+        })
+        .or_else(|| {
+            options
+                .iter()
+                .find(|opt| opt.id.eq_ignore_ascii_case(fallback_id))
+        })
+}
+
+/// Matches a requested model or thought-level spelling against a `ConfigOption`.
+pub fn match_acp_option_value<'a>(
+    option: &'a rebon_types::ConfigOption,
+    wanted: &str,
+) -> Option<&'a rebon_types::ConfigOptionValue> {
+    let wanted = wanted.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+    option
+        .options
+        .iter()
+        .find(|item| item.value.eq_ignore_ascii_case(wanted))
+        .or_else(|| {
+            option
+                .options
+                .iter()
+                .find(|item| item.name.eq_ignore_ascii_case(wanted))
+        })
+}
+
+/// Probes a configured ACP agent (`rebon agent probe <id>`) by performing a
+/// real `initialize` + `session/new` handshake and printing its `configOptions`.
+pub async fn probe_acp_agent_cli(id: &str, cwd: Option<PathBuf>, json: bool) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+
+    let declared = crate::rebon_config::load_acp_agents()?;
+    let agent = declared
+        .into_iter()
+        .find(|entry| entry.id.eq_ignore_ascii_case(id))
+        .with_context(|| format!("config.json declares no ACP agent `{id}`"))?;
+    let cwd = match cwd {
+        Some(dir) => dir,
+        None => std::env::current_dir().context("failed to read current directory")?,
+    };
+    let cwd_str = cwd.to_string_lossy().into_owned();
+    let mut cmd = AgentCommand::new(&agent.command)
+        .with_args(agent.args.iter().cloned())
+        .with_cwd(&cwd);
+    for (k, v) in &agent.env {
+        cmd = cmd.with_env(k.clone(), v.clone());
+    }
+    let config = AcpBackendConfig::new(agent.label(), cmd);
+    let backend = AcpAgentBackend::new(config);
+    let probe_result = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        backend.probe_config_options(&cwd_str),
+    )
+    .await;
+    backend.shutdown().await;
+    let config_options = match probe_result {
+        Ok(Ok(options)) => options,
+        Ok(Err(err)) => anyhow::bail!("ACP probe for `{}` failed: {err}", agent.id),
+        Err(_) => anyhow::bail!("ACP probe for `{}` timed out after 20s", agent.id),
+    };
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "id": agent.id,
+                "name": agent.label(),
+                "configOptions": config_options,
+            }))?
+        );
+    } else {
+        println!("{} ({}):", agent.label(), agent.id);
+        if config_options.is_empty() {
+            println!("  (no dynamic configOptions advertised)");
+        }
+        for opt in &config_options {
+            let cat = opt.category.as_deref().unwrap_or("-");
+            println!(
+                "  {} [category={cat}] current={}",
+                opt.id, opt.current_value
+            );
+            for item in &opt.options {
+                let marker = if item.value == opt.current_value {
+                    "*"
+                } else {
+                    " "
+                };
+                if item.name.is_empty() || item.name == item.value {
+                    println!("    {marker} {}", item.value);
+                } else {
+                    println!("    {marker} {} ({})", item.value, item.name);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1068,5 +1334,74 @@ mod tests {
         assert_eq!(rejected.option_id, None);
 
         responder.abort();
+    }
+
+    #[test]
+    fn resolve_acp_model_and_thought_splits_compound_antigravity_hints() {
+        let options = vec![
+            rebon_types::ConfigOption {
+                id: "model".into(),
+                name: "Model".into(),
+                description: None,
+                category: Some("model".into()),
+                option_type: rebon_types::ConfigOptionType::Select,
+                current_value: "gemini-4-carbon".into(),
+                options: vec![
+                    rebon_types::ConfigOptionValue {
+                        value: "gemini-4-neon".into(),
+                        name: "Gemini 4 Neon".into(),
+                        description: None,
+                    },
+                    rebon_types::ConfigOptionValue {
+                        value: "claude-opus-5-5".into(),
+                        name: "Claude Opus 5.5".into(),
+                        description: None,
+                    },
+                ],
+            },
+            rebon_types::ConfigOption {
+                id: "thought_level".into(),
+                name: "Thought level".into(),
+                description: None,
+                category: Some("thought_level".into()),
+                option_type: rebon_types::ConfigOptionType::Select,
+                current_value: "high".into(),
+                options: vec![
+                    rebon_types::ConfigOptionValue {
+                        value: "low".into(),
+                        name: "Low".into(),
+                        description: None,
+                    },
+                    rebon_types::ConfigOptionValue {
+                        value: "xhigh".into(),
+                        name: "XHigh".into(),
+                        description: None,
+                    },
+                ],
+            },
+        ];
+
+        assert_eq!(
+            resolve_acp_model_and_thought("gemini-4-neon", &options),
+            (Some(("model".into(), "gemini-4-neon".into())), None)
+        );
+        assert_eq!(
+            resolve_acp_model_and_thought("gemini-4-neon-xhigh", &options),
+            (
+                Some(("model".into(), "gemini-4-neon".into())),
+                Some(("thought_level".into(), "xhigh".into())),
+            )
+        );
+        assert_eq!(
+            resolve_acp_model_and_thought("claude-opus-5-5@low", &options),
+            (
+                Some(("model".into(), "claude-opus-5-5".into())),
+                Some(("thought_level".into(), "low".into())),
+            )
+        );
+        assert_eq!(
+            resolve_acp_model_and_thought("unknown-model", &options),
+            (None, None)
+        );
     }
 }

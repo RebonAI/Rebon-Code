@@ -1109,6 +1109,7 @@ fn stale_ipc_endpoint_cannot_mutate_replacement_owner_state() {
         &live_mcp_status,
         &live_agent,
         &Default::default(),
+        &Default::default(),
     );
     let (kind, message) = reply.unwrap_err();
     assert_eq!(
@@ -1133,6 +1134,7 @@ fn stale_ipc_endpoint_cannot_mutate_replacement_owner_state() {
         &live_permission_mode,
         &live_mcp_status,
         &live_agent,
+        &Default::default(),
         &Default::default(),
     );
     assert!(matches!(

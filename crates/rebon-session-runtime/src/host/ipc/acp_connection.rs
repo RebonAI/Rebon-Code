@@ -232,6 +232,7 @@ fn start_stream(
             context.live_permission_mode,
             context.live_mcp_status,
             context.live_agent,
+            context.live_acp_state,
             context.recent_command_results,
         );
         answer(wire, request, Ok(serde_json::json!({})));

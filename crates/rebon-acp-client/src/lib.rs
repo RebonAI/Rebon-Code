@@ -58,7 +58,9 @@ pub mod process;
 #[cfg(test)]
 mod tests;
 
-pub use backend::{AcpAgentBackend, AcpBackendConfig, HandoffProvider, SessionRouter};
+pub use backend::{
+    AcpAgentBackend, AcpBackendConfig, AcpSessionState, HandoffProvider, SessionRouter,
+};
 pub use client::{
     default_client_capabilities, AcpClient, ClientError, ACP_CLIENT_PROTOCOL_VERSION,
 };

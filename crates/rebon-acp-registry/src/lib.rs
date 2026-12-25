@@ -8,9 +8,9 @@
 //!   describes it.
 //! - [`fetch`] — reading it, with a copy kept under the config home for when
 //!   the network is not there.
-//! - [`choose`] — how an agent would start here: a binary to download, an npm
-//!   package (run on Verve, so with no Node.js) or a uvx one; or why it
-//!   cannot.
+//! - [`choose`] — how an agent would start here: an official CLI already on
+//!   PATH, a binary to download, an npm package (run on Verve, so with no
+//!   Node.js) or a uvx one; or why it cannot.
 //! - [`install`] — doing it, and taking it out again.
 //! - [`cli`] — `rebon agent`.
 //!
@@ -151,7 +151,35 @@ pub struct TerminalOnly {
 /// Agents whose providers allow only their own client and treat any other
 /// one — an ACP adapter included — as a breach of their terms. Matched on the
 /// registry id without its `-acp` suffix, so a renamed entry still counts.
-const TERMINAL_ONLY: &[(&str, &str)] = &[("antigravity", "Google Antigravity"), ("zcode", "ZCode")];
+const TERMINAL_ONLY: &[(&str, &str)] = &[("zcode", "ZCode")];
+
+/// Agents that ship an official CLI with built-in ACP support. When that CLI
+/// is already installed on PATH, Rebon reuses it directly (preserving the
+/// user's sign-in and the provider's own updates) instead of downloading a
+/// duplicate copy. When falling back to a downloaded binary whose registry
+/// target omits `args` (such as upstream `antigravity-acp` on Windows), the
+/// same default ACP arguments are filled in.
+const PREFER_LOCAL_CLI: &[(&str, &str, &[&str])] =
+    &[("antigravity", "agy", &["acp", "--process-per-session"])];
+
+fn preferred_local_cli(registry_id: &str) -> Option<(&'static str, &'static [&'static str])> {
+    let id = registry_id.trim().to_ascii_lowercase();
+    let base = id.strip_suffix("-acp").unwrap_or(&id);
+    PREFER_LOCAL_CLI
+        .iter()
+        .find(|(name, _, _)| base == *name)
+        .map(|(_, program, args)| (*program, *args))
+}
+
+fn normalized_binary_target(registry_id: &str, target: &BinaryTarget) -> BinaryTarget {
+    let mut normalized = target.clone();
+    if normalized.args.is_empty() {
+        if let Some((_, default_args)) = preferred_local_cli(registry_id) {
+            normalized.args = default_args.iter().map(|arg| (*arg).to_string()).collect();
+        }
+    }
+    normalized
+}
 
 /// Whether `registry_id` is one of the agents [`TERMINAL_ONLY`] names.
 pub fn terminal_only(registry_id: &str) -> Option<TerminalOnly> {
@@ -202,6 +230,12 @@ fn host_uses_musl() -> bool {
 /// How an agent starts here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Method {
+    /// Reuse the official CLI already installed on PATH.
+    Local {
+        command: String,
+        args: Vec<String>,
+        env: BTreeMap<String, String>,
+    },
     /// Download this and run what it unpacks.
     Binary(BinaryTarget),
     /// Install this npm package and run it on Verve.
@@ -213,6 +247,7 @@ impl Method {
     /// What the desktop's agent list reads as `method`.
     pub fn kind(&self) -> &'static str {
         match self {
+            Self::Local { .. } => "local",
             Self::Binary(_) => "binary",
             Self::Npm(_) => "npm",
             Self::Uvx(_) => "uvx",
@@ -247,9 +282,10 @@ impl std::fmt::Display for Unavailable {
     }
 }
 
-/// How `agent` would start on `platform`: a binary when there is one for
-/// it, since that needs nothing else installed, else an npm package, which
-/// Rebon runs itself, else a uvx one, when `has_program` finds `uvx`.
+/// How `agent` would start on `platform`: an official CLI already on PATH
+/// when preferred, else a binary when there is one for it, since that needs
+/// nothing else installed, else an npm package, which Rebon runs itself, else
+/// a uvx one, when `has_program` finds `uvx`.
 pub fn choose(
     agent: &RegistryAgent,
     platform: Option<&str>,
@@ -260,9 +296,18 @@ pub fn choose(
             name: terminal.name,
         });
     }
+    if let Some((program, args)) = preferred_local_cli(&agent.id) {
+        if has_program(program) {
+            return Ok(Method::Local {
+                command: program.to_string(),
+                args: args.iter().map(|arg| (*arg).to_string()).collect(),
+                env: BTreeMap::new(),
+            });
+        }
+    }
     let distribution = &agent.distribution;
     if let Some(target) = platform.and_then(|platform| distribution.binary.get(platform)) {
-        return Ok(Method::Binary(target.clone()));
+        return Ok(Method::Binary(normalized_binary_target(&agent.id, target)));
     }
     if let Some(package) = &distribution.npx {
         return Ok(Method::Npm(package.clone()));
@@ -338,8 +383,29 @@ mod tests {
                     }
                 },
                 {
-                    "id": "antigravity-acp", "name": "Google Antigravity", "version": "1.5.2",
-                    "distribution": { "npx": { "package": "antigravity@1.5.2" } }
+                    "id": "antigravity-acp", "name": "Google Antigravity", "version": "1.6.2",
+                    "distribution": {
+                        "binary": {
+                            "darwin-aarch64": {
+                                "archive": "https://example.invalid/agy-darwin.zip",
+                                "cmd": "./agy",
+                                "args": ["acp", "--process-per-session"]
+                            },
+                            "windows-x86_64": {
+                                "archive": "https://example.invalid/agy-win.zip",
+                                "cmd": "./cli_windows_x64.exe"
+                            },
+                            "linux-x86_64": {
+                                "archive": "https://example.invalid/agy-linux.zip",
+                                "cmd": "./agy",
+                                "args": ["acp", "--process-per-session"]
+                            }
+                        }
+                    }
+                },
+                {
+                    "id": "zcode", "name": "ZCode", "version": "1.0.0",
+                    "distribution": { "npx": { "package": "zcode@1.0.0" } }
                 },
                 {
                     "id": "fast-agent", "name": "fast-agent", "version": "0.10.66",
@@ -359,24 +425,27 @@ mod tests {
     fn the_registry_keeps_every_entry_that_reads_and_counts_the_rest() {
         let registry = Registry::parse(&sample()).unwrap();
         let ids: Vec<&str> = registry.agents.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(ids, ["pi-acp", "goose", "antigravity-acp", "fast-agent"]);
+        assert_eq!(
+            ids,
+            ["pi-acp", "goose", "antigravity-acp", "zcode", "fast-agent"]
+        );
         assert_eq!(registry.skipped, 2);
         assert_eq!(registry.agent("PI-ACP").unwrap().version, "0.0.35");
         assert!(Registry::parse(b"[]").is_err());
     }
 
     #[test]
-    fn antigravity_and_zcode_are_terminal_only_under_any_spelling() {
+    fn zcode_is_terminal_only_and_antigravity_is_allowed_over_acp() {
+        for id in ["zcode", "zcode-acp", "ZCode-CLI"] {
+            assert!(terminal_only(id).is_some(), "{id}");
+        }
         for id in [
             "antigravity-acp",
             "antigravity",
-            "Antigravity-CLI",
-            "zcode",
-            "zcode-acp",
+            "pi-acp",
+            "goose",
+            "z-code",
         ] {
-            assert!(terminal_only(id).is_some(), "{id}");
-        }
-        for id in ["pi-acp", "goose", "antigravityx", "z-code"] {
             assert!(terminal_only(id).is_none(), "{id}");
         }
     }
@@ -415,11 +484,53 @@ mod tests {
             Err(Unavailable::NeedsProgram { program: "uvx" })
         );
 
-        let agy = registry.agent("antigravity-acp").unwrap();
+        let zcode = registry.agent("zcode").unwrap();
         assert!(matches!(
-            choose(agy, Some("windows-x86_64"), all),
+            choose(zcode, Some("windows-x86_64"), all),
             Err(Unavailable::TerminalOnly { .. })
         ));
+    }
+
+    #[test]
+    fn antigravity_prefers_installed_agy_and_backfills_missing_windows_binary_args() {
+        let registry = Registry::parse(&sample()).unwrap();
+        let agy = registry.agent("antigravity-acp").unwrap();
+
+        // Installed `agy` on PATH wins on any platform (even if the registry
+        // lacks a binary for that platform).
+        let local = choose(agy, None, |program| program == "agy").unwrap();
+        assert_eq!(local.kind(), "local");
+        assert_eq!(
+            local,
+            Method::Local {
+                command: "agy".into(),
+                args: vec!["acp".into(), "--process-per-session".into()],
+                env: BTreeMap::new(),
+            }
+        );
+
+        // Without `agy` on PATH, falls back to the registry binary and fills in
+        // `["acp", "--process-per-session"]` when the upstream Windows entry
+        // omits `args`.
+        let win = choose(agy, Some("windows-x86_64"), |_| false).unwrap();
+        assert_eq!(win.kind(), "binary");
+        match win {
+            Method::Binary(target) => {
+                assert_eq!(target.cmd, "./cli_windows_x64.exe");
+                assert_eq!(target.args, ["acp", "--process-per-session"]);
+            }
+            other => panic!("expected binary fallback, got {other:?}"),
+        }
+
+        // Platforms that already carry args keep them unchanged.
+        let mac = choose(agy, Some("darwin-aarch64"), |_| false).unwrap();
+        match mac {
+            Method::Binary(target) => {
+                assert_eq!(target.cmd, "./agy");
+                assert_eq!(target.args, ["acp", "--process-per-session"]);
+            }
+            other => panic!("expected binary fallback, got {other:?}"),
+        }
     }
 
     #[test]

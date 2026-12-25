@@ -68,6 +68,17 @@ pub trait TurnJournal: Send + Sync {
     /// Close the turn out and flush it to disk.
     fn end_turn(&self, session_id: &str, turn_id: &str, stop_reason: Option<StopReason>);
 
+    /// Close the turn out with optional reported token usage.
+    fn end_turn_with_usage(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        stop_reason: Option<StopReason>,
+        _usage: Option<rebon_types::Usage>,
+    ) {
+        self.end_turn(session_id, turn_id, stop_reason);
+    }
+
     /// Remember the agent's own session id for this host session, so a
     /// later run can offer it back to `session/load`.
     fn record_agent_session(&self, _session_id: &str, _agent_session_id: &str) {}
@@ -484,6 +495,16 @@ impl TurnJournal for TranscriptJournal {
     }
 
     fn end_turn(&self, session_id: &str, turn_id: &str, stop_reason: Option<StopReason>) {
+        self.end_turn_with_usage(session_id, turn_id, stop_reason, None);
+    }
+
+    fn end_turn_with_usage(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        stop_reason: Option<StopReason>,
+        usage: Option<rebon_types::Usage>,
+    ) {
         if !self.check_session(session_id) {
             return;
         }
@@ -537,9 +558,9 @@ impl TurnJournal for TranscriptJournal {
                         "role": "assistant",
                         "content": content,
                         "stop_reason": stop,
-                        // ACP reports no token usage; zeros here mean
-                        // "not reported", not "free".
-                        "usage": rebon_types::Usage::default(),
+                        // Use real token usage when the ACP agent reports it;
+                        // zeros otherwise mean "not reported", not "free".
+                        "usage": usage.unwrap_or_default(),
                     },
                     "iteration": 0,
                     "acpAgent": self.agent_id,
@@ -690,6 +711,11 @@ fn tool_output(
 ) -> Option<String> {
     if let Some(raw) = raw_output {
         if !raw.is_empty() {
+            if raw.len() == 1 {
+                if let Some(text) = raw.get("output").and_then(serde_json::Value::as_str) {
+                    return Some(text.to_string());
+                }
+            }
             return Some(
                 serde_json::to_string(raw).unwrap_or_else(|_| "<unserializable output>".into()),
             );

@@ -773,6 +773,8 @@ fn status_snapshot() -> SessionStatusSnapshot {
         model: Some("claude-fable-5-1".to_string()),
         effort: Some("high".to_string()),
         agent: Some("reviewer".to_string()),
+        acp_config_options: Vec::new(),
+        acp_context_window: None,
         pending_permission: Some(permission_snapshot()),
         ask_user_questions: None,
         usage: Some(SessionUsageSnapshot {

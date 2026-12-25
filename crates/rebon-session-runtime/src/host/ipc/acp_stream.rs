@@ -510,6 +510,8 @@ mod tests {
             model: None,
             effort: None,
             agent: None,
+            acp_config_options: Vec::new(),
+            acp_context_window: None,
             pending_permission: None,
             ask_user_questions: None,
             usage: None,

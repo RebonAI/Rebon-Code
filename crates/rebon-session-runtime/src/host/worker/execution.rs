@@ -30,6 +30,11 @@ async fn apply_recorded_model(
     state: &BackgroundJobState,
     store: &BackgroundStore,
 ) {
+    // External ACP agents manage their own model selection via
+    // `session/set_config_option` (`acp_turns::prepare_acp_session_for_turn`).
+    if super::acp_turns::acp_agent_of(session).is_some() {
+        return;
+    }
     let Some(wanted) = state
         .identity
         .runtime
@@ -754,17 +759,26 @@ async fn finish_background_turn(
         note_turn_reply(session, store, state);
         // A group member an ACP agent runs answers with its turn; one on
         // Rebon's engine has `group_send` for that.
-        if !turn_cancel.is_cancelled() && super::acp_turns::acp_agent_of(session).is_some() {
-            let last_message = rebon_session_host::background_job_transcript_path_in(
-                &session.projects_root,
-                state,
-            )
-            .and_then(|path| {
-                rebon_session::last_turn_assistant_text(&path)
-                    .ok()
-                    .flatten()
-            });
-            super::acp_turns::answer_group_with_turn(&session.session_id, last_message);
+        if super::acp_turns::acp_agent_of(session).is_some() {
+            let backend = session.engine_half.runtime.session_agents.current_backend();
+            ipc.publish_acp_state(
+                store,
+                &state.identity.job_id,
+                backend.session_config_options(&session.session_id),
+                backend.session_context_window(&session.session_id),
+            );
+            if !turn_cancel.is_cancelled() {
+                let last_message = rebon_session_host::background_job_transcript_path_in(
+                    &session.projects_root,
+                    state,
+                )
+                .and_then(|path| {
+                    rebon_session::last_turn_assistant_text(&path)
+                        .ok()
+                        .flatten()
+                });
+                super::acp_turns::answer_group_with_turn(&session.session_id, last_message);
+            }
         }
     }
     ipc.events.publish_turn(
@@ -1222,7 +1236,9 @@ async fn run_background_turn(
 /// user block is actually being sent.
 #[allow(clippy::too_many_arguments)]
 fn build_background_prompt_request(
+    store: &BackgroundStore,
     state: &BackgroundJobState,
+    ipc: &BackgroundIpcServer,
     session: &crate::EngineSession,
     turn_cancel: &rebon_types::PromptCancel,
     prompt: String,
@@ -1285,17 +1301,26 @@ fn build_background_prompt_request(
         mcp_servers: Vec::new(),
         update_publisher: Some(session.engine_half.update_publisher.clone()),
         // Rebon's engine asks its own broker; an ACP agent asks over ACP,
-        // answered by the session's mode (`acp_turns`).
+        // routing interactive approvals through the IPC permission channel when
+        // a client is watching and falling back to session mode policy otherwise.
         permission_publisher: super::acp_turns::acp_agent_of(session).map(|_| {
-            super::acp_turns::permission_publisher(Arc::clone(
-                &session.engine_half.permission_mode_cell,
-            ))
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            ipc.attach_permission_receiver(state.process.turn_generation, rx);
+            super::acp_turns::interactive_permission_publisher(
+                Arc::clone(&session.engine_half.permission_mode_cell),
+                store.clone(),
+                state.identity.job_id.clone(),
+                tx,
+            )
         }),
         cancel: turn_cancel.clone(),
         thinking_budget: thinking_overrides.thinking_budget,
         max_tokens: thinking_overrides.max_tokens,
         reasoning_effort_ordinal: thinking_overrides.reasoning_effort_ordinal,
-        additional_working_directories: state.identity.runtime.add_dirs.clone(),
+        additional_working_directories: super::acp_turns::effective_add_dirs_for_session(
+            &state.identity.runtime.add_dirs,
+            &session.session_id,
+        ),
         coordinator_mode: Some(session.engine_half.coordinator_mode_handle.get()),
         coordinator_report_paths,
         user_message_uuid: (!resume_saved_user)
@@ -1400,6 +1425,21 @@ fn start_background_side_channels(
         if let Some(selection) = rebon_core::model_routing::routed_selection(&update.update) {
             record_routed_selection(&update_store, &update_job_id, &selection);
             update_status.publish_now(&update_store, &update_job_id);
+        }
+        match &update.update {
+            rebon_types::SessionUpdate::ConfigOptionUpdate { config_options } => {
+                update_status.publish_acp_config_options(
+                    &update_store,
+                    &update_job_id,
+                    config_options.clone(),
+                );
+            }
+            rebon_types::SessionUpdate::UsageUpdate {
+                size: Some(size), ..
+            } => {
+                update_status.publish_acp_context_window(&update_store, &update_job_id, *size);
+            }
+            _ => {}
         }
         // Push before the file write. The log stays as the Agent View's
         // summary source and as crash forensics; this is what a live
@@ -2113,10 +2153,6 @@ async fn execute_background_job_inner(
             PromptSubmitDecision::Continue(worktree) => worktree,
         }
     };
-    // Borrowed out of `state`, so it is taken after the hook above has had its
-    // mutable turn; nothing between there and here touches the attachments.
-    let prompt_images = background_prompt_images_for_execution(state);
-
     // A job launched with an external agent runs *on* that agent rather
     // than handing its (empty) system prompt to the local engine. This
     // is also what puts it in Agent View as itself: the job already has
@@ -2148,7 +2184,18 @@ async fn execute_background_job_inner(
             "agent_backend_selected",
             serde_json::json!({ "agent": agent_id }),
         )?;
+        ipc.publish_agent(
+            store,
+            &state.identity.job_id,
+            Some(session.engine_half.runtime.session_agents.current_id()),
+        );
     }
+    if super::acp_turns::acp_agent_of(&session).is_some() {
+        super::acp_turns::prepare_acp_session_for_turn(store, state, ipc, &session).await;
+    }
+    // Borrowed out of `state`, so it is taken after the hook and ACP setup above
+    // have had their mutable turn; nothing between here and execution touches attachments.
+    let prompt_images = background_prompt_images_for_execution(state);
     apply_background_ceo_command(&mut session, &mut prompt);
     let BackgroundTurnSideChannels {
         update_pump,
@@ -2168,7 +2215,9 @@ async fn execute_background_job_inner(
         task_bridge_state,
     );
     let request = build_background_prompt_request(
+        store,
         state,
+        ipc,
         &session,
         &turn_cancel,
         prompt,

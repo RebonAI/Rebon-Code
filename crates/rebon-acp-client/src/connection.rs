@@ -20,7 +20,7 @@ use std::sync::Arc;
 use rebon_proto::types::{
     error_code, JsonRpcError, JsonRpcMessage, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse,
     JsonRpcVersion, ReadTextFileParams, ReadTextFileResult, RequestId, RequestPermissionParams,
-    RequestPermissionResult, SessionUpdateParams, WriteTextFileParams,
+    RequestPermissionResult, RequestPermissionWireResult, SessionUpdateParams, WriteTextFileParams,
 };
 use rebon_proto::{FramingMode, StdioReader, StdioWriter};
 use serde::de::DeserializeOwned;
@@ -59,6 +59,8 @@ pub mod method {
     pub const INITIALIZE: &str = "initialize";
     pub const SESSION_NEW: &str = "session/new";
     pub const SESSION_LOAD: &str = "session/load";
+    pub const SESSION_CLOSE: &str = "session/close";
+    pub const SESSION_SET_CONFIG_OPTION: &str = "session/set_config_option";
     pub const SESSION_PROMPT: &str = "session/prompt";
     pub const SESSION_CANCEL: &str = "session/cancel";
     pub const SESSION_UPDATE: &str = "session/update";
@@ -375,19 +377,54 @@ async fn serve_request(
     let params = request.params.unwrap_or(serde_json::Value::Null);
     let outcome = match request.method.as_str() {
         method::SESSION_REQUEST_PERMISSION => {
-            let kind = params
+            // Standard ACP agents (including `agy acp`) place tool details
+            // inside `toolCall.{kind, title, name, rawInput, args}` rather
+            // than at the top level of `params`. Backfill the flat fields so
+            // permission policies and UI cards always see tool name, title,
+            // kind, and input.
+            let tool_kind = params
                 .pointer("/toolCall/kind")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_string);
+            let tool_title = params
+                .pointer("/toolCall/title")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string);
+            let tool_name = params
+                .pointer("/toolCall/name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string);
+            let tool_input = params
+                .pointer("/toolCall/rawInput")
+                .or_else(|| params.pointer("/toolCall/args"))
+                .cloned();
             match serde_json::from_value::<RequestPermissionParams>(params) {
                 Ok(mut params) => {
-                    if let Some(kind) = kind {
+                    if let Some(kind) = tool_kind {
                         keep_tool_kind(&mut params, &kind);
+                    }
+                    if params.title.is_none() {
+                        params.title = tool_title.clone();
+                    }
+                    if params.tool_name.is_none() {
+                        params.tool_name = tool_name.or(tool_title);
+                    }
+                    if params.tool_input.is_none() {
+                        params.tool_input = tool_input;
                     }
                     delegate
                         .request_permission(params)
                         .await
-                        .and_then(|result| Ok(serde_json::to_value(result)?))
+                        .and_then(|result| {
+                            // Standard ACP wraps the flat outcome inside
+                            // `{"outcome": {"outcome": "selected", "optionId": ...}}`.
+                            let updated_input = result.updated_input.clone();
+                            let wire = RequestPermissionWireResult {
+                                outcome: result,
+                                updated_input,
+                            };
+                            Ok(serde_json::to_value(wire)?)
+                        })
                 }
                 Err(err) => Err(anyhow::anyhow!("invalid params: {err}")),
             }

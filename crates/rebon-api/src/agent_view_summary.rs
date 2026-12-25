@@ -90,6 +90,14 @@ pub fn extract_agent_view_summary_text(
                     }
                 }
             }
+            rebon_types::SessionUpdate::AgentThoughtChunk { content } => {
+                if !lines.iter().any(|line| line.starts_with("thinking: ")) {
+                    flush_assistant(&mut lines, &mut assistant);
+                    if let Some(text) = content_block_text(content).and_then(|t| clean_inline(&t)) {
+                        lines.push(format!("thinking: {}", truncate_chars(&text, 240)));
+                    }
+                }
+            }
             rebon_types::SessionUpdate::ToolCall {
                 title,
                 kind,
@@ -171,10 +179,14 @@ pub fn extract_agent_view_summary_text(
                 }
             }
             rebon_types::SessionUpdate::ThinkingEnd
+            | rebon_types::SessionUpdate::UserMessageChunk { .. }
             | rebon_types::SessionUpdate::SlashCommands { .. }
+            | rebon_types::SessionUpdate::AvailableCommandsUpdate { .. }
+            | rebon_types::SessionUpdate::CurrentModeUpdate { .. }
             | rebon_types::SessionUpdate::ConfigOptionUpdate { .. }
             | rebon_types::SessionUpdate::ToolCallAutoModeAllowed { .. }
-            | rebon_types::SessionUpdate::TokenUsage { .. } => {}
+            | rebon_types::SessionUpdate::TokenUsage { .. }
+            | rebon_types::SessionUpdate::UsageUpdate { .. } => {}
         }
     }
     flush_assistant(&mut lines, &mut assistant);

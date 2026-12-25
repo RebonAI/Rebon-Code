@@ -34,8 +34,12 @@ impl Sink {
         let (result, error) = match outcome {
             Ok(stop_reason) => (
                 Some(
-                    serde_json::to_value(SessionPromptResult { stop_reason })
-                        .expect("prompt result serializes"),
+                    serde_json::to_value(SessionPromptResult {
+                        stop_reason,
+                        usage: None,
+                        meta: None,
+                    })
+                    .expect("prompt result serializes"),
                 ),
                 None,
             ),

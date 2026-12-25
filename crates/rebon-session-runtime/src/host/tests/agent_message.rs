@@ -102,6 +102,7 @@ fn handle(hosted: &Hosted, request: BackgroundIpcRequest) -> RequestResult {
         &live_mcp_status,
         &live_agent,
         &Default::default(),
+        &Default::default(),
     )
 }
 

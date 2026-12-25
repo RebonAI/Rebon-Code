@@ -698,6 +698,7 @@ impl Default for DefaultHandler {
                 load_session: Some(true),
                 session_capabilities: Some(SessionCapabilities {
                     list: Some(SessionListCapability {}),
+                    ..SessionCapabilities::default()
                 }),
                 prompt_capabilities: Some(PromptCapabilities {
                     image: Some(true),
@@ -1180,6 +1181,9 @@ impl DefaultHandler {
             session_id: record.id,
             config_options: Some(config_options),
             slash_commands: Some(slash_commands),
+            models: None,
+            modes: None,
+            meta: None,
         };
         serde_json::to_value(result).map_err(|e| {
             JsonRpcError::internal_error(format!("failed to serialize SessionNewResult: {e}"))
@@ -1275,6 +1279,8 @@ impl DefaultHandler {
                 }
                 return serde_json::to_value(SessionPromptResult {
                     stop_reason: StopReason::EndTurn,
+                    usage: None,
+                    meta: None,
                 })
                 .map_err(|e| {
                     JsonRpcError::internal_error(format!(
@@ -1486,7 +1492,11 @@ impl DefaultHandler {
             }
         };
 
-        Ok(SessionPromptResult { stop_reason })
+        Ok(SessionPromptResult {
+            stop_reason,
+            usage: None,
+            meta: None,
+        })
     }
 
     /// Handle a `session/load` request.
@@ -1559,6 +1569,9 @@ impl DefaultHandler {
             session_id: record.id,
             config_options: Some(config_options),
             slash_commands: Some(slash_commands),
+            models: None,
+            modes: None,
+            meta: None,
         };
         serde_json::to_value(result).map_err(|e| {
             JsonRpcError::internal_error(format!("failed to serialize SessionLoadResult: {e}"))

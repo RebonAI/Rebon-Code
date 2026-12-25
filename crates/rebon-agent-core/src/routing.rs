@@ -307,6 +307,11 @@ impl<B: AgentBackend + 'static> SessionAgents<B> {
             .clone()
     }
 
+    /// The backend instance currently serving turns for this session.
+    pub fn current_backend(&self) -> Arc<dyn AgentBackend> {
+        self.switch.current()
+    }
+
     /// What the current agent can deliver.
     pub fn capabilities(&self) -> AgentCapabilities {
         self.switch.capabilities()

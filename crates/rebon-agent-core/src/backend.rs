@@ -322,6 +322,31 @@ pub trait AgentBackend: Send + Sync {
     /// Stop an owned connection before its registry builds a replacement.
     /// In-process backends without a connection need no shutdown action.
     async fn shutdown(&self) {}
+
+    /// Dynamic configuration options currently advertised by the backend for
+    /// `session_id` (e.g., ACP `configOptions` for model, thought_level, mode).
+    fn session_config_options(&self, _session_id: &str) -> Vec<rebon_types::ConfigOption> {
+        Vec::new()
+    }
+
+    /// Update a dynamic configuration option on `session_id` (ACP
+    /// `session/set_config_option`), returning the refreshed options list.
+    async fn set_config_option(
+        &self,
+        _session_id: &str,
+        _config_id: &str,
+        _value: &str,
+    ) -> Result<Vec<rebon_types::ConfigOption>, AgentBackendError> {
+        Err(AgentBackendError::Unsupported(
+            "this backend does not expose dynamic config options".to_string(),
+        ))
+    }
+
+    /// Context window size (in tokens) reported by the backend for `session_id`,
+    /// when available (e.g. from ACP `usage_update.size`).
+    fn session_context_window(&self, _session_id: &str) -> Option<u64> {
+        None
+    }
 }
 
 /// The local engine as an [`AgentBackend`].

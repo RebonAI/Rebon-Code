@@ -1363,7 +1363,53 @@ pub enum ToolKind {
     Execute,
     Think,
     Fetch,
+    #[serde(other)]
     Other,
+}
+
+fn default_tool_kind() -> ToolKind {
+    ToolKind::Other
+}
+
+fn default_tool_call_status() -> ToolCallStatus {
+    ToolCallStatus::Pending
+}
+
+fn deserialize_optional_raw_map<'de, D>(
+    deserializer: D,
+    fallback_key: &str,
+) -> Result<Option<HashMap<String, Value>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<Value>::deserialize(deserializer)?;
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(map)) => Ok(Some(map.into_iter().collect())),
+        Some(other) => {
+            let mut map = HashMap::with_capacity(1);
+            map.insert(fallback_key.to_string(), other);
+            Ok(Some(map))
+        }
+    }
+}
+
+fn deserialize_optional_raw_input<'de, D>(
+    deserializer: D,
+) -> Result<Option<HashMap<String, Value>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_optional_raw_map(deserializer, "input")
+}
+
+fn deserialize_optional_raw_output<'de, D>(
+    deserializer: D,
+) -> Result<Option<HashMap<String, Value>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_optional_raw_map(deserializer, "output")
 }
 
 /// Tool call lifecycle status.
@@ -1500,6 +1546,7 @@ impl SlashCommandCategory {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SlashCommand {
     pub name: String,
+    #[serde(default)]
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<SlashCommandInput>,
@@ -1526,7 +1573,7 @@ pub struct SlashCommandInput {
 // Config options
 // ==========================
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ConfigOption {
@@ -1550,7 +1597,7 @@ pub enum ConfigOptionType {
     Text,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ConfigOptionValue {
     pub value: String,
@@ -2143,6 +2190,12 @@ pub enum SessionUpdate {
     /// Streaming text content from the model.
     AgentMessageChunk { content: ContentBlock },
 
+    /// Streaming thought content from the model (standard ACP variant).
+    AgentThoughtChunk { content: ContentBlock },
+
+    /// Replayed user message content (standard ACP variant, emitted during `session/load`).
+    UserMessageChunk { content: ContentBlock },
+
     /// User input that was queued while a prompt was already running and then
     /// consumed between tool rounds.
     #[serde(rename_all = "camelCase")]
@@ -2164,15 +2217,25 @@ pub enum SessionUpdate {
     ToolCall {
         tool_call_id: String,
         title: String,
+        #[serde(default = "default_tool_kind")]
         kind: ToolKind,
+        #[serde(default = "default_tool_call_status")]
         status: ToolCallStatus,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         content: Option<Vec<ToolCallContent>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         locations: Option<Vec<ToolCallLocation>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_optional_raw_input"
+        )]
         raw_input: Option<HashMap<String, Value>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_optional_raw_output"
+        )]
         raw_output: Option<HashMap<String, Value>>,
     },
 
@@ -2188,7 +2251,11 @@ pub enum SessionUpdate {
         content: Option<Vec<ToolCallContent>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         locations: Option<Vec<ToolCallLocation>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_optional_raw_output"
+        )]
         raw_output: Option<HashMap<String, Value>>,
     },
 
@@ -2226,9 +2293,20 @@ pub enum SessionUpdate {
     /// Slash commands list.
     SlashCommands { commands: Vec<SlashCommand> },
 
+    /// Available slash commands update (standard ACP variant).
+    #[serde(rename_all = "camelCase")]
+    AvailableCommandsUpdate {
+        #[serde(default)]
+        available_commands: Vec<SlashCommand>,
+    },
+
     /// Config option update.
     #[serde(rename_all = "camelCase")]
     ConfigOptionUpdate { config_options: Vec<ConfigOption> },
+
+    /// Current session mode update (standard ACP variant).
+    #[serde(rename_all = "camelCase")]
+    CurrentModeUpdate { current_mode_id: String },
 
     /// Session-local context was reset and the engine is continuing
     /// with a fresh conversation (e.g. approved clear-context plan).
@@ -2261,6 +2339,17 @@ pub enum SessionUpdate {
         input_tokens: u32,
         #[serde(default, skip_serializing_if = "is_zero_u32")]
         output_tokens: u32,
+    },
+
+    /// Context window and per-turn token usage update (standard ACP variant).
+    #[serde(rename_all = "camelCase")]
+    UsageUpdate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        used: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u64>,
+        #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+        meta: Option<HashMap<String, Value>>,
     },
 }
 
@@ -2295,6 +2384,127 @@ mod compaction_update_tests {
         assert!(matches!(
             serde_json::from_value::<SessionUpdate>(old).unwrap(),
             SessionUpdate::CompactingStarted { manual: false, .. }
+        ));
+    }
+
+    #[test]
+    fn tool_call_raw_input_and_output_accept_string_object_and_null() {
+        // Real `agy acp` sends a plain string `rawOutput` for `read_file` and
+        // an object `rawOutput` for `run_command`.
+        let str_update: SessionUpdate = serde_json::from_value(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "tc-1",
+            "status": "completed",
+            "rawOutput": "Showing lines 1-3 of 3\nhello"
+        }))
+        .unwrap();
+        match str_update {
+            SessionUpdate::ToolCallUpdate { raw_output, .. } => {
+                assert_eq!(
+                    raw_output.unwrap().get("output").and_then(|v| v.as_str()),
+                    Some("Showing lines 1-3 of 3\nhello")
+                );
+            }
+            other => panic!("expected ToolCallUpdate, got {other:?}"),
+        }
+
+        let obj_update: SessionUpdate = serde_json::from_value(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "tc-2",
+            "status": "completed",
+            "rawOutput": {"output": "ok", "exit_code": 0}
+        }))
+        .unwrap();
+        match obj_update {
+            SessionUpdate::ToolCallUpdate { raw_output, .. } => {
+                let map = raw_output.unwrap();
+                assert_eq!(map.get("exit_code").and_then(|v| v.as_i64()), Some(0));
+            }
+            other => panic!("expected ToolCallUpdate, got {other:?}"),
+        }
+
+        let call: SessionUpdate = serde_json::from_value(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "tc-3",
+            "title": "custom",
+            "kind": "future_kind",
+            "rawInput": "plain arg",
+            "rawOutput": null
+        }))
+        .unwrap();
+        match call {
+            SessionUpdate::ToolCall {
+                kind,
+                status,
+                raw_input,
+                raw_output,
+                ..
+            } => {
+                assert_eq!(kind, super::ToolKind::Other);
+                assert_eq!(status, super::ToolCallStatus::Pending);
+                assert_eq!(
+                    raw_input.unwrap().get("input").and_then(|v| v.as_str()),
+                    Some("plain arg")
+                );
+                assert!(raw_output.is_none());
+            }
+            other => panic!("expected ToolCall, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn standard_acp_session_update_variants_deserialize() {
+        let thought: SessionUpdate = serde_json::from_value(json!({
+            "sessionUpdate": "agent_thought_chunk",
+            "content": {"type": "text", "text": "thinking..."}
+        }))
+        .unwrap();
+        assert!(matches!(thought, SessionUpdate::AgentThoughtChunk { .. }));
+
+        let user: SessionUpdate = serde_json::from_value(json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": "hi"}
+        }))
+        .unwrap();
+        assert!(matches!(user, SessionUpdate::UserMessageChunk { .. }));
+
+        let cmds: SessionUpdate = serde_json::from_value(json!({
+            "sessionUpdate": "available_commands_update",
+            "availableCommands": [{"name": "compact", "description": "Compact context"}]
+        }))
+        .unwrap();
+        match cmds {
+            SessionUpdate::AvailableCommandsUpdate { available_commands } => {
+                assert_eq!(available_commands.len(), 1);
+                assert_eq!(available_commands[0].name, "compact");
+            }
+            other => panic!("expected AvailableCommandsUpdate, got {other:?}"),
+        }
+
+        let usage: SessionUpdate = serde_json::from_value(json!({
+            "sessionUpdate": "usage_update",
+            "used": 10023,
+            "size": 1000000,
+            "_meta": {"antigravity": {"turnUsage": {"inputTokens": 10023, "outputTokens": 42}}}
+        }))
+        .unwrap();
+        match usage {
+            SessionUpdate::UsageUpdate { used, size, meta } => {
+                assert_eq!(used, Some(10023));
+                assert_eq!(size, Some(1000000));
+                assert!(meta.is_some());
+            }
+            other => panic!("expected UsageUpdate, got {other:?}"),
+        }
+
+        let mode: SessionUpdate = serde_json::from_value(json!({
+            "sessionUpdate": "current_mode_update",
+            "currentModeId": "plan"
+        }))
+        .unwrap();
+        assert!(matches!(
+            mode,
+            SessionUpdate::CurrentModeUpdate { current_mode_id } if current_mode_id == "plan"
         ));
     }
 }

@@ -439,6 +439,17 @@ pub fn translate_session_update(app: &mut AppState, params: SessionUpdateParams)
         SessionUpdate::AgentMessageChunk { content } => {
             translate_agent_message_chunk(app, &session_id, content);
         }
+        SessionUpdate::AgentThoughtChunk { content } => {
+            if let ContentBlock::Text(text) = content {
+                if !text.text.is_empty() {
+                    apply_with_flush(app, Action::AppendStreamingThinking(text.text));
+                }
+            }
+        }
+        SessionUpdate::UserMessageChunk { .. }
+        | SessionUpdate::AvailableCommandsUpdate { .. }
+        | SessionUpdate::CurrentModeUpdate { .. }
+        | SessionUpdate::UsageUpdate { .. } => {}
         SessionUpdate::QueuedUserMessage {
             uuid,
             content,
@@ -737,6 +748,18 @@ pub(crate) fn project_remote_session_update(
             }
             translate_agent_message_chunk(app, &session_id, content);
         }
+        SessionUpdate::AgentThoughtChunk { content } => {
+            if let ContentBlock::Text(text) = content {
+                if !text.text.is_empty() {
+                    effect.thinking_delta = Some(text.text.clone());
+                    apply_with_flush(app, Action::AppendStreamingThinking(text.text));
+                }
+            }
+        }
+        SessionUpdate::UserMessageChunk { .. }
+        | SessionUpdate::AvailableCommandsUpdate { .. }
+        | SessionUpdate::CurrentModeUpdate { .. }
+        | SessionUpdate::UsageUpdate { .. } => {}
         // The runner consumes this as a turn boundary. Persisted transcript
         // replay owns the user row, so remote projection must not commit it.
         SessionUpdate::QueuedUserMessage { .. } => {}
