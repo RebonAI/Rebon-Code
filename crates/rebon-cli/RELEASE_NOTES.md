@@ -8,6 +8,13 @@ Each section is a `## <version>` heading followed by one to four `- ` items.
 Keep every item within 36 columns: that is the narrowest the banner's notes
 column gets, and a longer line is cut off.
 
+## 1.40.0
+
+- Deep Antigravity ACP (agy) support
+- ACP model, thought & perm controls
+- Group handoff docs (GROUP.md)
+- Auto-archive replies & group dirs
+
 ## 1.39.0
 
 - Opt-in verify on router workers
