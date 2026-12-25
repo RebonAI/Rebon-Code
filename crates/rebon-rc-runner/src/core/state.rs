@@ -147,6 +147,8 @@ pub(crate) mod tests {
             ask_user_questions: None,
             usage: None,
             mcp: None,
+            acp_config_options: Vec::new(),
+            acp_context_window: None,
             client_leases: Vec::new(),
             last_command_id: None,
             last_command_at_ms: 0,

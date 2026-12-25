@@ -103,6 +103,9 @@ fn optional_fields_are_omitted_not_nulled() {
             session_id: "s".into(),
             config_options: None,
             slash_commands: None,
+            models: None,
+            modes: None,
+            meta: None,
         })
         .unwrap(),
         serde_json::to_value(proto::RequestPermissionParams {

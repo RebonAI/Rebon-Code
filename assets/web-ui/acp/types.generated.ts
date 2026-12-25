@@ -788,6 +788,19 @@ export interface PromptCapabilities {
 }
 
 /**
+ * Token usage reported by an ACP agent on `session/prompt` or in
+ * `usage_update._meta.antigravity.turnUsage`.
+ */
+export interface PromptUsage {
+  cachedReadTokens?: number;
+  cachedWriteTokens?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  thoughtTokens?: number;
+  totalTokens?: number;
+}
+
+/**
  * What rebon hangs at `_meta.rebon` on standard ACP messages.
  *
  * The standard shapes are fixed, and several rebon facts have to ride along
@@ -1020,7 +1033,11 @@ export interface ServerInfo {
 }
 
 export interface SessionCapabilities {
+  additionalDirectories?: JsonValue;
+  close?: JsonValue;
+  fork?: JsonValue;
   list?: SessionListCapability;
+  resume?: JsonValue;
 }
 
 /** A method that answers nothing but "done". */
@@ -1052,19 +1069,31 @@ export interface SessionListResult {
 }
 
 export interface SessionLoadResult {
+  _meta?: Record<string, JsonValue>;
   configOptions?: ConfigOption[];
-  sessionId: string;
+  models?: JsonValue;
+  modes?: JsonValue;
+  /**
+   * Standard ACP allows `session/load` responses to omit `sessionId`
+   * because the client already passed it in the request.
+   */
+  sessionId?: string;
   slashCommands?: SlashCommand[];
 }
 
 export interface SessionNewResult {
+  _meta?: Record<string, JsonValue>;
   configOptions?: ConfigOption[];
+  models?: JsonValue;
+  modes?: JsonValue;
   sessionId: string;
   slashCommands?: SlashCommand[];
 }
 
 export interface SessionPromptResult {
+  _meta?: Record<string, JsonValue>;
   stopReason: StopReason;
+  usage?: PromptUsage;
 }
 
 export interface SessionSetConfigOptionResult {
@@ -1079,6 +1108,13 @@ export interface SessionSetConfigOptionResult {
  * bug class this whole snapshot exists to remove.
  */
 export interface SessionStatusSnapshot {
+  /**
+   * Dynamic config options exposed by the active external ACP agent
+   * (`model`, `thought_level`, `mode`, …). Empty for Rebon's own engine.
+   */
+  acpConfigOptions?: JsonValue[];
+  /** Context window size (in tokens) reported by the active external ACP agent. */
+  acpContextWindow?: number;
   agent?: string;
   askUserQuestions?: ForegroundQuestion[];
   /** A model turn is in flight, so a client shows Stop rather than Send. */
@@ -1123,6 +1159,14 @@ export type SessionUpdate =
     sessionUpdate: "agent_message_chunk";
   }
   | {
+    content: ContentBlock;
+    sessionUpdate: "agent_thought_chunk";
+  }
+  | {
+    content: ContentBlock;
+    sessionUpdate: "user_message_chunk";
+  }
+  | {
     content: ContentBlock[];
     imagePasteIds?: number[];
     sessionUpdate: "queued_user_message";
@@ -1137,12 +1181,12 @@ export type SessionUpdate =
   }
   | {
     content?: ToolCallContent[];
-    kind: ToolKind;
+    kind?: ToolKind;
     locations?: ToolCallLocation[];
     rawInput?: Record<string, JsonValue>;
     rawOutput?: Record<string, JsonValue>;
     sessionUpdate: "tool_call";
-    status: ToolCallStatus;
+    status?: ToolCallStatus;
     title: string;
     toolCallId: string;
   }
@@ -1183,8 +1227,16 @@ export type SessionUpdate =
     sessionUpdate: "slash_commands";
   }
   | {
+    availableCommands?: SlashCommand[];
+    sessionUpdate: "available_commands_update";
+  }
+  | {
     configOptions: ConfigOption[];
     sessionUpdate: "config_option_update";
+  }
+  | {
+    currentModeId: string;
+    sessionUpdate: "current_mode_update";
   }
   | {
     plan?: string;
@@ -1200,6 +1252,12 @@ export type SessionUpdate =
     inputTokens?: number;
     outputTokens?: number;
     sessionUpdate: "token_usage";
+  }
+  | {
+    _meta?: Record<string, JsonValue>;
+    sessionUpdate: "usage_update";
+    size?: number;
+    used?: number;
   };
 
 /** Outer envelope for the `session/update` notification. */
@@ -1265,7 +1323,7 @@ export interface SkillsResponse {
 export interface SlashCommand {
   aliases?: string[];
   category?: SlashCommandCategory;
-  description: string;
+  description?: string;
   input?: SlashCommandInput;
   name: string;
 }

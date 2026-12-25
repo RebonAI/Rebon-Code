@@ -1838,6 +1838,60 @@
       },
       "type": "object"
     },
+    "PromptUsage": {
+      "description": "Token usage reported by an ACP agent on `session/prompt` or in\n`usage_update._meta.antigravity.turnUsage`.",
+      "properties": {
+        "cachedReadTokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cachedWriteTokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "inputTokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "outputTokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "thoughtTokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "totalTokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "RebonMeta": {
       "description": "What rebon hangs at `_meta.rebon` on standard ACP messages.\n\nThe standard shapes are fixed, and several rebon facts have to ride along\nanyway: which cursor a `session/update` carries, which pending permission a\n`session/request_permission` is about, the fence a `session/cancel` is only\nvalid against. ACP reserves `_meta` for exactly this, so nothing standard\nis bent to fit.\n\nEvery field is optional and skipped when absent, so a message that needs\none fact does not carry the other nine as nulls.",
       "properties": {
@@ -2317,6 +2371,9 @@
     },
     "SessionCapabilities": {
       "properties": {
+        "additionalDirectories": true,
+        "close": true,
+        "fork": true,
         "list": {
           "anyOf": [
             {
@@ -2326,7 +2383,8 @@
               "type": "null"
             }
           ]
-        }
+        },
+        "resume": true
       },
       "type": "object"
     },
@@ -2397,6 +2455,13 @@
     },
     "SessionLoadResult": {
       "properties": {
+        "_meta": {
+          "additionalProperties": true,
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "configOptions": {
           "items": {
             "$ref": "#/$defs/ConfigOption"
@@ -2406,7 +2471,11 @@
             "null"
           ]
         },
+        "models": true,
+        "modes": true,
         "sessionId": {
+          "default": "",
+          "description": "Standard ACP allows `session/load` responses to omit `sessionId`\nbecause the client already passed it in the request.",
           "type": "string"
         },
         "slashCommands": {
@@ -2419,13 +2488,17 @@
           ]
         }
       },
-      "required": [
-        "sessionId"
-      ],
       "type": "object"
     },
     "SessionNewResult": {
       "properties": {
+        "_meta": {
+          "additionalProperties": true,
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "configOptions": {
           "items": {
             "$ref": "#/$defs/ConfigOption"
@@ -2435,6 +2508,8 @@
             "null"
           ]
         },
+        "models": true,
+        "modes": true,
         "sessionId": {
           "type": "string"
         },
@@ -2455,8 +2530,25 @@
     },
     "SessionPromptResult": {
       "properties": {
+        "_meta": {
+          "additionalProperties": true,
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "stopReason": {
           "$ref": "#/$defs/StopReason"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PromptUsage"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -2481,6 +2573,20 @@
     "SessionStatusSnapshot": {
       "description": "Everything a client must agree with the owner about (invariant I4).\n\nThe client keeps no authoritative copy of any of it: a permission mode, a\nmodel, or a busy flag that a client believes and the owner does not is the\nbug class this whole snapshot exists to remove.",
       "properties": {
+        "acpConfigOptions": {
+          "description": "Dynamic config options exposed by the active external ACP agent\n(`model`, `thought_level`, `mode`, …). Empty for Rebon's own engine.",
+          "items": true,
+          "type": "array"
+        },
+        "acpContextWindow": {
+          "description": "Context window size (in tokens) reported by the active external ACP agent.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "agent": {
           "type": [
             "string",
@@ -2647,6 +2753,40 @@
           "type": "object"
         },
         {
+          "description": "Streaming thought content from the model (standard ACP variant).",
+          "properties": {
+            "content": {
+              "$ref": "#/$defs/ContentBlock"
+            },
+            "sessionUpdate": {
+              "const": "agent_thought_chunk",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sessionUpdate",
+            "content"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Replayed user message content (standard ACP variant, emitted during `session/load`).",
+          "properties": {
+            "content": {
+              "$ref": "#/$defs/ContentBlock"
+            },
+            "sessionUpdate": {
+              "const": "user_message_chunk",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sessionUpdate",
+            "content"
+          ],
+          "type": "object"
+        },
+        {
           "description": "User input that was queued while a prompt was already running and then\nconsumed between tool rounds.",
           "properties": {
             "content": {
@@ -2724,7 +2864,8 @@
               ]
             },
             "kind": {
-              "$ref": "#/$defs/ToolKind"
+              "$ref": "#/$defs/ToolKind",
+              "default": "other"
             },
             "locations": {
               "items": {
@@ -2754,7 +2895,8 @@
               "type": "string"
             },
             "status": {
-              "$ref": "#/$defs/ToolCallStatus"
+              "$ref": "#/$defs/ToolCallStatus",
+              "default": "pending"
             },
             "title": {
               "type": "string"
@@ -2766,9 +2908,7 @@
           "required": [
             "sessionUpdate",
             "toolCallId",
-            "title",
-            "kind",
-            "status"
+            "title"
           ],
           "type": "object"
         },
@@ -2939,6 +3079,26 @@
           "type": "object"
         },
         {
+          "description": "Available slash commands update (standard ACP variant).",
+          "properties": {
+            "availableCommands": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/SlashCommand"
+              },
+              "type": "array"
+            },
+            "sessionUpdate": {
+              "const": "available_commands_update",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sessionUpdate"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Config option update.",
           "properties": {
             "configOptions": {
@@ -2955,6 +3115,23 @@
           "required": [
             "sessionUpdate",
             "configOptions"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Current session mode update (standard ACP variant).",
+          "properties": {
+            "currentModeId": {
+              "type": "string"
+            },
+            "sessionUpdate": {
+              "const": "current_mode_update",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sessionUpdate",
+            "currentModeId"
           ],
           "type": "object"
         },
@@ -3025,6 +3202,42 @@
             "sessionUpdate": {
               "const": "token_usage",
               "type": "string"
+            }
+          },
+          "required": [
+            "sessionUpdate"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Context window and per-turn token usage update (standard ACP variant).",
+          "properties": {
+            "_meta": {
+              "additionalProperties": true,
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "sessionUpdate": {
+              "const": "usage_update",
+              "type": "string"
+            },
+            "size": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "used": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
             }
           },
           "required": [
@@ -3197,6 +3410,7 @@
           ]
         },
         "description": {
+          "default": "",
           "type": "string"
         },
         "input": {
@@ -3214,8 +3428,7 @@
         }
       },
       "required": [
-        "name",
-        "description"
+        "name"
       ],
       "type": "object"
     },
