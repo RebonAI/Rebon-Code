@@ -24,12 +24,12 @@ use rebon_agent_core::publisher::{ChannelPermissionRequestPublisher, SessionUpda
 use rebon_proto::types::{
     error_code, AgentCapabilities, AuthMethod, ConfigOption, ContentBlock, ImplementationInfo,
     InitializeParams, InitializeResult, JsonRpcError, McpCapabilities, McpServerConfig,
-    PromptCapabilities, ProtocolVersion, SessionCancelParams, SessionCapabilities, SessionInfo,
-    SessionListCapability, SessionListParams, SessionListResult, SessionLoadParams,
-    SessionLoadResult, SessionNewParams, SessionNewResult, SessionPromptParams,
-    SessionPromptResult, SessionSetConfigOptionParams, SessionSetConfigOptionResult,
-    SessionSteeringParams, SessionSteeringResult, SessionUpdate, SteeringOutcome, StopReason,
-    TextContent,
+    PromptCapabilities, ProtocolVersion, SessionCancelParams, SessionCapabilities,
+    SessionCheckpointsParams, SessionInfo, SessionListCapability, SessionListParams,
+    SessionListResult, SessionLoadParams, SessionLoadResult, SessionNewParams, SessionNewResult,
+    SessionPromptParams, SessionPromptResult, SessionRewindParams, SessionSetConfigOptionParams,
+    SessionSetConfigOptionResult, SessionSteeringParams, SessionSteeringResult, SessionUpdate,
+    SteeringOutcome, StopReason, TextContent,
 };
 use rebon_session::session_storage::{default_projects_root, format_system_time_iso_ms};
 
@@ -1111,22 +1111,22 @@ impl DefaultHandler {
         self.state.mark_initialized()?;
 
         let protocol_version = std::cmp::min(params.protocol_version, self.max_protocol_version);
+        let mut meta = HashMap::from([(
+            "checkpoints".to_string(),
+            serde_json::json!({ "supported": true, "fork": true }),
+        )]);
+        if self.steering_sink.is_some() {
+            meta.insert(
+                "steering".to_string(),
+                serde_json::json!({ "supported": true }),
+            );
+        }
         let result = InitializeResult {
             protocol_version,
             agent_capabilities: self.agent_capabilities.clone(),
             auth_methods: self.auth_methods.clone(),
             agent_info: Some(self.agent_info.clone()),
-            // Top-level `_meta`, a sibling of agentCapabilities — the
-            // spelling both claude-agent-acp and codex-acp use, which
-            // Rebon's own ACP client already reads. Advertised only
-            // when a steering sink is wired, so `_session/steering`
-            // support and its advertisement can never disagree.
-            meta: self.steering_sink.is_some().then(|| {
-                HashMap::from([(
-                    "steering".to_string(),
-                    serde_json::json!({ "supported": true }),
-                )])
-            }),
+            meta: Some(meta),
         };
         serde_json::to_value(result).map_err(|e| {
             JsonRpcError::internal_error(format!("failed to serialize InitializeResult: {e}"))
@@ -1733,6 +1733,130 @@ impl DefaultHandler {
         })
     }
 
+    fn session_checkpoints(&self, params: Option<Value>) -> Result<Value, JsonRpcError> {
+        self.state.require_initialized()?;
+        let params: SessionCheckpointsParams = match params {
+            Some(v) => serde_json::from_value(v).map_err(|e| {
+                JsonRpcError::invalid_params(format!("_session/checkpoints params: {e}"))
+            })?,
+            None => {
+                return Err(JsonRpcError::invalid_params(
+                    "_session/checkpoints requires params",
+                ))
+            }
+        };
+        if params.session_id.trim().is_empty() {
+            return Err(JsonRpcError::invalid_params(
+                "_session/checkpoints requires a non-empty sessionId",
+            ));
+        }
+        let cwd = params
+            .cwd
+            .as_deref()
+            .filter(|cwd| !cwd.trim().is_empty())
+            .map(str::to_string)
+            .or_else(|| self.state.session_storage_cwd(&params.session_id))
+            .or_else(|| self.default_cwd.clone())
+            .ok_or_else(|| {
+                JsonRpcError::invalid_params(format!(
+                    "_session/checkpoints requires cwd for unloaded session {}",
+                    params.session_id
+                ))
+            })?;
+        let projects_root = self
+            .projects_root
+            .clone()
+            .unwrap_or_else(default_projects_root);
+        let result = super::checkpoints::collect_session_checkpoints(
+            &projects_root,
+            &cwd,
+            &params.session_id,
+        )?;
+        serde_json::to_value(result).map_err(|e| {
+            JsonRpcError::internal_error(format!(
+                "failed to serialize SessionCheckpointsResult: {e}"
+            ))
+        })
+    }
+
+    fn session_rewind(&self, params: Option<Value>) -> Result<Value, JsonRpcError> {
+        self.state.require_initialized()?;
+        let params: SessionRewindParams = match params {
+            Some(v) => serde_json::from_value(v)
+                .map_err(|e| JsonRpcError::invalid_params(format!("_session/rewind params: {e}")))?,
+            None => {
+                return Err(JsonRpcError::invalid_params(
+                    "_session/rewind requires params",
+                ))
+            }
+        };
+        if params.session_id.trim().is_empty() || params.checkpoint_id.trim().is_empty() {
+            return Err(JsonRpcError::invalid_params(
+                "_session/rewind requires non-empty sessionId and checkpointId",
+            ));
+        }
+        let cwd = params
+            .cwd
+            .as_deref()
+            .filter(|cwd| !cwd.trim().is_empty())
+            .map(str::to_string)
+            .or_else(|| self.state.session_storage_cwd(&params.session_id))
+            .or_else(|| self.default_cwd.clone())
+            .ok_or_else(|| {
+                JsonRpcError::invalid_params(format!(
+                    "_session/rewind requires cwd for unloaded session {}",
+                    params.session_id
+                ))
+            })?;
+        let projects_root = self
+            .projects_root
+            .clone()
+            .unwrap_or_else(default_projects_root);
+        let result = super::checkpoints::execute_session_rewind(&projects_root, &cwd, &params)?;
+        serde_json::to_value(result).map_err(|e| {
+            JsonRpcError::internal_error(format!("failed to serialize SessionRewindResult: {e}"))
+        })
+    }
+
+    fn session_fork(&self, params: Option<Value>) -> Result<Value, JsonRpcError> {
+        self.state.require_initialized()?;
+        let params: rebon_proto::types::SessionForkParams = match params {
+            Some(v) => serde_json::from_value(v)
+                .map_err(|e| JsonRpcError::invalid_params(format!("_session/fork params: {e}")))?,
+            None => {
+                return Err(JsonRpcError::invalid_params(
+                    "_session/fork requires params",
+                ))
+            }
+        };
+        if params.session_id.trim().is_empty() || params.checkpoint_id.trim().is_empty() {
+            return Err(JsonRpcError::invalid_params(
+                "_session/fork requires non-empty sessionId and checkpointId",
+            ));
+        }
+        let cwd = params
+            .cwd
+            .as_deref()
+            .filter(|cwd| !cwd.trim().is_empty())
+            .map(str::to_string)
+            .or_else(|| self.state.session_storage_cwd(&params.session_id))
+            .or_else(|| self.default_cwd.clone())
+            .ok_or_else(|| {
+                JsonRpcError::invalid_params(format!(
+                    "_session/fork requires cwd for unloaded session {}",
+                    params.session_id
+                ))
+            })?;
+        let projects_root = self
+            .projects_root
+            .clone()
+            .unwrap_or_else(default_projects_root);
+        let result = super::checkpoints::execute_session_fork(&projects_root, &cwd, &params)?;
+        serde_json::to_value(result).map_err(|e| {
+            JsonRpcError::internal_error(format!("failed to serialize SessionForkResult: {e}"))
+        })
+    }
+
     /// Handle a `_session/steering` extension request: inject a user
     /// message into the session's running prompt turn instead of
     /// queueing a separate `session/prompt`.
@@ -1941,6 +2065,9 @@ impl RequestHandler for DefaultHandler {
             "session/list" => self.session_list(params),
             "session/prompt" => self.session_prompt(params).await,
             "session/set_config_option" => self.session_set_config_option(params),
+            "_session/checkpoints" => self.session_checkpoints(params),
+            "_session/rewind" => self.session_rewind(params),
+            "_session/fork" => self.session_fork(params),
             "_session/steering" => self.session_steering(params).await,
             _ => Err(JsonRpcError::method_not_found(method)),
         }

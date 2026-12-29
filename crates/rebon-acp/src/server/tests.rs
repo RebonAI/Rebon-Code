@@ -6348,9 +6348,10 @@ async fn initialize_advertises_steering_only_when_sink_is_wired() {
         .await
         .unwrap();
     assert!(
-        result.get("_meta").is_none(),
+        result["_meta"].get("steering").is_none(),
         "no sink must mean no steering advertisement: {result}"
     );
+    assert_eq!(result["_meta"]["checkpoints"]["supported"], true);
 }
 
 #[tokio::test]

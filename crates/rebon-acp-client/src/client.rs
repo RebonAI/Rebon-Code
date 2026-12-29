@@ -24,8 +24,9 @@ use std::sync::Arc;
 use rebon_proto::types::{
     AgentCapabilities as ProtoAgentCapabilities, AuthMethod, ClientCapabilities, ContentBlock,
     FsCapabilities, ImplementationInfo, InitializeParams, InitializeResult, McpServerConfig,
-    ProtocolVersion, SessionCancelParams, SessionCloseParams, SessionLoadParams, SessionLoadResult,
-    SessionNewParams, SessionNewResult, SessionPromptParams, SessionPromptResult,
+    ProtocolVersion, SessionCancelParams, SessionCheckpointsParams, SessionCheckpointsResult,
+    SessionCloseParams, SessionLoadParams, SessionLoadResult, SessionNewParams, SessionNewResult,
+    SessionPromptParams, SessionPromptResult, SessionRewindParams, SessionRewindResult,
     SessionSetConfigOptionParams, SessionSetConfigOptionResult, SessionSteeringParams,
     SessionSteeringResult,
 };
@@ -463,6 +464,66 @@ impl AcpClient {
                     session_id: session_id.into(),
                 },
             )
+            .await?)
+    }
+
+    /// Whether the agent advertised `_meta.checkpoints.supported`.
+    pub fn supports_checkpoints(&self) -> bool {
+        self.agent_meta
+            .as_ref()
+            .and_then(|meta| meta.get("checkpoints"))
+            .and_then(|checkpoints| checkpoints.get("supported"))
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false)
+    }
+
+    /// Ask the agent over ACP for a session's rewind checkpoints.
+    pub async fn session_checkpoints(
+        &self,
+        session_id: impl Into<String>,
+        cwd: Option<String>,
+    ) -> Result<SessionCheckpointsResult, ClientError> {
+        Ok(self
+            .connection
+            .request(
+                method::SESSION_CHECKPOINTS,
+                SessionCheckpointsParams {
+                    session_id: session_id.into(),
+                    cwd,
+                },
+            )
+            .await?)
+    }
+
+    /// Whether the agent advertised `_meta.checkpoints.fork`.
+    pub fn supports_fork(&self) -> bool {
+        self.agent_meta
+            .as_ref()
+            .and_then(|meta| meta.get("checkpoints"))
+            .and_then(|checkpoints| checkpoints.get("fork"))
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false)
+    }
+
+    /// Ask the agent over ACP to rewind a session to a checkpoint.
+    pub async fn session_rewind(
+        &self,
+        params: SessionRewindParams,
+    ) -> Result<SessionRewindResult, ClientError> {
+        Ok(self
+            .connection
+            .request(method::SESSION_REWIND, params)
+            .await?)
+    }
+
+    /// Ask the agent over ACP to fork a new session from a checkpoint.
+    pub async fn session_fork(
+        &self,
+        params: rebon_proto::SessionForkParams,
+    ) -> Result<rebon_proto::SessionForkResult, ClientError> {
+        Ok(self
+            .connection
+            .request(method::SESSION_FORK, params)
             .await?)
     }
 

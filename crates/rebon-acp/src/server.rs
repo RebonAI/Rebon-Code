@@ -52,12 +52,14 @@ use rebon_proto::types::ProtocolVersion;
 /// Highest ACP protocol version understood by this server.
 pub const ACP_PROTOCOL_VERSION: ProtocolVersion = 1;
 
+pub use checkpoints::{collect_session_checkpoints, execute_session_fork, execute_session_rewind};
 pub use handler::{
     acp_prompt_with_ultrawork_reminder, starts_with_ultrawork_command, DefaultHandler,
     RequestHandler, SessionConfigOptions, SteeringMessage, SteeringSink,
 };
 pub use loop_::{serve, serve_with_publisher, serve_with_publishers};
 
+mod checkpoints;
 mod commands;
 mod config;
 mod handler;

@@ -159,10 +159,21 @@ const TERMINAL_ONLY: &[(&str, &str)] = &[("zcode", "ZCode")];
 /// duplicate copy. When falling back to a downloaded binary whose registry
 /// target omits `args` (such as upstream `antigravity-acp` on Windows), the
 /// same default ACP arguments are filled in.
-const PREFER_LOCAL_CLI: &[(&str, &str, &[&str])] =
-    &[("antigravity", "agy", &["acp", "--process-per-session"])];
+const PREFER_LOCAL_CLI: &[(&str, &str, &[&str])] = &[
+    ("antigravity", "agy", &["acp", "--process-per-session"]),
+    ("opencode", "opencode", &["acp"]),
+    ("opencode-v2", "opencode", &["acp"]),
+    ("gemini", "gemini", &["--acp"]),
+    ("qwen-code", "qwen", &["--acp"]),
+    ("kimi", "kimi", &["acp"]),
+    ("kimi-code", "kimi", &["acp"]),
+    ("grok-build", "grok", &["agent", "stdio"]),
+    ("goose", "goose", &["acp"]),
+    ("github-copilot-cli", "copilot", &["--acp"]),
+    ("cursor", "cursor-agent", &["acp"]),
+];
 
-fn preferred_local_cli(registry_id: &str) -> Option<(&'static str, &'static [&'static str])> {
+pub fn preferred_local_cli(registry_id: &str) -> Option<(&'static str, &'static [&'static str])> {
     let id = registry_id.trim().to_ascii_lowercase();
     let base = id.strip_suffix("-acp").unwrap_or(&id);
     PREFER_LOCAL_CLI
@@ -462,7 +473,11 @@ mod tests {
             "binary"
         );
         assert_eq!(
-            choose(goose, Some("windows-x86_64"), all),
+            choose(goose, Some("windows-x86_64"), all).unwrap().kind(),
+            "local"
+        );
+        assert_eq!(
+            choose(goose, Some("windows-x86_64"), none),
             Err(Unavailable::NotForThisPlatform)
         );
 

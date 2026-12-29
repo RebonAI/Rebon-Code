@@ -46,7 +46,8 @@ pub use rebon_session_state::tool_output::{
     extract_locations, tool_result_update_content, trim_raw_output_for_transcript,
 };
 pub use server::{
-    acp_prompt_with_ultrawork_reminder, serve, serve_with_publisher, serve_with_publishers,
+    acp_prompt_with_ultrawork_reminder, collect_session_checkpoints, execute_session_fork,
+    execute_session_rewind, serve, serve_with_publisher, serve_with_publishers,
     starts_with_ultrawork_command, DefaultHandler, RequestHandler, SessionConfigOptions,
     SteeringMessage, SteeringSink, ACP_PROTOCOL_VERSION,
 };

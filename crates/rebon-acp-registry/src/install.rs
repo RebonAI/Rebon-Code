@@ -92,8 +92,9 @@ pub async fn install(
     id: Option<&str>,
     npm: NpmOptions,
 ) -> Result<Installed> {
-    let method = crate::choose(agent, crate::current_platform(), crate::on_path)
+    let mut method = crate::choose(agent, crate::current_platform(), crate::on_path)
         .map_err(|why| anyhow::anyhow!("{} cannot be installed: {why}", agent.name))?;
+    refine_local_cli_args(&mut method).await;
     let id = id
         .map(|id| id.trim().to_string())
         .unwrap_or_else(|| crate::default_id(&agent.id));
@@ -115,6 +116,43 @@ pub async fn install(
         replaced,
         unpacked_in,
     })
+}
+
+/// Chooses `--acp` vs `--experimental-acp` for Gemini CLI from its `--help`
+/// text so both older and newer installations work without manual edits.
+pub fn detect_gemini_acp_flag(help: &str) -> &'static str {
+    let has_acp = help
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '[' | ']' | '(' | ')'))
+        .any(|token| token == "--acp");
+    if has_acp {
+        "--acp"
+    } else if help.contains("--experimental-acp") {
+        "--experimental-acp"
+    } else {
+        "--acp"
+    }
+}
+
+async fn refine_local_cli_args(method: &mut Method) {
+    let Method::Local { command, args, .. } = method else {
+        return;
+    };
+    if !command.eq_ignore_ascii_case("gemini") {
+        return;
+    }
+    let mut cmd = tokio::process::Command::new(command.as_str());
+    cmd.arg("--help");
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    if let Ok(Ok(out)) =
+        tokio::time::timeout(std::time::Duration::from_secs(5), cmd.output()).await
+    {
+        let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
+        combined.push('\n');
+        combined.push_str(&String::from_utf8_lossy(&out.stderr));
+        let flag = detect_gemini_acp_flag(&combined);
+        *args = vec![flag.to_string()];
+    }
 }
 
 /// Takes the entry `id` out of `acpAgents`, and with it the download
@@ -828,5 +866,18 @@ mod tests {
         assert_eq!(path_safe("../../etc"), "_.._etc");
         assert_eq!(path_safe(".."), "_");
         assert_eq!(path_safe("1.0/beta"), "1.0_beta");
+    }
+
+    #[test]
+    fn gemini_acp_flag_detection_handles_stable_and_experimental_cli_help() {
+        assert_eq!(
+            detect_gemini_acp_flag("  --experimental-acp  Starts the agent in ACP mode"),
+            "--experimental-acp"
+        );
+        assert_eq!(
+            detect_gemini_acp_flag("  --acp  Start ACP server\n  --experimental-acp  Alias"),
+            "--acp"
+        );
+        assert_eq!(detect_gemini_acp_flag("no matching flag"), "--acp");
     }
 }

@@ -70,6 +70,15 @@ pub mod method {
     /// Extension request: inject a message into the running turn.
     /// Advertised by the agent via `InitializeResult._meta.steering`.
     pub const SESSION_STEERING: &str = "_session/steering";
+    /// Extension request: list a session's rewindable checkpoints and file-snapshot status.
+    /// Advertised by the agent via `InitializeResult._meta.checkpoints`.
+    pub const SESSION_CHECKPOINTS: &str = "_session/checkpoints";
+    /// Extension request: rewind a session to a checkpoint.
+    /// Advertised by the agent via `InitializeResult._meta.checkpoints`.
+    pub const SESSION_REWIND: &str = "_session/rewind";
+    /// Extension request: fork a new session from a checkpoint.
+    /// Advertised by the agent via `InitializeResult._meta.checkpoints.fork`.
+    pub const SESSION_FORK: &str = "_session/fork";
 }
 
 /// What went wrong talking to the agent.
