@@ -4544,60 +4544,6 @@ mod tests {
     }
 
     #[test]
-    fn slash_ceo_task_with_active_prompt_enqueues_without_replacing_active_handle() {
-        let _env = RuntimeModeEnvGuard::set_coordinator(None);
-        let (runtime, handle) = make_immediate_handle();
-        let mut app = AppState::new();
-        let mut session = make_test_tui_session();
-        let (_tx, rx) = oneshot::channel();
-        let active_cancel = PromptCancel::new();
-        let mut active_prompt = Some(ActivePrompt::with_task_notifications(
-            rx,
-            active_cancel.clone(),
-            vec![rebon_plugin_tasks::runtime::TaskId::new("sentinel-ceo")],
-            Vec::new(),
-        ));
-
-        let should_quit = submit_or_queue(
-            &mut app,
-            "/ceo do work".into(),
-            &mut session,
-            &handle,
-            &mut active_prompt,
-            &mut None,
-            UiMode::Screen,
-        );
-
-        assert!(!should_quit);
-        assert!(active_prompt.is_some());
-        assert_eq!(
-            active_prompt
-                .as_ref()
-                .expect("active prompt")
-                .cancel
-                .is_cancelled(),
-            active_cancel.is_cancelled()
-        );
-        assert_eq!(
-            active_prompt
-                .as_ref()
-                .expect("active prompt")
-                .pending_task_notification_ids
-                .as_slice(),
-            &[rebon_plugin_tasks::runtime::TaskId::new("sentinel-ceo")]
-        );
-        assert_eq!(app.queued_commands.len(), 1);
-        assert_eq!(app.queued_submit_payloads.len(), 1);
-        assert_eq!(app.queued_submit_payloads[0].text, "do work");
-        assert!(app.follow_transcript_tail);
-        assert_eq!(app.scroll_offset, app.total_content_lines);
-        assert!(app.coordinator_mode);
-
-        drop(active_prompt.take());
-        runtime.shutdown_background();
-    }
-
-    #[test]
     fn slash_context_opens_dialog_in_screen_mode_and_prints_in_inline_mode() {
         let (runtime, handle) = make_immediate_handle();
         let mut session = make_test_tui_session();
@@ -4814,7 +4760,6 @@ mod tests {
     fn turn_starting_slash_commands_refuse_on_a_session_owned_elsewhere() {
         for command in [
             "/ultrawork do it",
-            "/ceo ship it",
             "/ultraplan build it",
             "/goal ship it",
             // Not turns, but work bound to this terminal and attributed to

@@ -50,6 +50,7 @@ pub(super) fn enter_coordinator_mode(app: &mut AppState, session: &TuiEngineSess
 
 /// Inverse of [`enter_coordinator_mode`]. Restores the ordinary session and
 /// sub-agent filters for the session's current queue context.
+#[allow(dead_code)]
 pub(super) fn exit_coordinator_mode(app: &mut AppState, session: &TuiEngineSession) {
     app.coordinator_mode = false;
     session.apply_coordinator_mode(false);

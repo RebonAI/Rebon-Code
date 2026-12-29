@@ -53,7 +53,7 @@ use crate::session::ultraplan_run::{
     persist_ultraplan_rejection_feedback, ExitPlanGateOutcome,
 };
 
-pub(super) const ULTRAPLAN_CEO_LABEL: &str = "Yes, continue with CEO mode";
+pub(super) const ULTRAPLAN_CEO_LABEL: &str = "Yes, run with parallel workers";
 pub(super) const ULTRAPLAN_ULTRAWORK_LABEL: &str = "Yes, execute with ultrawork";
 
 pub(super) fn drain_pending_permissions(

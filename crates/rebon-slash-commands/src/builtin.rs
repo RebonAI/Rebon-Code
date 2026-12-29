@@ -169,12 +169,6 @@ pub fn builtin_command_table() -> Vec<CommandSpec> {
         )
         .hint("[--file <plan.md>] <prompt>")
         .kind(Prompt),
-        CommandSpec::new(
-            "ceo",
-            "Toggle CEO/coordinator mode; orchestrate workers for complex tasks",
-        )
-        .hint("[on|off|task]")
-        .kind(Prompt),
         // Added rather than reusing /agent, which already means "spawn a
         // sub-agent with this prompt". The two meanings had been sharing that
         // one command, and the spawn side took every input — so switching was

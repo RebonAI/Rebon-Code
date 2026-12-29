@@ -1466,15 +1466,10 @@ mod tests {
             grill.category,
             Some(rebon_types::SlashCommandCategory::Command)
         );
-        let ceo = commands
-            .iter()
-            .find(|c| c.name == "ceo")
-            .expect("ceo command should be registered");
-        assert_eq!(
-            ceo.input.as_ref().and_then(|i| i.hint.as_deref()),
-            Some("[on|off|task]")
+        assert!(
+            !commands.iter().any(|c| c.name == "ceo"),
+            "retired /ceo command should not be advertised in slash commands"
         );
-        assert!(ceo.description.contains("CEO/coordinator"));
         let ultrawork = commands
             .iter()
             .find(|c| c.name == "ultrawork")

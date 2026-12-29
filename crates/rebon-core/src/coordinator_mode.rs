@@ -1,27 +1,18 @@
-//! Coordinator mode — env-gated tool visibility presets.
+//! Kernel orchestration primitives: role-based tool filters, structured worker
+//! deliverable contracts, and worktree commit verification.
 //!
-//! This module centralizes the coordinator-safe tool presets used by
-//! the engine. Coordinator sessions get a narrow in-process tool set,
-//! while spawned async agents receive a broader allow list through
-//! [`rebon_tool::ToolFilter`].
+//! Historically surfaced as a standalone `/ceo` prompt mode, this module now
+//! serves as Rebon's shared **orchestration kernel** backing background workers,
+//! Router dispatch, Agent Group handoff contracts, and Ultraplan parallel
+//! execution without exposing a separate user-facing "CEO mode" concept.
 //!
-//! The module exposes three building blocks:
-//!
-//! - [`coordinator_mode_from_env_default`] — reads
-//!   `REBON_COORDINATOR_MODE` and returns `true` for any truthy value.
-//! - [`ASYNC_AGENT_ALLOWED_TOOLS`] / [`INTERNAL_WORKER_TOOLS`] /
-//!   [`QUEUE_SESSION_TOOLS`] — the canonical tool name lists used by
-//!   mode-aware filters.
-//! - [`async_agent_filter`] / [`coordinator_session_filter`] /
-//!   [`session_filter`] — pre-built [`ToolFilter`]s that the CLI and the
-//!   sub-agent spawner hand to `EngineQueryExecutor::with_tool_filter` or
-//!   `WorkerSpec::with_tool_filter`.
-//!
-//! The filters are **values**, not globals: callers can `intersect`
-//! them with their own rules, override by building a fresh filter,
-//! or skip coordinator mode entirely. The env gate
-//! ([`coordinator_mode_from_env_default`]) is a convenience — the
-//! filter itself works the same regardless of how the caller got it.
+//! Core building blocks:
+//! - Role tool-visibility filters ([`normal_session_filter`], [`async_agent_filter`],
+//!   [`coordinator_session_filter`], [`ROUTER_ONLY_TOOLS`])
+//! - Structured deliverable contract & validation ([`REQUIRED_WORKER_REPORT_SECTIONS`],
+//!   [`validate_worker_report_file`], [`extract_commit_hash`])
+//! - Shared concise deliverable checklists ([`STRUCTURED_DELIVERABLE_CHECKLIST`])
+//!   reused across Router briefs, Agent Group handoffs, and parallel workers.
 
 use std::sync::LazyLock;
 
@@ -953,7 +944,7 @@ through a scratchpad copy or a second worker — write it directly.
     )
 }
 
-/// Required structured sections for coordinator worker report files.
+/// Required structured sections for worker & handoff deliverables.
 pub const REQUIRED_WORKER_REPORT_SECTIONS: [&str; 6] = [
     "Summary",
     "Files Changed / Inspected",
@@ -962,6 +953,14 @@ pub const REQUIRED_WORKER_REPORT_SECTIONS: [&str; 6] = [
     "Blockers / Assumptions",
     "Final Status",
 ];
+
+/// Compact deliverable checklist shared with Router briefs and Agent Group handoffs.
+pub const STRUCTURED_DELIVERABLE_CHECKLIST: &str =
+    "Summary, Files Changed / Inspected, Evidence (paths & lines), Verification / Tests, Blockers / Assumptions, Final Status";
+
+/// Compact deliverable checklist when work runs in an isolated git worktree.
+pub const STRUCTURED_DELIVERABLE_WORKTREE_CHECKLIST: &str =
+    "Summary, Files Changed / Inspected, Evidence (paths & lines), Verification / Tests, Blockers / Assumptions, Final Status, Implementation Commit (branch & commit hash)";
 
 pub const IMPLEMENTATION_COMMIT_REPORT_SECTION: &str = "Implementation Commit";
 

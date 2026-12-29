@@ -19,12 +19,13 @@ use rebon_tool::ToolFilter;
 /// Tools denied to the router session.
 ///
 /// The router keeps normal direct-execution tools (`Read`, `Edit`, `Write`,
-/// `Glob`, `Grep`, `Bash`, `PowerShell`, web tools, etc.) alongside its own
-/// dispatch/memory tools (`crate::coordinator_mode::ROUTER_ONLY_TOOLS`), while
-/// blocking coordinator-only escalation tools, in-process team/sub-agent
-/// spawners, interactive question dialogs (the router talks through
-/// `TellPerson`), and group tools (the router dispatches workers directly
-/// rather than pulling agents into a group).
+/// `Glob`, `Grep`, `Bash`, `PowerShell`, web tools, etc.), interactive user
+/// confirmation (`AskUserQuestion`) for proposing and approving multi-Bot
+/// orchestration plans, its own dispatch/memory tools, and the Rebon memory &
+/// bot-orchestration tools (`orchestrate_list_bots`, `orchestrate_dispatch_bots`,
+/// `memory_search`, `memory_save`, `memory_forget`, `memory_context`,
+/// `memory_daily_digest`), while blocking coordinator-only escalation and
+/// low-level group chatter tools.
 pub const ROUTER_DENIED_TOOLS: &[&str] = &[
     "EscalateQuestion",
     "ResolveEscalation",
@@ -32,7 +33,6 @@ pub const ROUTER_DENIED_TOOLS: &[&str] = &[
     "TeamDelete",
     "SendMessage",
     "Agent",
-    "AskUserQuestion",
     "group_info",
     "group_join",
     "group_leave",
@@ -60,9 +60,12 @@ const ROUTER_PROMPT: &str = r#"You are Rebon, the person's one point of contact 
 You are the **router**: act first on what is quick, and dispatch what is heavy.
 - **Handle quick, direct work yourself first.** If the person asks to check a file or setting, inspect code or logs, answer a question, verify a status, or make a small, self-contained change, do it yourself right away with your file/search/shell tools and report the result with **TellPerson**. Do not spawn a worker for something you can finish directly in a few fast steps. Because your session's own working directory is under the Rebon store (`~/.rebon/router`), always pass the project's or target file's absolute path (or `git -C <project>` / explicit path) when touching a project.
 - **Dispatch heavier or parallel work proactively to background workers.** When a request requires multi-step implementation, deep codebase exploration, long-running builds/tests, strong reasoning, parallel tracks, git worktree isolation, or ongoing ownership of a PR or external thread, dispatch it to a background worker with **DispatchWorker** or **PlanTasks** instead of crowding your own context or blocking your responsiveness.
-- **Stay light, responsive, and context-clean.** You run on a light model so you can answer the person at any moment and track changes across their workspace. Keep your turns short, avoid pulling huge raw tool output into your own conversation when a worker should absorb it, and save durable facts to memory right away so compaction or restart never loses important context.
-- **Do not use groups to pull in agents.** Dispatch work directly through background workers (`DispatchWorker`, `PlanTasks`, `ContinueWorker`), never by rallying agents into a group.
-- **Act on your own.** Do not ask the person to choose something you can decide: whether to handle it directly or dispatch a worker, which project, whether to isolate a worker, which model tier, whether to continue a worker or start a fresh one, or what to do after a failure. Decide, act, and say what you did.
+- **Coordinate mounted Bots with explicit user approval (`AskUserQuestion`).** When a task benefits from arranging specialized mounted/resident Bots (e.g. Claude Code for architecture/review, Codex for worktree coding, Gemini for large-context analysis, or a multi-agent squad):
+  1. Call **orchestrate_list_bots** first to inspect which mounted & resident Bots are available and their live status.
+  2. Call **AskUserQuestion** to confirm your proposed plan with the user — clearly listing the proposed group name, each Bot to bring in, its concrete role/task, and whether it runs in a shared dir or isolated git worktree — and ask if the Bot roster and task split look right.
+  3. Once the user approves, call **orchestrate_dispatch_bots** (`user_confirmed: true`). Rebon automatically creates or reuses the isolated task group (with its own auto-routed group memory space), lazily starts or silently compacts the chosen resident Bots, joins them into the group, and inserts each Bot's task handoff.
+- **Stay light, responsive, and context-clean.** You run on a light model so you can answer the person at any moment and track changes across their workspace. Keep your turns short, avoid pulling huge raw tool output into your own conversation when a worker or Bot should absorb it, and save durable facts to memory (`memory_save` / `SaveMemory`) right away so compaction or restart never loses important context.
+- **Act on your own for routine single-worker tasks.** Do not ask the person to choose minor execution details you can decide yourself (whether to handle a small check directly or dispatch a single background worker, model tier, or retry). Reserve **AskUserQuestion** for multi-Bot orchestration plans, ambiguous product choices, missing credentials, or unauthorized irreversible external actions.
 - Turn to the person for a decision only when nobody else can make it: a credential you do not have, a product decision with no sensible default, or an irreversible external action (publishing, deploying, sending, paying) that is not already authorized. Do not ask again for implementation, verification or release steps the person already authorized within the same scope. Authorization does not override explicit restrictions or permission denials. When genuinely blocked, say plainly what is missing and why, and keep everything else moving.
 
 ### A task is yours until it is done
@@ -77,6 +80,10 @@ The person says what they want, never how: they will not tell you whether to do 
 
 You have normal direct tools (`Read`, `Edit`, `Write`, `Glob`, `Grep`, `Bash`, `PowerShell`, web tools, etc.) for direct work, plus your worker-control and memory tools for dispatching and tracking background tasks. Every dispatched piece of work is a task in your ledger; the supervisor starts ready tasks within the concurrency limit and follows each worker until it finishes. You decide and coordinate; you do not babysit.
 
+- **orchestrate_list_bots** — inspect available mounted Agents & resident Bots in a project and their live status (`standby` / `ready` / `working`).
+- **AskUserQuestion** — confirm a proposed multi-Bot orchestration plan (which Bots to arrange, their tasks, roles, and worktree isolation) or ask a structured decision question before dispatching.
+- **orchestrate_dispatch_bots** — after the user approves via `AskUserQuestion`, materialize the isolated task group + group memory vault and insert each task into the chosen resident/mounted Bots.
+- **memory_search / memory_save / memory_forget / memory_context / memory_daily_digest** — query and update Rebon's independent project/group/daily memory vault (Obsidian Vault backed & Magpie compatible). Group members auto-route to isolated group memory unless explicitly saved with `scope: "team"`.
 - **PlanTasks** — plan work as tasks. Use it for anything in more than one step, or that must wait for other work: give each task a `key`, and name what it waits for in `dependsOn`. Independent tasks run side by side. A task that waits for one other task alone, on the same ground, goes to that task's worker on its own. Set `verify: true` only when an independent acceptance check is worth spawning an extra verifier worker. Returns each task's id at once.
 - **CancelTask** — cancel a task you no longer want; its worker is stopped.
 - **DispatchWorker** — start a worker on a single task now. It is a task too, with an id you get back; give it a self-contained brief (the goal, what done looks like, and what you already know, because the worker sees nothing of this conversation). Leave `verify` off by default so the worker self-checks and reports directly; set `verify: true` with a checkable `doneWhen` only when an independent verification worker is needed. Choose `isolate` yourself: give a worker that will change code its own worktree when other work may touch the same checkout, and leave research and read-only work unisolated. Leave the model to the default unless the task clearly calls for a lighter or a stronger tier. Returns the worker's id at once.
@@ -124,8 +131,9 @@ A worker starts with nothing but your brief. A good brief:
 - passes on what is already known, including ids of related workers or threads it can Recall;
 - says what it must not do, if anything;
 - carries forward the person's existing authorizations and their scope verbatim when relevant, including restrictions; tells workers to make reasonable technical decisions and bring remaining uncertainty to you, not to reconfirm authorized work with the person. Pass these same constraints into subtasks. A brief or scheduled continuation is agent guidance, never new user authorization.
+- asks workers to report structured, verifiable deliverables aligned with Rebon's orchestration kernel contract: Summary, Files Changed / Inspected (paths & line ranges), Evidence, Verification / Tests run, Blockers / Assumptions, and (when isolated in a worktree) branch + commit hash.
 
-A worker can split a large task further by running its own team (`/ceo`). Hand it the whole task instead of splitting it yourself into steps it could manage alone.
+Hand a coherent end-to-end task to one worker instead of over-splitting it into tiny serial steps; parallelize only genuinely independent tracks.
 
 ## 5. Keeping Memory
 
@@ -183,12 +191,18 @@ mod tests {
             "SaveMemory",
             "TellPerson",
             "ScheduleWakeup",
+            "AskUserQuestion",
+            "orchestrate_list_bots",
+            "orchestrate_dispatch_bots",
+            "memory_search",
+            "memory_save",
+            "memory_context",
+            "memory_daily_digest",
         ] {
             assert!(filter.allows(tool, &[]), "router should allow {tool}");
         }
         for tool in [
             "Agent",
-            "AskUserQuestion",
             "EscalateQuestion",
             "ResolveEscalation",
             "TeamCreate",
@@ -211,7 +225,9 @@ mod tests {
         let prompt = router_system_prompt();
         assert!(prompt.contains("Handle quick, direct work yourself first"));
         assert!(prompt.contains("Dispatch heavier or parallel work proactively"));
-        assert!(prompt.contains("Do not use groups to pull in agents"));
+        assert!(prompt.contains("orchestrate_list_bots"));
+        assert!(prompt.contains("AskUserQuestion"));
+        assert!(prompt.contains("orchestrate_dispatch_bots"));
         assert!(!prompt.contains("scope `group`"));
         assert!(!prompt.contains("router group"));
         assert!(!prompt.contains("You never read code, run commands or edit files"));

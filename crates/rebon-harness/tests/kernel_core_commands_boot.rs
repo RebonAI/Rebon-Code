@@ -33,8 +33,10 @@ mod tests {
     /// permission layer, the plugin platform itself, and the terminal's
     /// local controls. A command that leaves this table is one whose
     /// implementation left `rebon-cli` / `rebon-harness` / `rebon-core`
-    /// first.
-    const BUILTIN_COMMAND_COUNT: usize = 43;
+    /// first. `/ceo` was retired from the user-facing menu in favour of Router
+    /// and Agent Groups while keeping `rebon-core::coordinator_mode` as the
+    /// shared kernel orchestration layer.
+    const BUILTIN_COMMAND_COUNT: usize = 42;
 
     #[test]
     fn code_mode_experiment_uses_builtin_plugin_switch_without_enabling_sessions() {
@@ -166,7 +168,6 @@ mod tests {
             "backend",
             "background",
             "background-agents",
-            "ceo",
             "clear",
             "compact",
             "context",

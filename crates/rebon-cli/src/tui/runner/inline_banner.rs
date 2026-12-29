@@ -431,20 +431,20 @@ impl InlineStartupBanner {
         } else {
             vec![
                 Line::from(Span::styled("Quick actions", heading_style)),
-                action_line("/ceo", "manager-lead agents", command_style, title_muted),
-                action_line(
-                    "/ultrawork",
-                    "workflow orchestration",
-                    command_style,
-                    title_muted,
-                ),
                 action_line(
                     "/ultraplan",
                     "parallel read+plan",
                     command_style,
                     title_muted,
                 ),
+                action_line(
+                    "/ultrawork",
+                    "workflow orchestration",
+                    command_style,
+                    title_muted,
+                ),
                 action_line("/goal", "loop until done", command_style, title_muted),
+                action_line("/review", "review changes", command_style, title_muted),
             ]
         };
         Paragraph::new(actions).render(chunks[2], buf);
@@ -934,10 +934,11 @@ mod tests {
         assert!(rendered.contains("provider   openai"), "{rendered}");
         assert!(rendered.contains("directory  "), "{rendered}");
         assert!(rendered.contains("D:\\own\\MyVault"), "{rendered}");
-        assert!(rendered.contains("/ceo"), "{rendered}");
+        assert!(!rendered.contains("/ceo"), "{rendered}");
         assert!(rendered.contains("/ultrawork"), "{rendered}");
         assert!(rendered.contains("/ultraplan"), "{rendered}");
         assert!(rendered.contains("/goal"), "{rendered}");
+        assert!(rendered.contains("/review"), "{rendered}");
         assert!(rendered.contains("normal · thinking xhigh"), "{rendered}");
         assert!(!rendered.contains("[Fast]"), "{rendered}");
         assert!(!rendered.contains("ctx"), "{rendered}");
@@ -1191,9 +1192,9 @@ mod tests {
         let theme = rebon_design_system::theme::get_active_theme();
         let model_cell = cell_at_text(&buf, "gpt-5.5").expect("model value should render");
         let label_cell = cell_at_text(&buf, "provider").expect("label should render");
-        let action_desc_cell = cell_at_text(&buf, "manager-lead agents")
+        let action_desc_cell = cell_at_text(&buf, "parallel read+plan")
             .expect("quick action description should render");
-        let command_cell = cell_at_text(&buf, "/ceo").expect("command token should render");
+        let command_cell = cell_at_text(&buf, "/ultraplan").expect("command token should render");
         let heading_cell = cell_at_text(&buf, "Session").expect("heading should render");
 
         assert_eq!(model_cell.fg, parse_theme_color(theme.text));

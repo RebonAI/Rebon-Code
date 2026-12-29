@@ -25,7 +25,7 @@ use tokio::runtime::Handle;
 
 use crate::session::submit_payload::SubmitPayload;
 use crate::tui::app::AppState;
-use crate::tui::dispatch::{apply_submit, clear_input, enqueue_submit_payload};
+use crate::tui::dispatch::{clear_input, enqueue_submit_payload};
 use crate::tui::mcp_dialog::McpDialogState;
 use crate::tui::ui_registry::open as open_dialog;
 use crate::tui::wiring::TuiEngineSession;
@@ -69,10 +69,9 @@ use super::transcript_messages::{
     inject_local_command_feedback, inject_local_command_feedback_with_command,
     inject_system_message,
 };
-use super::ultraplan::{enter_coordinator_mode, exit_coordinator_mode, prepare_ultraplan_submit};
+use super::ultraplan::prepare_ultraplan_submit;
 use super::updater_ui::handle_update_command;
 use super::{ActivePrompt, LocalTurnSource};
-use crate::session::commands::ceo::{parse_ceo_command, CeoCommand};
 use crate::session::commands::context::{
     execute_compact_command, execute_context_command, execute_memory_command,
     execute_prune_command, parse_compact_command, parse_prune_command,
@@ -110,7 +109,6 @@ const NATIVE_COMMAND_IDS: &[&str] = &[
     "backend",
     "background",
     "background-agents",
-    "ceo",
     "clear",
     "codemode",
     "compact",
@@ -297,7 +295,6 @@ pub(super) fn native_dispatch(
         "update" => run_update(cx, command),
         "ultraplan" | "grill" => run_ultraplan(cx, command),
         "ultrawork" => run_ultrawork(cx, command),
-        "ceo" => run_ceo(cx, command),
         "kernel" => run_kernel(cx, command),
         "backend" => run_backend_switch(cx, command, "/backend"),
         "profile" => run_profile(cx, command),
@@ -1456,49 +1453,6 @@ fn run_ultrawork(cx: Cx<'_>, command: &str) -> Option<bool> {
             cursor_offset,
             transcript_len,
         );
-    }
-    Some(false)
-}
-
-/// Intercept `/ceo`:
-/// - `/ceo` or `/ceo on` enters coordinator mode
-/// - `/ceo off` exits coordinator mode
-/// - `/ceo <task>` enters coordinator mode + submits task
-fn run_ceo(cx: Cx<'_>, command: &str) -> Option<bool> {
-    let cmd = parse_ceo_command(command)?;
-    let (app, session, handle, active_prompt, _, cursor_offset, transcript_len, ..) = cx.split();
-    accept(app, session, command);
-    match cmd {
-        CeoCommand::On => {
-            if !app.coordinator_mode {
-                enter_coordinator_mode(app, session);
-            }
-        }
-        CeoCommand::Off => {
-            if app.coordinator_mode {
-                exit_coordinator_mode(app, session);
-            }
-        }
-        CeoCommand::Task(task) => {
-            if refuse_local_turn_if_session_is_elsewhere(app, session, "/ceo") {
-                return Some(false);
-            }
-            if !app.coordinator_mode {
-                enter_coordinator_mode(app, session);
-            }
-            prepare_for_new_prompt_after_withdrawal(app, &mut session.engine_half.update_rx);
-            if let Some(submit) = apply_submit(app, &task, &session.session_id) {
-                start_command_turn(
-                    app,
-                    session,
-                    handle,
-                    active_prompt,
-                    submit,
-                    cursor_offset,
-                    transcript_len,
-                );
-            }
-        }
     }
     Some(false)
 }
