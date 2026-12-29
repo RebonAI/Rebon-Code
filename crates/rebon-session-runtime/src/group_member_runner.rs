@@ -291,6 +291,18 @@ impl ExternalSubAgentRunner for GroupMemberRunner {
                 .map(|dir| dir.to_string_lossy().into_owned())
         });
         let acp_agents = declared_acp_agents();
+        let isolation = request
+            .metadata
+            .get("isolation")
+            .and_then(Value::as_str)
+            .and_then(assign::SpawnIsolation::parse)
+            .unwrap_or_default();
+        let review_of = request
+            .metadata
+            .get("review_of")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let handed = assign::hand_on(
             &self.store,
             &group.id,
@@ -303,6 +315,8 @@ impl ExternalSubAgentRunner for GroupMemberRunner {
                 access: None,
                 cwd: cwd.as_deref(),
                 acp_agents: &acp_agents,
+                isolation,
+                review_of,
             },
         )
         .map_err(describe)?;

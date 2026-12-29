@@ -197,6 +197,26 @@ pub fn acp_member_names(declared: &[String]) -> Vec<String> {
     declared.iter().map(|id| format!("@{id}")).collect()
 }
 
+/// Whether a newly spawned group member shares the project checkout or works
+/// inside its own isolated Git worktree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpawnIsolation {
+    #[default]
+    Shared,
+    Worktree,
+}
+
+impl SpawnIsolation {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "shared" | "none" | "project" => Some(Self::Shared),
+            "worktree" | "isolated" | "branch" => Some(Self::Worktree),
+            _ => None,
+        }
+    }
+}
+
 /// A member's request that the app start a new member on `task`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -205,7 +225,7 @@ pub struct SpawnRequest {
     /// One of [`SPAWNABLE`].
     pub agent: String,
     /// The model the new member should run on, when the asker named one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// Who asks, and so who the task is posted from and whom its reply goes
     /// to.
@@ -214,17 +234,25 @@ pub struct SpawnRequest {
     pub task: String,
     /// What the new member may do; the app's default when the asker did
     /// not say.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub access: Option<Access>,
     /// Where the asker works — the group's project, or a worktree of it —
     /// so the new member works on the same files. The project when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     /// The ACP agent (an `acpAgents` id) a new Rebon member runs its turns
     /// on in place of Rebon's own engine — `@gemini`. Only with `agent`
     /// `rebon`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub acp_agent: Option<String>,
+    /// Whether the app should allocate a fresh isolated Git worktree for the
+    /// spawned member.
+    #[serde(default)]
+    pub isolation: SpawnIsolation,
+    /// Optional earlier request id (e.g. `r12`) whose worktree and handoff
+    /// document this member should mount for independent cross-agent review.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_of: Option<String>,
     pub at_ms: u64,
 }
 
@@ -236,6 +264,8 @@ pub struct SpawnOptions<'a> {
     pub cwd: Option<&'a str>,
     /// For a Rebon member: the ACP agent it runs on.
     pub acp_agent: Option<&'a str>,
+    pub isolation: SpawnIsolation,
+    pub review_of: Option<&'a str>,
 }
 
 /// What the app did about a [`SpawnRequest`].
@@ -324,6 +354,12 @@ impl GroupStore {
                 .filter(|cwd| !cwd.is_empty())
                 .map(str::to_string),
             acp_agent: acp_agent.map(str::to_string),
+            isolation: options.isolation,
+            review_of: options
+                .review_of
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string),
             at_ms,
         };
         write_json(&dir.join(format!("{}.json", request.id)), &request)?;
@@ -501,6 +537,10 @@ pub struct Assignment<'a> {
     /// The ACP agents Rebon's config declares (`acpAgents` ids), which `to`
     /// can name for a new Rebon member that runs on one: `@gemini`.
     pub acp_agents: &'a [String],
+    /// Whether a newly spawned member should receive an isolated Git worktree.
+    pub isolation: SpawnIsolation,
+    /// Optional prior request id (`r12`) for independent cross-agent review.
+    pub review_of: Option<&'a str>,
 }
 
 /// The text a task is posted as: its title on the first line, so a list
@@ -572,6 +612,8 @@ pub fn hand_on(
             access: assignment.access,
             cwd: assignment.cwd,
             acp_agent,
+            isolation: assignment.isolation,
+            review_of: assignment.review_of,
         },
     )?;
     Ok(Handed::Spawning {
@@ -885,6 +927,7 @@ mod tests {
                     access: Some(Access::Read),
                     cwd: Some("C:/p/.rebon/worktrees/bg-1"),
                     acp_agent: None,
+                    ..SpawnOptions::default()
                 },
             )
             .unwrap();

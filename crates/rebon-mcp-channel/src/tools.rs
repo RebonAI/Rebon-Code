@@ -369,6 +369,15 @@ mod tests {
                 rebon_group::tools::GROUP_INBOX,
                 rebon_group::tools::GROUP_REMEMBER,
                 rebon_group::tools::GROUP_RECALL,
+                rebon_group::tools::GROUP_CHANNEL_READ,
+                rebon_group::tools::GROUP_CHANNEL_POST,
+                rebon_group::tools::MEMORY_SEARCH,
+                rebon_group::tools::MEMORY_SAVE,
+                rebon_group::tools::MEMORY_FORGET,
+                rebon_group::tools::MEMORY_CONTEXT,
+                rebon_group::tools::MEMORY_DAILY_DIGEST,
+                rebon_group::tools::ORCHESTRATE_LIST_BOTS,
+                rebon_group::tools::ORCHESTRATE_DISPATCH_BOTS,
             ]
         );
         assert!(names(&super::list(true, true, true)).contains(&CHANNEL_PROBE.to_string()));

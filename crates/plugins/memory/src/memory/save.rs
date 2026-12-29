@@ -188,11 +188,19 @@ pub fn delete_memory(
         )));
     }
 
+    let target_file_name = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string();
     fs::remove_file(&target).map_err(|err| SaveMemoryError::Io(err.to_string()))?;
-    remove_index_entries(
-        &index_path,
-        target.file_name().and_then(|s| s.to_str()).unwrap_or(""),
-    )?;
+    remove_index_entries(&index_path, &target_file_name)?;
+    crate::vault_bridge::sync_delete_from_vault(
+        cwd,
+        input.scope,
+        &target_file_name,
+        input.reason.as_deref(),
+    );
 
     Ok(SaveMemoryOutcome {
         status: "deleted".to_string(),
@@ -291,6 +299,17 @@ fn upsert_memory(
     );
     fs::write(&memory_path, markdown).map_err(|err| SaveMemoryError::Io(err.to_string()))?;
     upsert_index_entry(&index_path, &target_name, &title, &description)?;
+    crate::vault_bridge::sync_upsert_to_vault(
+        cwd,
+        input.scope,
+        memory_type,
+        &title,
+        &description,
+        &content,
+        input.source,
+        input.reason.as_deref(),
+        &target_name,
+    );
 
     Ok(SaveMemoryOutcome {
         status: if dedupe_matched { "updated" } else { "created" }.to_string(),

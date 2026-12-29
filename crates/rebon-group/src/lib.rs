@@ -37,21 +37,48 @@
 //! engine. `rebon mcp serve` wraps [`tools`] for any MCP client; a Rebon
 //! session is meant to get the same tools from a feature plugin.
 
+pub mod adapters;
 pub mod agents;
 pub mod assign;
+pub mod collab_bridge;
+pub mod compaction;
+pub mod daily_memory;
 pub mod deliver;
 pub mod handoff_doc;
 pub mod identity;
+pub mod memory_vault;
 pub mod model;
+pub mod orchestration;
 pub mod render;
 pub mod skill;
 pub mod store;
 pub mod tools;
 pub mod warmth;
 
-pub use agents::AgentPolicy;
+pub use agents::{
+    AgentBotPolicy, AgentIdleCompactPolicy, AgentPolicy, ResolvedIdleCompact,
+    DEFAULT_IDLE_COMPACT_MINUTES,
+};
+pub use compaction::{
+    EffectiveCompactionConfig, GroupCompactionConfig, GroupHistoryCompactionOverride,
+    GroupHistorySummary, PendingDeltaStats,
+};
+pub use daily_memory::{
+    DailyActivityBundle, DailyDigestOutcome, DailyDigestPayload, DailyDigestTrigger,
+    DailyMemoryCursor,
+};
 pub use identity::{AgentKind, Caller};
-pub use model::{Delivery, Entry, EntryKind, Group, Handoff, Member, Via, Warmth};
+pub use memory_vault::{
+    DailyMemoryConfig, MemoryCandidate, MemoryVaultConfig, ProjectMemoryVaultConfig,
+    ResolvedVaultPaths, VaultMemoryRecord, VaultSaveRequest, VaultSearchHit, VaultSearchQuery,
+    VaultStats,
+};
+pub use model::{
+    Delivery, Entry, EntryKind, Group, GroupCollabProfile, Handoff, Member, Via, Warmth,
+};
+pub use orchestration::{
+    AvailableBotInfo, BotDispatchRecord, BotDispatchSlot, BotDispatchState, BotStatusSnapshot,
+};
 pub use store::GroupStore;
 
 /// Where groups live under a config home.

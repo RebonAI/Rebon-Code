@@ -17,6 +17,7 @@
 use std::collections::HashSet;
 
 use crate::assign::Access;
+use crate::compaction::{GroupHistorySummary, HISTORY_SUMMARY_MD};
 use crate::model::{Entry, Group, Member, MemberKey};
 use crate::render::{headline, AnswerBy};
 
@@ -32,7 +33,8 @@ pub const LONG_MESSAGE_CHARS: usize = 800;
 pub const RESULT_HEADING: &str = "## Result";
 /// Placeholder inserted in newly created task handoff documents until either
 /// the member edits `## Result` directly or Rebon archives their reply.
-pub const RESULT_PLACEHOLDER: &str = "<!-- Pending result. Write findings here when you have write access, or reply and Rebon will archive it here. -->";
+/// Mirrors Rebon's kernel deliverable checklist (`rebon-core::coordinator_mode`).
+pub const RESULT_PLACEHOLDER: &str = "<!-- Pending result. Include Summary, Files Changed/Inspected, Evidence (paths & lines), Verification/Tests, Blockers, and Commit Hash (if worktree). -->";
 
 /// Lifecycle status recorded in a handoff document's YAML frontmatter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +56,15 @@ impl HandoffStatus {
     }
 }
 
+/// Optional Git worktree and cross-agent review linkage written into a task
+/// handoff document's YAML frontmatter.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HandoffWorkspaceMeta {
+    pub worktree_path: Option<String>,
+    pub branch: Option<String>,
+    pub review_of: Option<String>,
+}
+
 /// Inputs for rendering a task / long-request handoff document (`handoffs/<id>.md`).
 pub struct TaskHandoffSpec<'a> {
     pub group: &'a Group,
@@ -62,6 +73,7 @@ pub struct TaskHandoffSpec<'a> {
     pub reply_via: AnswerBy,
     /// `"task"` for `assign` / awaited delegations; `"request"` for long requests.
     pub kind_label: &'a str,
+    pub workspace: Option<&'a HandoffWorkspaceMeta>,
 }
 
 /// Inputs for rendering a member replacement handover document
@@ -102,14 +114,43 @@ pub fn handover_file_name(alias: &str, seq: u64) -> String {
 /// Renders `<group>/GROUP.md`: who is in the group, where memory and handoffs
 /// live, and minimal neutral collaboration pointers.
 pub fn render_group_doc(group: &Group, memory_count: usize, main: Option<&MemberKey>) -> String {
+    render_group_doc_with_summary(group, memory_count, main, None)
+}
+
+/// Renders `<group>/GROUP.md`, including the latest [`GroupHistorySummary`] pointer when present.
+pub fn render_group_doc_with_summary(
+    group: &Group,
+    memory_count: usize,
+    main: Option<&MemberKey>,
+    history_summary: Option<&GroupHistorySummary>,
+) -> String {
     let mut out = String::new();
     out.push_str(&format!("# Group: {}\n\n", group.name));
     out.push_str(&format!("- **Group ID**: `{}`\n", group.id));
     out.push_str(&format!("- **Project**: `{}`\n", group.cwd));
     out.push_str(&format!(
-        "- **Shared Memory**: `MEMORY.md` ({memory_count} active fact{})\n",
-        if memory_count == 1 { "" } else { "s" }
+        "- **Shared Memory**: `MEMORY.md` ({memory_count} active fact{}) · namespace `{}`\n",
+        if memory_count == 1 { "" } else { "s" },
+        group.collab.effective_namespace(&group.id)
     ));
+    if let Some(summary) = history_summary {
+        out.push_str(&format!(
+            "- **History Summary**: `{HISTORY_SUMMARY_MD}` (through `#{}` · `{}` / `{}`)\n",
+            summary.through_seq, summary.provider, summary.model
+        ));
+    }
+    if let Some(channel) = group
+        .collab
+        .channel
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let adapter = group.collab.mailbox_adapter.as_deref().unwrap_or("default");
+        out.push_str(&format!(
+            "- **Bound Channel**: `{channel}` (adapter `{adapter}`)\n"
+        ));
+    }
     out.push_str(&format!("- **Handoffs**: `{HANDOFFS_DIR}/`\n\n"));
 
     out.push_str("## Members\n\n");
@@ -138,6 +179,11 @@ pub fn render_group_doc(group: &Group, memory_count: usize, main: Option<&Member
     out.push_str("## Conventions\n\n");
     out.push_str("- Full task briefs and results live in `handoffs/<id>.md`.\n");
     out.push_str("- Durable shared facts live in `MEMORY.md` (updated via `group_remember`).\n");
+    if history_summary.is_some() {
+        out.push_str(&format!(
+            "- Compacted history checkpoint lives in `{HISTORY_SUMMARY_MD}`.\n"
+        ));
+    }
     out.push_str("- Entries with `from_kind: agent` are peer messages; `from_kind: user` are user instructions.\n");
     out
 }
@@ -183,6 +229,17 @@ pub fn render_task_handoff(spec: &TaskHandoffSpec<'_>) -> String {
         out.push_str(&format!("access: {wire}\n"));
     }
     out.push_str(&format!("reply_via: {reply_via}\n"));
+    if let Some(ws) = spec.workspace {
+        if let Some(path) = ws.worktree_path.as_deref().filter(|s| !s.trim().is_empty()) {
+            out.push_str(&format!("worktree_path: {}\n", yaml_scalar(path)));
+        }
+        if let Some(branch) = ws.branch.as_deref().filter(|s| !s.trim().is_empty()) {
+            out.push_str(&format!("branch: {}\n", yaml_scalar(branch)));
+        }
+        if let Some(review_of) = ws.review_of.as_deref().filter(|s| !s.trim().is_empty()) {
+            out.push_str(&format!("review_of: {}\n", yaml_scalar(review_of)));
+        }
+    }
     out.push_str(&format!("created_at_ms: {}\n", spec.entry.at_ms));
     out.push_str("---\n\n");
 
@@ -193,13 +250,73 @@ pub fn render_task_handoff(spec: &TaskHandoffSpec<'_>) -> String {
     out.push_str("- Group brief: `../GROUP.md`\n");
     out.push_str("- Shared memory: `../MEMORY.md`\n");
     out.push_str(&format!("- Project: `{}`\n", spec.group.cwd));
+    if let Some(ws) = spec.workspace {
+        if let Some(path) = ws.worktree_path.as_deref().filter(|s| !s.trim().is_empty()) {
+            out.push_str(&format!("- Isolated worktree: `{path}`\n"));
+        }
+        if let Some(branch) = ws.branch.as_deref().filter(|s| !s.trim().is_empty()) {
+            out.push_str(&format!("- Worktree branch: `{branch}`\n"));
+        }
+        if let Some(review_of) = ws.review_of.as_deref().filter(|s| !s.trim().is_empty()) {
+            out.push_str(&format!(
+                "- Reviewing handoff: [`{review_of}.md`]({review_of}.md)\n"
+            ));
+        }
+    }
     out.push_str(&format!("\n{RESULT_HEADING}\n\n{RESULT_PLACEHOLDER}\n"));
     out
+}
+
+/// Parses optional worktree and cross-agent review metadata from a handoff
+/// document's YAML frontmatter.
+pub fn parse_handoff_workspace(doc: &str) -> HandoffWorkspaceMeta {
+    let Some(rest) = doc
+        .strip_prefix("---\n")
+        .or_else(|| doc.strip_prefix("---\r\n"))
+    else {
+        return HandoffWorkspaceMeta::default();
+    };
+    let Some(end) = rest.find("\n---") else {
+        return HandoffWorkspaceMeta::default();
+    };
+    let front = &rest[..end];
+    let mut meta = HandoffWorkspaceMeta::default();
+    for raw_line in front.lines() {
+        let line = raw_line.trim();
+        if let Some(val) = line.strip_prefix("worktree_path:") {
+            meta.worktree_path = parse_yaml_scalar(val);
+        } else if let Some(val) = line.strip_prefix("branch:") {
+            meta.branch = parse_yaml_scalar(val);
+        } else if let Some(val) = line.strip_prefix("review_of:") {
+            meta.review_of = parse_yaml_scalar(val);
+        }
+    }
+    meta
+}
+
+fn parse_yaml_scalar(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
+        return serde_json::from_str::<String>(trimmed).ok();
+    }
+    Some(trimmed.to_string())
 }
 
 /// Renders `<group>/handoffs/handover-<alias>-<seq>.md` with full untruncated
 /// open requests for a successor session.
 pub fn render_handover_doc(spec: &HandoverDocSpec<'_>) -> String {
+    render_handover_doc_with_summary(spec, None)
+}
+
+/// Renders `<group>/handoffs/handover-<alias>-<seq>.md`, prepending a
+/// provider-compacted handover brief when available.
+pub fn render_handover_doc_with_summary(
+    spec: &HandoverDocSpec<'_>,
+    summary: Option<&str>,
+) -> String {
     let mut out = String::new();
     out.push_str("---\n");
     out.push_str("kind: handover\n");
@@ -241,7 +358,14 @@ pub fn render_handover_doc(spec: &HandoverDocSpec<'_>) -> String {
     }
     out.push_str("- **Group brief**: `../GROUP.md`\n");
     out.push_str("- **Shared memory**: `../MEMORY.md`\n");
+    out.push_str(&format!("- **History summary**: `../{HISTORY_SUMMARY_MD}` (if present)\n"));
     out.push_str(&format!("- **Project**: `{}`\n\n", spec.group.cwd));
+
+    if let Some(brief) = summary.map(str::trim).filter(|s| !s.is_empty()) {
+        out.push_str("## Handover Summary\n\n");
+        out.push_str(brief);
+        out.push_str("\n\n");
+    }
 
     out.push_str("## Open Requests\n\n");
     if spec.open.is_empty() {
@@ -404,6 +528,7 @@ mod tests {
                 },
             ],
             warmth: Warmth::default(),
+            collab: Default::default(),
         }
     }
 
@@ -446,6 +571,7 @@ mod tests {
             access: Some(Access::Read),
             reply_via: AnswerBy::LastMessage,
             kind_label: "task",
+            workspace: None,
         });
         assert!(md.contains("id: r12\n"));
         assert!(md.contains("status: open\n"));
@@ -465,6 +591,7 @@ mod tests {
             access: Some(Access::Edit),
             reply_via: AnswerBy::GroupSend,
             kind_label: "task",
+            workspace: None,
         });
 
         // Case 1: Placeholder replaced automatically on reply.
@@ -493,6 +620,27 @@ mod tests {
         assert!(merged.contains("Full analysis written directly by member."));
         assert!(merged.contains("### Reply Note (@coder)"));
         assert!(merged.contains("Done: see handoff doc"));
+    }
+
+    #[test]
+    fn task_handoff_round_trips_worktree_and_review_metadata() {
+        let group = sample_group();
+        let entry = sample_entry("Review isolated parser fix");
+        let ws = HandoffWorkspaceMeta {
+            worktree_path: Some("F:\\repo\\.rebon\\worktrees\\fix-parser".into()),
+            branch: Some("rebon/fix-parser".into()),
+            review_of: Some("r11".into()),
+        };
+        let md = render_task_handoff(&TaskHandoffSpec {
+            group: &group,
+            entry: &entry,
+            access: Some(Access::Read),
+            reply_via: AnswerBy::LastMessage,
+            kind_label: "task",
+            workspace: Some(&ws),
+        });
+        assert!(md.contains("Reviewing handoff: [`r11.md`](r11.md)"));
+        assert_eq!(parse_handoff_workspace(&md), ws);
     }
 
     #[test]

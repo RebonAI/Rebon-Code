@@ -22,6 +22,7 @@ rebon-session.workspace = true
 # which files, in which order, and which one is the user layer in cowork mode.
 rebon-config.workspace = true
 rebon-dialog.workspace = true
+rebon-group.workspace = true
 rebon-ui-seat.workspace = true
 
 async-trait.workspace = true

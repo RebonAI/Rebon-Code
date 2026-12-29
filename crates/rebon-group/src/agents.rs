@@ -18,7 +18,7 @@
 //! through the project files that let one the user starts in its own
 //! terminal join (`.gemini/settings.json` and the like).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,71 @@ use crate::identity::AgentKind;
 use crate::store::{write_json, GroupStore};
 
 const AGENTS_FILE: &str = "agents.json";
+
+/// Default idle threshold (minutes) before a mounted agent is automatically
+/// sent its CLI compact command.
+pub const DEFAULT_IDLE_COMPACT_MINUTES: u32 = 5;
+
+fn default_true() -> bool {
+    true
+}
+
+/// Per-agent idle auto-compact policy stored inside `agents.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentIdleCompactPolicy {
+    pub enabled: bool,
+    /// Slash command typed into the agent's CLI (`None` uses [`default_compact_command`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Idle minutes threshold (`None` uses [`DEFAULT_IDLE_COMPACT_MINUTES`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_minutes: Option<u32>,
+}
+
+/// Per-agent resident bot policy (non-group Orca-style always-available bot).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentBotPolicy {
+    /// Whether this mounted agent is exposed as an on-demand resident bot in the sidebar.
+    #[serde(default)]
+    pub resident: bool,
+    /// Automatically run hidden `/compact` on the bot's prior history before sending a new task.
+    #[serde(default = "default_true")]
+    pub compact_before_send: bool,
+}
+
+impl Default for AgentBotPolicy {
+    fn default() -> Self {
+        Self {
+            resident: false,
+            compact_before_send: true,
+        }
+    }
+}
+
+/// Resolved idle auto-compact instruction for a running mounted agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedIdleCompact {
+    pub command: String,
+    pub idle_minutes: u32,
+}
+
+/// Built-in default idle auto-compact toggle for `agent`.
+pub fn default_idle_compact_enabled(agent: &str) -> bool {
+    matches!(
+        agent,
+        AgentKind::REBON | AgentKind::CLAUDE_CODE | AgentKind::CODEX
+    )
+}
+
+/// Built-in CLI slash command used to compact `agent`'s context.
+pub fn default_compact_command(agent: &str) -> &'static str {
+    match agent {
+        AgentKind::GEMINI_CLI | AgentKind::QWEN_CODE => "/compress",
+        _ => "/compact",
+    }
+}
 
 /// `agents.json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +104,16 @@ pub struct AgentPolicy {
     /// the app writes ([`Self::writes_project_files`]). None by default.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub project_files: BTreeSet<String>,
+    /// Per-agent idle auto-compact switches and CLI command mappings.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub idle_compact: BTreeMap<String, AgentIdleCompactPolicy>,
+    /// Per-instance (`"<agent>:<session_id>"` or `"bot:<agent>"`) tri-state overrides
+    /// (`true` = force on, `false` = force off; absent = inherit agent policy).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub session_idle_compact: BTreeMap<String, bool>,
+    /// Per-agent resident bot switches (always-available mounted bots without a group).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resident_bots: BTreeMap<String, AgentBotPolicy>,
 }
 
 impl AgentPolicy {
@@ -56,6 +131,82 @@ impl AgentPolicy {
             agent,
             AgentKind::REBON | AgentKind::CLAUDE_CODE | AgentKind::CODEX
         ) || self.project_files.contains(agent)
+    }
+
+    /// Whether idle auto-compact is enabled for `agent` in settings.
+    pub fn idle_compact_enabled(&self, agent: &str) -> bool {
+        self.idle_compact
+            .get(agent)
+            .map_or_else(|| default_idle_compact_enabled(agent), |p| p.enabled)
+    }
+
+    /// Slash command sent to compact `agent`'s context.
+    pub fn compact_command(&self, agent: &str) -> String {
+        self.idle_compact
+            .get(agent)
+            .and_then(|p| p.command.as_deref())
+            .map(str::trim)
+            .filter(|cmd| !cmd.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| default_compact_command(agent).to_string())
+    }
+
+    /// Idle threshold in minutes before auto-compacting `agent`.
+    pub fn idle_compact_minutes(&self, agent: &str) -> u32 {
+        self.idle_compact
+            .get(agent)
+            .and_then(|p| p.idle_minutes)
+            .filter(|&m| m > 0)
+            .unwrap_or(DEFAULT_IDLE_COMPACT_MINUTES)
+    }
+
+    /// Tri-state override stored for a specific member/session/bot key.
+    pub fn session_idle_compact_override(&self, instance_key: &str) -> Option<bool> {
+        self.session_idle_compact.get(instance_key).copied()
+    }
+
+    /// Resolves whether a running mounted agent should be idle-compacted now.
+    ///
+    /// Precedence: explicit instance override > explicit per-agent setting >
+    /// `(global_enabled && built-in default)`.
+    pub fn effective_idle_compact(
+        &self,
+        agent: &str,
+        instance_key: Option<&str>,
+        global_enabled: bool,
+    ) -> Option<ResolvedIdleCompact> {
+        let enabled = match instance_key.and_then(|k| self.session_idle_compact.get(k).copied()) {
+            Some(explicit) => explicit,
+            None => match self.idle_compact.get(agent) {
+                Some(policy) => policy.enabled,
+                None => global_enabled && default_idle_compact_enabled(agent),
+            },
+        };
+        enabled.then(|| ResolvedIdleCompact {
+            command: self.compact_command(agent),
+            idle_minutes: self.idle_compact_minutes(agent),
+        })
+    }
+
+    /// Whether `agent` is enabled as a resident bot (non-group direct dispatch).
+    pub fn is_resident_bot(&self, agent: &str) -> bool {
+        self.resident_bots.get(agent).is_some_and(|p| p.resident)
+    }
+
+    /// Whether sending a new task to resident bot `agent` runs a hidden compact first.
+    pub fn bot_compact_before_send(&self, agent: &str) -> bool {
+        self.resident_bots
+            .get(agent)
+            .map_or(true, |p| p.compact_before_send)
+    }
+
+    /// All agents currently enabled as resident bots, in deterministic order.
+    pub fn resident_bot_agents(&self) -> Vec<String> {
+        self.resident_bots
+            .iter()
+            .filter(|(_, p)| p.resident)
+            .map(|(agent, _)| agent.clone())
+            .collect()
     }
 }
 
@@ -96,6 +247,89 @@ impl GroupStore {
             policy.project_files.insert(agent.to_string());
         } else {
             policy.project_files.remove(agent);
+        }
+        self.write_agent_policy(&policy)?;
+        Ok(policy)
+    }
+
+    /// Configures idle auto-compact for one mounted `agent`.
+    pub fn set_agent_idle_compact(
+        &self,
+        agent: &str,
+        enabled: bool,
+        command: Option<String>,
+        idle_minutes: Option<u32>,
+    ) -> Result<AgentPolicy> {
+        let mut policy = self.agent_policy()?;
+        let clean_cmd = command
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != default_compact_command(agent))
+            .map(str::to_string);
+        let clean_mins = idle_minutes.filter(|&m| m > 0 && m != DEFAULT_IDLE_COMPACT_MINUTES);
+        if enabled == default_idle_compact_enabled(agent)
+            && clean_cmd.is_none()
+            && clean_mins.is_none()
+        {
+            policy.idle_compact.remove(agent);
+        } else {
+            policy.idle_compact.insert(
+                agent.to_string(),
+                AgentIdleCompactPolicy {
+                    enabled,
+                    command: clean_cmd,
+                    idle_minutes: clean_mins,
+                },
+            );
+        }
+        self.write_agent_policy(&policy)?;
+        Ok(policy)
+    }
+
+    /// Sets or clears a tri-state idle auto-compact override for a specific
+    /// member/session/bot key (`None` restores inheritance from agent policy).
+    pub fn set_session_idle_compact(
+        &self,
+        instance_key: &str,
+        override_enabled: Option<bool>,
+    ) -> Result<AgentPolicy> {
+        let mut policy = self.agent_policy()?;
+        match override_enabled {
+            Some(on) => {
+                policy
+                    .session_idle_compact
+                    .insert(instance_key.to_string(), on);
+            }
+            None => {
+                policy.session_idle_compact.remove(instance_key);
+            }
+        }
+        self.write_agent_policy(&policy)?;
+        Ok(policy)
+    }
+
+    /// Toggles whether `agent` is enabled as a resident mounted bot (and optionally
+    /// whether it auto-compacts prior history before dispatching new messages).
+    pub fn set_agent_resident_bot(
+        &self,
+        agent: &str,
+        resident: bool,
+        compact_before_send: Option<bool>,
+    ) -> Result<AgentPolicy> {
+        let mut policy = self.agent_policy()?;
+        let prev = policy
+            .resident_bots
+            .get(agent)
+            .cloned()
+            .unwrap_or_default();
+        let next = AgentBotPolicy {
+            resident,
+            compact_before_send: compact_before_send.unwrap_or(prev.compact_before_send),
+        };
+        if !next.resident && next.compact_before_send {
+            policy.resident_bots.remove(agent);
+        } else {
+            policy.resident_bots.insert(agent.to_string(), next);
         }
         self.write_agent_policy(&policy)?;
         Ok(policy)
@@ -290,5 +524,85 @@ mod tests {
         let policy = store.agent_policy().unwrap();
         assert!(!policy.allows(AgentKind::CODEX));
         assert!(policy.project_files.is_empty());
+        assert!(policy.idle_compact.is_empty());
+        assert!(policy.resident_bots.is_empty());
+    }
+
+    #[test]
+    fn per_agent_idle_compact_and_session_override_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = GroupStore::new(dir.path().join("groups"));
+
+        // Built-in defaults: codex on (/compact), gemini off (/compress).
+        let policy = store.agent_policy().unwrap();
+        assert_eq!(
+            policy.effective_idle_compact(AgentKind::CODEX, None, true),
+            Some(ResolvedIdleCompact {
+                command: "/compact".into(),
+                idle_minutes: DEFAULT_IDLE_COMPACT_MINUTES,
+            })
+        );
+        assert_eq!(
+            policy.effective_idle_compact(AgentKind::GEMINI_CLI, None, true),
+            None
+        );
+
+        // User explicitly enables gemini-cli and disables codex.
+        store
+            .set_agent_idle_compact(AgentKind::GEMINI_CLI, true, None, Some(10))
+            .unwrap();
+        let policy = store
+            .set_agent_idle_compact(AgentKind::CODEX, false, None, None)
+            .unwrap();
+        assert_eq!(
+            policy.effective_idle_compact(AgentKind::GEMINI_CLI, None, false),
+            Some(ResolvedIdleCompact {
+                command: "/compress".into(),
+                idle_minutes: 10,
+            })
+        );
+        assert_eq!(
+            policy.effective_idle_compact(AgentKind::CODEX, None, true),
+            None
+        );
+
+        // Per-instance tri-state override beats per-agent switch.
+        let policy = store
+            .set_session_idle_compact("codex:s1", Some(true))
+            .unwrap();
+        assert_eq!(
+            policy.effective_idle_compact(AgentKind::CODEX, Some("codex:s1"), false),
+            Some(ResolvedIdleCompact {
+                command: "/compact".into(),
+                idle_minutes: DEFAULT_IDLE_COMPACT_MINUTES,
+            })
+        );
+        let policy = store.set_session_idle_compact("codex:s1", None).unwrap();
+        assert_eq!(
+            policy.effective_idle_compact(AgentKind::CODEX, Some("codex:s1"), true),
+            None
+        );
+    }
+
+    #[test]
+    fn resident_bot_policy_round_trips_and_defaults_compact_before_send_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = GroupStore::new(dir.path().join("groups"));
+        let policy = store.agent_policy().unwrap();
+        assert!(!policy.is_resident_bot(AgentKind::CODEX));
+        assert!(policy.bot_compact_before_send(AgentKind::CODEX));
+
+        let on = store
+            .set_agent_resident_bot(AgentKind::CODEX, true, None)
+            .unwrap();
+        assert!(on.is_resident_bot(AgentKind::CODEX));
+        assert!(on.bot_compact_before_send(AgentKind::CODEX));
+        assert_eq!(on.resident_bot_agents(), vec![AgentKind::CODEX.to_string()]);
+
+        let off = store
+            .set_agent_resident_bot(AgentKind::CODEX, false, Some(true))
+            .unwrap();
+        assert!(!off.is_resident_bot(AgentKind::CODEX));
+        assert!(off.resident_bots.is_empty());
     }
 }

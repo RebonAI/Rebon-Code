@@ -52,6 +52,7 @@ pub mod read_memory;
 pub mod save_memory;
 pub mod services;
 pub mod update_hook;
+pub mod vault_bridge;
 
 pub use attachments::{NestedMemoryAttachmentPoller, NestedMemoryProducer};
 pub use dialog::{MemoryDialogState, MemoryFileEntry};

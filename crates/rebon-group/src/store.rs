@@ -17,7 +17,8 @@ use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    open_requests_to, Entry, EntryKind, Group, Handoff, Member, MemberKey, Via, Warmth, ALL, USER,
+    open_requests_to, Entry, EntryKind, Group, GroupCollabProfile, Handoff, Member, MemberKey, Via,
+    Warmth, ALL, USER,
 };
 
 const GROUP_FILE: &str = "group.json";
@@ -177,6 +178,20 @@ impl GroupStore {
         reply_via: crate::render::AnswerBy,
         kind_label: &str,
     ) -> Result<PathBuf> {
+        self.write_task_handoff_with_workspace(group_id, entry, access, reply_via, kind_label, None)
+    }
+
+    /// Writes or updates `<group>/handoffs/<id>.md` with optional isolated
+    /// Git worktree and cross-agent review metadata.
+    pub fn write_task_handoff_with_workspace(
+        &self,
+        group_id: &str,
+        entry: &Entry,
+        access: Option<crate::assign::Access>,
+        reply_via: crate::render::AnswerBy,
+        kind_label: &str,
+        workspace: Option<&crate::handoff_doc::HandoffWorkspaceMeta>,
+    ) -> Result<PathBuf> {
         check_id(group_id)?;
         if !entry
             .id
@@ -189,8 +204,27 @@ impl GroupStore {
             let dir = self.dir(group_id);
             let file = read_group_file(&dir.join(GROUP_FILE))?;
             sync_group_doc_locked(&dir, &file.group)?;
-            write_task_handoff_locked(&dir, &file.group, entry, access, reply_via, kind_label)
+            write_task_handoff_locked(
+                &dir,
+                &file.group,
+                entry,
+                access,
+                reply_via,
+                kind_label,
+                workspace,
+            )
         })
+    }
+
+    /// Reads optional worktree/review metadata from an existing handoff doc.
+    pub fn read_handoff_workspace(
+        &self,
+        group_id: &str,
+        request_id: &str,
+    ) -> Option<crate::handoff_doc::HandoffWorkspaceMeta> {
+        let path = self.existing_handoff_doc(group_id, request_id)?;
+        let content = std::fs::read_to_string(path).ok()?;
+        Some(crate::handoff_doc::parse_handoff_workspace(&content))
     }
 
     /// Marks an existing handoff document as `withdrawn` when the asker cancels.
@@ -212,6 +246,17 @@ impl GroupStore {
     /// Starts a group named `name` for the project at `cwd`. A project has
     /// one group of a name.
     pub fn create(&self, name: &str, cwd: &str) -> Result<Group> {
+        self.create_with_collab(name, cwd, GroupCollabProfile::default())
+    }
+
+    /// Starts a group named `name` for `cwd` with explicit memory & channel
+    /// auto-routing bindings.
+    pub fn create_with_collab(
+        &self,
+        name: &str,
+        cwd: &str,
+        collab: GroupCollabProfile,
+    ) -> Result<Group> {
         let name = name.trim();
         if name.is_empty() {
             bail!("a group needs a name");
@@ -228,6 +273,7 @@ impl GroupStore {
             created_at_ms: now,
             members: Vec::new(),
             warmth: Warmth::default(),
+            collab,
         };
         self.with_lock(&id, || {
             let dir = self.dir(&id);
@@ -242,6 +288,20 @@ impl GroupStore {
             Ok(())
         })?;
         Ok(group)
+    }
+
+    /// Updates the group's memory namespace and mailbox channel auto-routing
+    /// bindings under the group lock.
+    pub fn set_collab(&self, group_id: &str, collab: GroupCollabProfile) -> Result<Group> {
+        check_id(group_id)?;
+        self.with_lock(group_id, || {
+            let dir = self.dir(group_id);
+            let mut file = read_group_file(&dir.join(GROUP_FILE))?;
+            file.group.collab = collab;
+            write_json(&dir.join(GROUP_FILE), &file)?;
+            sync_group_doc_locked(&dir, &file.group)?;
+            Ok(file.group)
+        })
     }
 
     /// Makes the directory of a new group and returns its id: `base`, or
@@ -478,6 +538,18 @@ impl GroupStore {
     /// is handed the open requests by whoever starts it (see
     /// [`crate::render::handover_prompt`]).
     pub fn hand_over(&self, id: &str, key: &MemberKey, successor: &MemberKey) -> Result<HandOver> {
+        self.hand_over_with_summary(id, key, successor, None)
+    }
+
+    /// Same as [`Self::hand_over`], optionally embedding a provider-compacted
+    /// handover summary into `handoffs/handover-<alias>-<seq>.md`.
+    pub fn hand_over_with_summary(
+        &self,
+        id: &str,
+        key: &MemberKey,
+        successor: &MemberKey,
+        summary: Option<&str>,
+    ) -> Result<HandOver> {
         check_id(id)?;
         if !self.agent_policy()?.allows(&successor.agent) {
             bail!(
@@ -568,6 +640,7 @@ impl GroupStore {
                             None,
                             crate::render::AnswerBy::GroupSend,
                             "request",
+                            None,
                         );
                         open_doc_ids.insert(req_id.to_string());
                     }
@@ -578,15 +651,17 @@ impl GroupStore {
                 .with_context(|| format!("failed to create {}", handover_dir.display()))?;
             let handover_path =
                 handover_dir.join(crate::handoff_doc::handover_file_name(&alias, joined.seq));
-            let handover_md =
-                crate::handoff_doc::render_handover_doc(&crate::handoff_doc::HandoverDocSpec {
+            let handover_md = crate::handoff_doc::render_handover_doc_with_summary(
+                &crate::handoff_doc::HandoverDocSpec {
                     group: &file.group,
                     previous: &previous,
                     successor,
                     open: &open,
                     open_doc_ids: &open_doc_ids,
                     created_at_ms: joined.at_ms,
-                });
+                },
+                summary,
+            );
             write_text(&handover_path, &handover_md)?;
             Ok(HandOver {
                 group: file.group,
@@ -594,6 +669,26 @@ impl GroupStore {
                 open,
                 handover_doc: Some(handover_path),
             })
+        })
+    }
+
+    /// Atomically persists `<group>/history_summary.json` and
+    /// `<group>/HISTORY_SUMMARY.md`, refreshing `GROUP.md` under the lock.
+    pub(crate) fn save_history_summary_locked(
+        &self,
+        id: &str,
+        summary: crate::compaction::GroupHistorySummary,
+    ) -> Result<PathBuf> {
+        check_id(id)?;
+        self.with_lock(id, || {
+            let dir = self.dir(id);
+            let file = read_group_file(&dir.join(GROUP_FILE))?;
+            write_json(&dir.join(crate::compaction::HISTORY_SUMMARY_JSON), &summary)?;
+            let md_path = dir.join(crate::compaction::HISTORY_SUMMARY_MD);
+            let md = crate::compaction::render_history_summary_markdown(&file.group, &summary);
+            write_text(&md_path, &md)?;
+            sync_group_doc_locked(&dir, &file.group)?;
+            Ok(md_path)
         })
     }
 
@@ -711,6 +806,7 @@ impl GroupStore {
                     None,
                     crate::render::AnswerBy::GroupSend,
                     "request",
+                    None,
                 );
             } else if entry.kind == EntryKind::Reply {
                 if let Some(re_id) = entry.re.as_deref() {
@@ -782,6 +878,7 @@ impl GroupStore {
                 None,
                 crate::render::AnswerBy::GroupSend,
                 "task",
+                None,
             );
             Ok(entry)
         })
@@ -884,6 +981,7 @@ impl GroupStore {
                     None,
                     crate::render::AnswerBy::GroupSend,
                     "request",
+                    None,
                 );
             } else if entry.kind == EntryKind::Reply {
                 if let Some(re_id) = entry.re.as_deref() {
@@ -1416,7 +1514,13 @@ fn sync_group_doc_locked(dir: &Path, group: &Group) -> Result<()> {
         .ok()
         .and_then(|bytes| serde_json::from_slice::<MemberKey>(&bytes).ok())
         .filter(|key| group.member(key).is_some());
-    let md = crate::handoff_doc::render_group_doc(group, memory_count, main.as_ref());
+    let summary = crate::compaction::read_history_summary_in_dir(dir);
+    let md = crate::handoff_doc::render_group_doc_with_summary(
+        group,
+        memory_count,
+        main.as_ref(),
+        summary.as_ref(),
+    );
     write_text(&dir.join(crate::handoff_doc::GROUP_DOC_FILE), &md)
 }
 
@@ -1427,6 +1531,7 @@ fn write_task_handoff_locked(
     access: Option<crate::assign::Access>,
     reply_via: crate::render::AnswerBy,
     kind_label: &str,
+    workspace: Option<&crate::handoff_doc::HandoffWorkspaceMeta>,
 ) -> Result<PathBuf> {
     let Some(id) = entry
         .id
@@ -1445,6 +1550,7 @@ fn write_task_handoff_locked(
         access,
         reply_via,
         kind_label,
+        workspace,
     });
     write_text(&path, &md)?;
     Ok(path)

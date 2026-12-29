@@ -112,9 +112,9 @@ regex = "1"
 boa_engine = { version = "=0.22.0", default-features = false, features = ["annex-b"] }
 # The JavaScript runtime the plugin plane, Code Mode, status-line scripts, and
 # workflow orchestration all share: Verve's Boa 0.22 (`[patch.crates-io]` below).
-# `jit`: hot functions run as native code (Cranelift). Code Mode turns it off
-# per process with `--jitless`.
-verve = { git = "https://github.com/Quorafind/verve.git", branch = "main", features = ["jit"] }
+# Run without the Cranelift baseline JIT (`features = ["jit"]`) so `rebon-verve`
+# stays compact (~18 MB instead of ~38 MB); Code Mode runs `--jitless` anyway.
+verve = { git = "https://github.com/Quorafind/verve.git", branch = "main" }
 # Cordis in Rust, served to the plugin host as the `cordis` module.
 cordis-verve = { git = "https://github.com/Quorafind/cordis-rs.git", branch = "main" }
 
@@ -275,26 +275,11 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package."boa_heap@0.22.0"]
 opt-level = 3
-[profile.dev.package."boa_jit_abi@0.22.0"]
-opt-level = 3
-[profile.dev.package."boa_masm@0.22.0"]
-opt-level = 3
-[profile.dev.package."boa_mir@0.22.0"]
-opt-level = 3
-[profile.dev.package."boa_regex@0.22.0"]
-opt-level = 3
 [profile.dev.package."boa_interner@0.22.0"]
 opt-level = 3
 [profile.dev.package."boa_string@0.22.0"]
 opt-level = 3
 [profile.dev.package."regress@0.12.0"]
-opt-level = 3
-# The JIT's compiler, for the same reason: unoptimised it compiles slowly.
-[profile.dev.package.cranelift-codegen]
-opt-level = 3
-[profile.dev.package.cranelift-frontend]
-opt-level = 3
-[profile.dev.package.regalloc2]
 opt-level = 3
 
 [profile.release]

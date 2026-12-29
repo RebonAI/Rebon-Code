@@ -32,6 +32,7 @@ impl AgentKind {
     pub const REBON: &'static str = "rebon";
     pub const CLAUDE_CODE: &'static str = "claude-code";
     pub const CODEX: &'static str = "codex";
+    pub const ANTIGRAVITY: &'static str = "antigravity";
     pub const GROK: &'static str = "grok";
     pub const OPENCODE: &'static str = "opencode";
     /// DeepSeek Harness.
@@ -49,6 +50,7 @@ impl AgentKind {
         Self::REBON,
         Self::CLAUDE_CODE,
         Self::CODEX,
+        Self::ANTIGRAVITY,
         Self::GROK,
         Self::OPENCODE,
         Self::DSH,

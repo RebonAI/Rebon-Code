@@ -132,8 +132,36 @@ fn briefing(group: &Group, alias: &str, group_dir: Option<&Path>) -> String {
             escape_text(&dir.join(GROUP_DOC_FILE).display().to_string()),
             escape_text(&dir.join("MEMORY.md").display().to_string()),
         ));
+        let summary_path = dir.join(crate::compaction::HISTORY_SUMMARY_MD);
+        if summary_path.is_file() {
+            line.push_str(&format!(
+                " · History summary: {}",
+                escape_text(&summary_path.display().to_string()),
+            ));
+        }
     }
-    line.push_str("\nTools: group_send, group_inbox, group_remember, group_recall.");
+    let ns = group.collab.effective_namespace(&group.id);
+    if let Some(channel) = group
+        .collab
+        .channel
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        line.push_str(&format!(
+            "\nAuto-routed memory namespace: {} · Bound channel: {}",
+            escape_text(&ns),
+            escape_text(channel),
+        ));
+    } else if !group.collab.is_default() {
+        line.push_str(&format!(
+            "\nAuto-routed memory namespace: {}",
+            escape_text(&ns)
+        ));
+    }
+    line.push_str(
+        "\nTools: group_send, group_inbox, group_remember, group_recall, group_channel_read, group_channel_post (auto-routed to this group).",
+    );
     line
 }
 
@@ -653,6 +681,7 @@ mod tests {
             created_at_ms: 1,
             members: Vec::new(),
             warmth: Warmth::default(),
+            collab: Default::default(),
         }
     }
 

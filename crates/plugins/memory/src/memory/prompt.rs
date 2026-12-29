@@ -757,16 +757,40 @@ pub fn load_memory_prompt_with_options_for_profile(
     // there is only ever one repo directory to read.
     memory_paths::migrate_cwd_memory_dir(cwd);
 
+    let merge_vault = |raw: Option<String>, scope: MemoryScope, project: Option<&str>| {
+        let supplement = crate::vault_bridge::vault_index_supplement(scope, project);
+        match (raw, supplement) {
+            (Some(mut base), Some(extra)) => {
+                if !base.trim().is_empty() {
+                    base.push_str("\n\n");
+                }
+                base.push_str(&extra);
+                Some(base)
+            }
+            (Some(base), None) => Some(base),
+            (None, Some(extra)) => Some(extra),
+            (None, None) => None,
+        }
+    };
+
     let entrypoints = vec![
         ScopedEntrypoint {
             label: "user-scope",
             dir: user_dir.clone(),
-            content: std::fs::read_to_string(user_dir.join(ENTRYPOINT_NAME)).ok(),
+            content: merge_vault(
+                std::fs::read_to_string(user_dir.join(ENTRYPOINT_NAME)).ok(),
+                MemoryScope::User,
+                None,
+            ),
         },
         ScopedEntrypoint {
             label: "repo-scope",
             dir: repo_dir.clone(),
-            content: std::fs::read_to_string(repo_dir.join(ENTRYPOINT_NAME)).ok(),
+            content: merge_vault(
+                std::fs::read_to_string(repo_dir.join(ENTRYPOINT_NAME)).ok(),
+                MemoryScope::Repo,
+                Some(cwd),
+            ),
         },
     ];
 

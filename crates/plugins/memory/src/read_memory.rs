@@ -103,19 +103,46 @@ impl Tool for ReadMemoryTool {
 
     async fn call(&self, input: Value, context: &ToolContext) -> ToolResult<Value> {
         let request = parse_input(&input)?;
+        let cwd = memory_cwd(request.scope, request.project.as_deref(), context.cwd())
+            .map_err(invalid)?;
         let dir = memory_dir(&request, context)?;
         let path = dir.join(request.file.as_deref().unwrap_or(ENTRYPOINT_NAME));
         let content = match std::fs::read_to_string(&path) {
-            Ok(text) => clip(text),
+            Ok(mut text) => {
+                if request.file.is_none() {
+                    if let Some(extra) =
+                        crate::vault_bridge::vault_index_supplement(request.scope, cwd)
+                    {
+                        if !text.trim().is_empty() {
+                            text.push_str("\n\n");
+                        }
+                        text.push_str(&extra);
+                    }
+                }
+                clip(text)
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if request.file.is_some() {
+                if let Some(file) = request.file.as_deref() {
+                    if let Some((vault_path, vault_body)) =
+                        crate::vault_bridge::vault_read_fallback(request.scope, cwd, file)
+                    {
+                        return Ok(json!({
+                            "path": vault_path,
+                            "content": clip(vault_body),
+                        }));
+                    }
                     let available = crate::memory::save::format_available_memories(&dir);
                     return Err(invalid(format!(
                         "no memory `{}` here; omit `file` to read the index (MEMORY.md).{available}",
                         path.display()
                     )));
                 }
-                "No memory is saved here yet.".to_string()
+                if let Some(extra) = crate::vault_bridge::vault_index_supplement(request.scope, cwd)
+                {
+                    clip(extra)
+                } else {
+                    "No memory is saved here yet.".to_string()
+                }
             }
             Err(error) => {
                 return Err(ToolError::Execution {
